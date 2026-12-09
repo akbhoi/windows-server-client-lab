@@ -1,0 +1,456 @@
+//! Lab settings and the editable lists, stored as JSON / text files.
+//!
+//! * The app's own copy of the settings lives in `%ProgramData%\LabManager\lab.json`.
+//! * The scripts and the lab PCs read `<SoftwareRoot>\Config\*` (written by the app).
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+pub struct LabConfig {
+    pub server_name: String,
+    pub server_ip: String,
+    pub gateway: String,
+    pub network_prefix: String,
+    pub domain: String,
+    pub net_bios: String,
+    pub time_zone: String,
+    pub dns_forwarders: Vec<String>,
+    /// Second server address for AdGuard Home (Install-LabAdGuard.ps1). Missing in lab.json
+    /// files from before 1.3.0: filled in by `fill_missing`.
+    #[serde(default, rename = "AdGuardIp")]
+    pub adguard_ip: String,
+    pub pc_prefix: String,
+    pub pc_count: u32,
+    pub pc_ip_offset: u32,
+    pub filter_subnets: Vec<String>,
+    pub admin_user: String,
+    pub student_user: String,
+    pub student_group: String,
+    pub student_files: String,
+    pub software_root: String,
+    pub student_work_root: String,
+    pub log_root: String,
+    pub home_page: String,
+    pub reset_student_profile: bool,
+    pub block_usb_storage: bool,
+    pub class_folders: Vec<String>,
+}
+
+impl Default for LabConfig {
+    fn default() -> Self {
+        serde_json::from_str(DEFAULT_LAB_JSON).expect("embedded lab.json is valid")
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+pub struct AppEntry {
+    pub name: String,
+    pub enabled: bool,
+    #[serde(rename = "Match")]
+    pub match_pattern: String,
+    pub version: String,
+    pub file: String,
+    pub args: String,
+    #[serde(default)]
+    pub after_file: String,
+    #[serde(default)]
+    pub after_args: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+pub struct RemoveEntry {
+    pub name: String,
+    #[serde(rename = "Match")]
+    pub match_pattern: String,
+    #[serde(default)]
+    pub uninstall_args: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+pub struct SoftwareList {
+    pub apps: Vec<AppEntry>,
+    #[serde(default)]
+    pub remove: Vec<RemoveEntry>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+pub struct AllowedPrograms {
+    pub allowed_program_folders: Vec<String>,
+    pub blocked_windows_tools: Vec<String>,
+    pub block_store_apps: bool,
+}
+
+pub const DEFAULT_LAB_JSON: &str = include_str!("../config/lab.json");
+pub const DEFAULT_SOFTWARE_JSON: &str = include_str!("../config/software.json");
+pub const DEFAULT_PROGRAMS_JSON: &str = include_str!("../config/allowed-programs.json");
+pub const DEFAULT_ALLOWED_SITES: &str = include_str!("../config/AllowedSites.txt");
+pub const DEFAULT_BLOCKED_SITES: &str = include_str!("../config/BlockedSites.txt");
+
+/// Scripts shipped inside the exe and copied to `<SoftwareRoot>\Scripts`.
+pub const SCRIPTS: &[(&str, &str)] = &[
+    ("LabCommon.ps1", include_str!("../scripts/LabCommon.ps1")),
+    (
+        "Invoke-LabSetup.ps1",
+        include_str!("../scripts/Invoke-LabSetup.ps1"),
+    ),
+    (
+        "Invoke-LabStartup.ps1",
+        include_str!("../scripts/Invoke-LabStartup.ps1"),
+    ),
+    (
+        "New-LabAppLockerPolicy.ps1",
+        include_str!("../scripts/New-LabAppLockerPolicy.ps1"),
+    ),
+    (
+        "Set-LabWebFilter.ps1",
+        include_str!("../scripts/Set-LabWebFilter.ps1"),
+    ),
+    (
+        "Clear-LabStudentFiles.ps1",
+        include_str!("../scripts/Clear-LabStudentFiles.ps1"),
+    ),
+    (
+        "Start-LabWindowsUpdate.ps1",
+        include_str!("../scripts/Start-LabWindowsUpdate.ps1"),
+    ),
+    ("Join-LabPC.ps1", include_str!("../scripts/Join-LabPC.ps1")),
+    (
+        "Set-LabWallpaper.ps1",
+        include_str!("../scripts/Set-LabWallpaper.ps1"),
+    ),
+    (
+        "Install-LabAdGuard.ps1",
+        include_str!("../scripts/Install-LabAdGuard.ps1"),
+    ),
+    (
+        "Import-LabInstaller.ps1",
+        include_str!("../scripts/Import-LabInstaller.ps1"),
+    ),
+    (
+        "New-LabMySqlUsers.ps1",
+        include_str!("../scripts/New-LabMySqlUsers.ps1"),
+    ),
+    (
+        "Get-LabStatus.ps1",
+        include_str!("../scripts/Get-LabStatus.ps1"),
+    ),
+    (
+        "Restart-LabPCs.ps1",
+        include_str!("../scripts/Restart-LabPCs.ps1"),
+    ),
+];
+
+/// The scripts in the join kit (`<SoftwareRoot>\JoinPC`), run by hand on each student PC.
+const JOIN_KIT_SCRIPTS: [&str; 2] = ["LabCommon.ps1", "Join-LabPC.ps1"];
+
+/// Double-clicked on each student PC: runs Join-LabPC.ps1 from the kit next to it.
+const JOIN_KIT_CMD: &str = "@echo off\r\n\
+rem Gives this PC its fixed lab address and lab name, and joins it to the lab domain.\r\n\
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0Scripts\\Join-LabPC.ps1\"\r\n\
+pause\r\n";
+
+/// Name of the launcher in the join kit.
+pub const JOIN_KIT_LAUNCHER: &str = "Join this PC.cmd";
+
+/// The app's own folder, `%ProgramData%\LabManager`.
+pub fn app_data_dir() -> PathBuf {
+    std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("LabManager")
+}
+
+/// Where the app keeps its own copy of lab.json.
+pub fn app_settings_path() -> PathBuf {
+    app_data_dir().join("lab.json")
+}
+
+impl LabConfig {
+    pub fn scripts_dir(&self) -> PathBuf {
+        Path::new(&self.software_root).join("Scripts")
+    }
+    pub fn config_dir(&self) -> PathBuf {
+        Path::new(&self.software_root).join("Config")
+    }
+    pub fn script(&self, name: &str) -> String {
+        self.scripts_dir().join(name).to_string_lossy().into_owned()
+    }
+    pub fn pc_names(&self) -> Vec<String> {
+        (1..=self.pc_count)
+            .map(|n| format!("{}{:02}", self.pc_prefix, n))
+            .collect()
+    }
+    pub fn pc_ip(&self, number: u32) -> String {
+        format!("{}{}", self.network_prefix, self.pc_ip_offset + number)
+    }
+    /// The folder with everything a student PC needs to join the lab (see Join-LabPC.ps1).
+    pub fn join_kit_dir(&self) -> PathBuf {
+        Path::new(&self.software_root).join("JoinPC")
+    }
+
+    /// Writes the join kit: the launcher, the scripts it needs and a copy of lab.json, laid
+    /// out like the share (Scripts\ next to Config\) so the scripts find their settings.
+    /// Always overwritten: nothing in it is edited by hand.
+    pub fn write_join_kit(&self, lab_json: &str) -> Result<PathBuf, String> {
+        let kit = self.join_kit_dir();
+        write_text(&kit.join(JOIN_KIT_LAUNCHER), JOIN_KIT_CMD)?;
+        for (name, text) in SCRIPTS.iter().filter(|(n, _)| JOIN_KIT_SCRIPTS.contains(n)) {
+            write_text(&kit.join("Scripts").join(name), &format!("\u{feff}{text}"))?;
+        }
+        let settings = kit.join("Config").join("lab.json");
+        write_text(&settings, lab_json)?;
+        Ok(settings)
+    }
+
+    /// Settings added in later versions get a value that fits the rest of the file.
+    pub fn fill_missing(&mut self) {
+        if self.adguard_ip.trim().is_empty() {
+            self.adguard_ip = format!("{}11", self.network_prefix);
+        }
+    }
+
+    /// Loads the app's copy, or the built-in defaults if there is none yet.
+    pub fn load_or_default() -> Result<(Self, bool), String> {
+        let path = app_settings_path();
+        match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<Self>(strip_bom(&text))
+                .map(|mut cfg| {
+                    cfg.fill_missing();
+                    (cfg, true)
+                })
+                .map_err(|e| format!("{} is not valid: {e}", path.display())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok((Self::default(), false)),
+            Err(err) => Err(format!("cannot read {}: {err}", path.display())),
+        }
+    }
+
+    /// Saves the app's copy and, if the share folder exists, Config\lab.json for the scripts.
+    pub fn save(&self) -> Result<Vec<PathBuf>, String> {
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let mut written = Vec::new();
+        let own = app_settings_path();
+        write_text(&own, &json)?;
+        written.push(own);
+        if Path::new(&self.software_root).is_dir() {
+            let shared = self.config_dir().join("lab.json");
+            write_text(&shared, &json)?;
+            written.push(shared);
+            written.push(self.write_join_kit(&json)?);
+        }
+        Ok(written)
+    }
+}
+
+pub fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    // Write to a temporary file first so a crash never leaves a half-written list behind.
+    let tmp = path.with_extension("tmp-labmanager");
+    fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
+}
+
+pub fn read_text(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path)
+        .map(|t| strip_bom(&t).to_string())
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+pub fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
+    let text = read_text(path)?;
+    serde_json::from_str(&text).map_err(|e| format!("{} is not valid: {e}", path.display()))
+}
+
+pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    write_text(path, &json)
+}
+
+/// Copies the scripts (always, they belong to the app) and the default lists (only where
+/// no list exists yet, so your edits are never overwritten) to the share.
+pub fn deploy(cfg: &LabConfig) -> Result<Vec<String>, String> {
+    let root = Path::new(&cfg.software_root);
+    if !root.is_dir() {
+        return Err(format!(
+            "{} does not exist yet. Run the setup step \"Folders and shares\" first.",
+            root.display()
+        ));
+    }
+    let mut report = Vec::new();
+    for (name, text) in SCRIPTS {
+        // UTF-8 with BOM so that Windows PowerShell 5.1 never misreads the file.
+        let with_bom = format!("\u{feff}{text}");
+        write_text(&cfg.scripts_dir().join(name), &with_bom)?;
+    }
+    report.push(format!(
+        "{} scripts copied to {}",
+        SCRIPTS.len(),
+        cfg.scripts_dir().display()
+    ));
+    let defaults: [(&str, &str); 4] = [
+        ("software.json", DEFAULT_SOFTWARE_JSON),
+        ("allowed-programs.json", DEFAULT_PROGRAMS_JSON),
+        ("AllowedSites.txt", DEFAULT_ALLOWED_SITES),
+        ("BlockedSites.txt", DEFAULT_BLOCKED_SITES),
+    ];
+    for (name, text) in defaults {
+        let path = cfg.config_dir().join(name);
+        if path.exists() {
+            report.push(format!("{name} kept (already exists)"));
+        } else {
+            write_text(&path, text)?;
+            report.push(format!("{name} created"));
+        }
+    }
+    let saved = cfg.save()?;
+    report.push(format!(
+        "settings saved to {}",
+        saved
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" and ")
+    ));
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_defaults_parse() {
+        let cfg = LabConfig::default();
+        assert_eq!(cfg.server_name, "SERVER01");
+        assert_eq!(cfg.pc_count, 39);
+        let software: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
+        assert!(software.apps.iter().any(|a| a.name.contains("NetBeans")));
+        assert!(software
+            .apps
+            .iter()
+            .any(|a| a.name.contains("Office") && !a.enabled));
+        let programs: AllowedPrograms = serde_json::from_str(DEFAULT_PROGRAMS_JSON).unwrap();
+        assert!(programs.block_store_apps);
+        assert!(programs
+            .allowed_program_folders
+            .iter()
+            .any(|f| f.contains("LibreOffice")));
+    }
+
+    #[test]
+    fn json_keys_match_powershell_names() {
+        // The scripts read these exact property names.
+        let software: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
+        let text = serde_json::to_string(&software).unwrap();
+        for key in [
+            "\"Apps\"",
+            "\"Remove\"",
+            "\"Match\"",
+            "\"AfterFile\"",
+            "\"AfterArgs\"",
+            "\"Enabled\"",
+        ] {
+            assert!(text.contains(key), "missing {key}");
+        }
+        let lab = serde_json::to_string(&LabConfig::default()).unwrap();
+        for key in [
+            "\"NetBios\"",
+            "\"AdGuardIp\"",
+            "\"PcPrefix\"",
+            "\"FilterSubnets\"",
+            "\"StudentFiles\"",
+            "\"ResetStudentProfile\"",
+        ] {
+            assert!(lab.contains(key), "missing {key}");
+        }
+    }
+
+    #[test]
+    fn pc_names_and_ips() {
+        let cfg = LabConfig::default();
+        let names = cfg.pc_names();
+        assert_eq!(names.first().unwrap(), "LAB-01");
+        assert_eq!(names.last().unwrap(), "LAB-39");
+        assert_eq!(cfg.pc_ip(7), "192.168.10.107");
+    }
+
+    #[test]
+    fn no_dhcp_left() {
+        // The lab has no DHCP server: the PCs get fixed addresses from Join-LabPC.ps1.
+        assert!(SCRIPTS.iter().all(|(name, _)| !name.contains("Dhcp")));
+        assert!(!DEFAULT_LAB_JSON.contains("Dhcp"));
+        // An older lab.json with the DHCP keys still loads.
+        let old = DEFAULT_LAB_JSON.replacen('{', "{\"DhcpStart\": \"192.168.10.100\",", 1);
+        let cfg: LabConfig = serde_json::from_str(&old).unwrap();
+        assert_eq!(cfg, LabConfig::default());
+    }
+
+    #[test]
+    fn old_settings_get_an_adguard_address() {
+        let old = DEFAULT_LAB_JSON
+            .replace("\"AdGuardIp\": \"192.168.10.11\",", "")
+            .replace("192.168.10.", "10.0.5.");
+        let mut cfg: LabConfig = serde_json::from_str(&old).unwrap();
+        assert_eq!(cfg.adguard_ip, "");
+        cfg.fill_missing();
+        assert_eq!(cfg.adguard_ip, "10.0.5.11");
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert!(text.contains("\"AdGuardIp\":\"10.0.5.11\""));
+    }
+
+    #[test]
+    fn join_kit_is_complete() {
+        let dir = std::env::temp_dir().join(format!("labmanager-kit-{}", std::process::id()));
+        let cfg = LabConfig {
+            software_root: dir.to_string_lossy().into_owned(),
+            ..LabConfig::default()
+        };
+        let json = serde_json::to_string_pretty(&cfg).unwrap();
+        let settings = cfg.write_join_kit(&json).unwrap();
+        let kit = cfg.join_kit_dir();
+        assert_eq!(settings, kit.join("Config").join("lab.json"));
+        let launcher = fs::read_to_string(kit.join(JOIN_KIT_LAUNCHER)).unwrap();
+        assert!(launcher.contains("%~dp0Scripts\\Join-LabPC.ps1"));
+        assert!(launcher.contains("\r\n"));
+        for name in JOIN_KIT_SCRIPTS {
+            let text = fs::read_to_string(kit.join("Scripts").join(name)).unwrap();
+            assert!(text.starts_with('\u{feff}'), "{name} needs a BOM");
+        }
+        let back: LabConfig = load_json(&settings).unwrap();
+        assert_eq!(back, cfg);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn every_script_is_ascii() {
+        // Windows PowerShell 5.1 is picky about encodings; keep the scripts plain ASCII.
+        for (name, text) in SCRIPTS {
+            assert!(text.is_ascii(), "{name} contains non-ASCII characters");
+        }
+    }
+
+    #[test]
+    fn write_and_read_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("labmanager-test-{}", std::process::id()));
+        let path = dir.join("x").join("software.json");
+        let software: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
+        save_json(&path, &software).unwrap();
+        let back: SoftwareList = load_json(&path).unwrap();
+        assert_eq!(back, software);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

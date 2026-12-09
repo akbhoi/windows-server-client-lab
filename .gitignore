@@ -1,0 +1,6 @@
+target/
+*.tmp-labmanager
+# installer build output (installer/build.ps1)
+dist/
+installer/bin/
+installer/obj/

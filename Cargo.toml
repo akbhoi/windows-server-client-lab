@@ -1,0 +1,33 @@
+[package]
+name = "lab-manager"
+version = "1.4.0"
+edition = "2021"
+description = "Manage the school computer lab (Windows Server 2025 domain) without the terminal"
+publish = false
+
+# The executable gets the "run as administrator" manifest (build.rs). Its test harness would
+# get it too and could not start without elevation, so all code and tests live in the library.
+[[bin]]
+name = "lab-manager"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp"] }
+
+# Windows Open dialogs for choosing installer files.
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false }
+
+[build-dependencies]
+embed-manifest = "1"
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

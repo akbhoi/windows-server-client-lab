@@ -1,0 +1,366 @@
+<#
+.SYNOPSIS
+    Computer startup script for the lab PCs. Runs as SYSTEM at every start, before anyone signs in.
+
+.DESCRIPTION
+    1. Resets the student account: deletes the student's Windows profile (desktop, settings,
+       browser history, app settings). Windows creates a fresh one at the next sign-in.
+    2. Makes sure the student files folder (C:\StudentFiles) exists and students may save
+       there, and puts "Student Files" and "Student Work" shortcuts on the public desktop.
+       Files in the student files folder are NOT deleted at restart.
+    3. Removes every app listed under "Remove" in Config\software.json.
+    4. Installs every enabled app listed under "Apps" that is missing or too old.
+    Writes a log to \\<server>\Logs$\<PC name>.log and C:\Windows\Temp\LabStartup.log.
+
+    Settings: Config\lab.json and Config\software.json (edit them with Lab Manager).
+#>
+
+$ErrorActionPreference = 'Stop'
+$LocalLog = Join-Path $env:WINDIR 'Temp\LabStartup.log'
+$ServerLog = $null
+
+function Write-Log {
+    param([Parameter(Mandatory)][string]$Message)
+    $line = '{0:yyyy-MM-dd HH:mm:ss}  {1}' -f (Get-Date), $Message
+    Add-Content -LiteralPath $LocalLog -Value $line
+    if (-not $script:ServerLog) { return }
+    try {
+        Add-Content -LiteralPath $script:ServerLog -Value $line
+    }
+    catch {
+        Add-Content -LiteralPath $LocalLog -Value ('    (server log not written: {0})' -f $_.Exception.Message)
+    }
+}
+
+function Expand-LabText {
+    # Replaces {SHARE}, {SERVER} and {JAVA_HOME} and expands %ENVIRONMENT% variables.
+    param([AllowEmptyString()][string]$Text)
+    if (-not $Text) { return '' }
+    $result = $Text.Replace('{SHARE}', $script:Share).Replace('{SERVER}', $script:Lab.ServerName)
+    if ($result.Contains('{JAVA_HOME}')) { $result = $result.Replace('{JAVA_HOME}', (Get-JavaHome)) }
+    return [Environment]::ExpandEnvironmentVariables($result)
+}
+
+function Reset-StudentProfile {
+    $account = '{0}\{1}' -f $Lab.NetBios, $Lab.StudentUser
+    $pattern = '^{0}(\..+)?$' -f [regex]::Escape([string]$Lab.StudentUser)   # student, student.LAB, student.LAB.000 ...
+    $sid = $null
+    try {
+        $sid = (New-Object System.Security.Principal.NTAccount($account)).Translate(
+            [System.Security.Principal.SecurityIdentifier]).Value
+    }
+    catch {
+        Write-Log ('WARNING  could not look up {0} ({1}); matching profile folders by name' -f $account, $_.Exception.Message)
+    }
+
+    $profiles = @(Get-CimInstance -ClassName Win32_UserProfile | Where-Object {
+            ($sid -and $_.SID -eq $sid) -or ($_.LocalPath -and ((Split-Path -Leaf $_.LocalPath) -match $pattern))
+        })
+    foreach ($userProfile in $profiles) {
+        if ($userProfile.Loaded) { Write-Log ('RESET    {0} is in use - not removed' -f $userProfile.LocalPath); continue }
+        Remove-CimInstance -InputObject $userProfile
+        Write-Log ('RESET    student profile removed ({0})' -f $userProfile.LocalPath)
+    }
+
+    # Folders left behind by an earlier failed delete (no longer registered as a profile).
+    $registered = @(Get-CimInstance -ClassName Win32_UserProfile | ForEach-Object { $_.LocalPath })
+    $usersRoot = Split-Path -Parent $env:PUBLIC
+    $leftovers = @(Get-ChildItem -LiteralPath $usersRoot -Directory -Force |
+            Where-Object { $_.Name -match $pattern -and $registered -notcontains $_.FullName })
+    foreach ($dir in $leftovers) {
+        # rd does not follow the junctions inside a profile, unlike Remove-Item in PowerShell 5.1
+        $null = & cmd.exe /c ('rd /s /q "{0}"' -f $dir.FullName)
+        if (Test-Path -LiteralPath $dir.FullName) {
+            Write-Log ('WARNING  could not fully delete leftover folder {0}' -f $dir.FullName)
+        }
+        else {
+            Write-Log ('RESET    leftover folder removed ({0})' -f $dir.FullName)
+        }
+    }
+}
+
+function New-DesktopShortcut {
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Target)
+    $path = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) ($Name + '.lnk')
+    if (Test-Path -LiteralPath $path) { return }
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($path)
+    $shortcut.TargetPath = $Target
+    $shortcut.Save()
+    Write-Log ('FILES    desktop shortcut created: {0}' -f $Name)
+}
+
+function Initialize-StudentFiles {
+    $folder = [string]$Lab.StudentFiles
+    if (-not (Test-Path -LiteralPath $folder)) {
+        $null = New-Item -ItemType Directory -Path $folder
+        Write-Log ('FILES    created {0}' -f $folder)
+    }
+    $group = '{0}\{1}' -f $Lab.NetBios, $Lab.StudentGroup
+    $ErrorActionPreference = 'Continue'   # read stderr as text; the exit code decides
+    $output = & icacls.exe $folder /grant ('{0}:(OI)(CI)M' -f $group) 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($code -ne 0) { throw ('icacls failed on {0}: {1}' -f $folder, $output.Trim()) }
+    New-DesktopShortcut -Name 'Student Files' -Target $folder
+    New-DesktopShortcut -Name 'Student Work' -Target ('\\{0}\StudentWork' -f $Lab.ServerName)
+}
+
+function Start-AppLockerService {
+    # AppLocker needs the Application Identity service. Its startup type is protected against
+    # the normal tools, but SYSTEM can set it in the registry.
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\AppIDSvc'
+    if ((Get-ItemProperty -LiteralPath $key).Start -ne 2) {
+        Set-ItemProperty -LiteralPath $key -Name Start -Value 2
+        Write-Log 'APPLOCK  Application Identity service set to start automatically'
+    }
+    if ((Get-Service -Name AppIDSvc).Status -ne 'Running') { Start-Service -Name AppIDSvc }
+}
+
+function Invoke-Netsh {
+    # Runs netsh with the arguments as one string (SSIDs may contain spaces); returns the exit code.
+    param([Parameter(Mandatory)][string]$Arguments)
+    $netsh = Join-Path $env:WINDIR 'System32\netsh.exe'
+    $process = Start-Process -FilePath $netsh -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
+    return $process.ExitCode
+}
+
+function Lock-WifiNetwork {
+    # Wi-Fi stays on, but only the networks an administrator saved on this PC can be used.
+    if (@(Get-Service | Where-Object Name -eq 'WlanSvc').Count -eq 0) { return }   # no Wi-Fi support on this PC
+    $root = Join-Path $env:ProgramData 'Microsoft\Wlansvc\Profiles\Interfaces'
+    $ssids = @()
+    if (Test-Path -LiteralPath $root) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.xml' -Recurse)) {
+            [xml]$xml = Get-Content -LiteralPath $file.FullName -Raw
+            $name = [string]$xml.WLANProfile.SSIDConfig.SSID.name
+            if ($name -and $name -notmatch '"') { $ssids += $name }
+        }
+    }
+    $ssids = @($ssids | Sort-Object -Unique)
+    $marker = Join-Path $env:ProgramData 'Lab\wifi-allowed.txt'
+    $wanted = (@('denyall') + $ssids) -join "`r`n"
+    if ((Test-Path -LiteralPath $marker) -and ((Get-Content -LiteralPath $marker -Raw).Trim() -eq $wanted)) { return }
+
+    if (Test-Path -LiteralPath $marker) {
+        foreach ($old in @(Get-Content -LiteralPath $marker | Select-Object -Skip 1 | Where-Object { $_ })) {
+            # The filter may already be gone (removed by hand): a failure here is expected and harmless.
+            $null = Invoke-Netsh ('wlan delete filter permission=allow ssid="{0}" networktype=infrastructure' -f $old)
+        }
+    }
+    foreach ($ssid in $ssids) {
+        $code = Invoke-Netsh ('wlan add filter permission=allow ssid="{0}" networktype=infrastructure' -f $ssid)
+        if ($code -ne 0) { throw ('netsh could not allow the Wi-Fi network "{0}" (exit code {1})' -f $ssid, $code) }
+    }
+    foreach ($type in 'infrastructure', 'adhoc') {
+        # Adding a deny-all filter that already exists fails; the filter is in place either way.
+        $null = Invoke-Netsh ('wlan add filter permission=denyall networktype={0}' -f $type)
+    }
+    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $marker) -Force
+    Set-Content -LiteralPath $marker -Value $wanted -Encoding UTF8
+    Write-Log ('WIFI     only saved networks allowed: {0}' -f $(if ($ssids.Count) { $ssids -join ', ' } else { 'none' }))
+}
+
+function Disable-Bluetooth {
+    # Turns Bluetooth off for good: Group Policy cannot stop a standard user from pairing devices.
+    # Get-PnpDevice -Class errors when nothing matches, so filter afterwards.
+    $devices = @(Get-PnpDevice -PresentOnly | Where-Object { $_.Class -eq 'Bluetooth' -and $_.Status -eq 'OK' })
+    foreach ($device in $devices) {
+        Disable-PnpDevice -InstanceId $device.InstanceId -Confirm:$false
+        Write-Log ('BLUETOOTH turned off: {0}' -f $device.FriendlyName)
+    }
+    $service = @(Get-Service | Where-Object Name -eq 'bthserv') | Select-Object -First 1
+    if ($service) {
+        if ($service.StartType -ne 'Disabled') { Set-Service -Name bthserv -StartupType Disabled }
+        if ($service.Status -ne 'Stopped') { Stop-Service -Name bthserv -Force }
+    }
+}
+
+function Update-Wallpaper {
+    # The lab wallpaper chosen in Lab Manager (Wallpaper page) is used from a local copy,
+    # so it shows even when the server is slow to answer at sign-in.
+    $local = Join-Path $env:ProgramData 'Lab\wallpaper.jpg'
+    if (-not (Test-Path -LiteralPath $Share)) { Write-Log 'WALLPAPER server share not reachable; kept as it was'; return }
+    $source = Join-Path $Share 'Wallpaper\wallpaper.jpg'
+    if (Test-Path -LiteralPath $source) {
+        $same = (Test-Path -LiteralPath $local) -and
+            ((Get-FileHash -LiteralPath $local).Hash -eq (Get-FileHash -LiteralPath $source).Hash)
+        if (-not $same) {
+            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $local) -Force
+            Copy-Item -LiteralPath $source -Destination $local -Force
+            Write-Log 'WALLPAPER updated'
+        }
+    }
+    elseif (Test-Path -LiteralPath $local) {
+        Remove-Item -LiteralPath $local -Force
+        Write-Log 'WALLPAPER removed (Windows default)'
+    }
+}
+
+function ConvertTo-Version {
+    param([AllowEmptyString()][AllowNull()][string]$Text)
+    $parts = @(([string]$Text -replace '[^0-9.]', '').Split('.') |
+        Where-Object { $_ -ne '' } | Select-Object -First 4)
+    # Always 4 parts: "25" and "25.0.0.0" must compare as equal ([version] treats missing parts as lower).
+    while ($parts.Count -lt 4) { $parts += '0' }
+    return [version]($parts -join '.')
+}
+
+function Get-InstalledApp {
+    param([Parameter(Mandatory)][string]$Match)
+    $roots = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+    )
+    foreach ($root in $roots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($key in Get-ChildItem -LiteralPath $root) {
+            $props = Get-ItemProperty -LiteralPath $key.PSPath
+            if ($props.DisplayName -like $Match) { $props }
+        }
+    }
+}
+
+function Invoke-Checked {
+    param([Parameter(Mandatory)][string]$FilePath, [string]$Arguments = '')
+    $params = @{ FilePath = $FilePath; Wait = $true; PassThru = $true; WindowStyle = 'Hidden' }
+    if ($Arguments) { $params.ArgumentList = $Arguments }
+    $process = Start-Process @params
+    if ($process.ExitCode -notin 0, 1641, 3010) {
+        throw ('"{0}" {1} ended with exit code {2}' -f $FilePath, $Arguments, $process.ExitCode)
+    }
+    return $process.ExitCode
+}
+
+function Format-Command {
+    # Puts quotes around an unquoted program path such as C:\Program Files\X\uninstall.exe --silent
+    param([Parameter(Mandatory)][string]$Command)
+    $text = $Command.Trim()
+    if ($text.StartsWith('"')) { return $text }
+    $end = $text.IndexOf('.exe', [StringComparison]::OrdinalIgnoreCase)
+    if ($end -lt 0) { return $text }
+    return '"' + $text.Substring(0, $end + 4) + '"' + $text.Substring($end + 4)
+}
+
+function Get-JavaHome {
+    $javaHome = [Environment]::GetEnvironmentVariable('JAVA_HOME', 'Machine')
+    if ($javaHome) { $javaHome = $javaHome.TrimEnd('\') }
+    if (-not $javaHome -or -not (Test-Path -LiteralPath (Join-Path $javaHome 'bin\java.exe'))) {
+        throw 'JAVA_HOME is not set to a valid JDK. The JDK must be listed (and installed) before NetBeans.'
+    }
+    return $javaHome
+}
+
+function Get-BestVersion {
+    param([Parameter(Mandatory)][string]$Match)
+    $found = @(Get-InstalledApp -Match $Match)
+    if ($found.Count -eq 0) { return $null }
+    return $found | ForEach-Object { ConvertTo-Version $_.DisplayVersion } |
+        Sort-Object -Descending | Select-Object -First 1
+}
+
+function Install-App {
+    param([Parameter(Mandatory)]$App)
+    if (-not $App.Enabled) { Write-Log ('SKIP     {0} (switched off in the software list)' -f $App.Name); return }
+    $wanted = ConvertTo-Version $App.Version
+    $have = Get-BestVersion -Match $App.Match
+    if ($have) {
+        if ($have -ge $wanted) { Write-Log ('OK       {0} {1}' -f $App.Name, $have); return }
+        Write-Log ('UPDATE   {0}: {1} installed, {2} wanted' -f $App.Name, $have, $wanted)
+    }
+    else {
+        Write-Log ('INSTALL  {0}' -f $App.Name)
+    }
+
+    $installer = Join-Path $Share $App.File
+    if (-not (Test-Path -LiteralPath $installer)) { throw ('Installer not found: {0}' -f $installer) }
+    $arguments = Expand-LabText $App.Args
+
+    if ($installer -like '*.msi') {
+        $code = Invoke-Checked -FilePath (Join-Path $env:WINDIR 'System32\msiexec.exe') `
+            -Arguments ('/i "{0}" {1}' -f $installer, $arguments)
+    }
+    else {
+        $code = Invoke-Checked -FilePath $installer -Arguments $arguments
+    }
+    if ($App.AfterFile) {
+        $null = Invoke-Checked -FilePath (Expand-LabText $App.AfterFile) -Arguments (Expand-LabText $App.AfterArgs)
+    }
+
+    $now = Get-BestVersion -Match $App.Match
+    if (-not $now) {
+        throw ('Installer finished but "{0}" is not in Installed apps. Check the Match pattern.' -f $App.Match)
+    }
+    if ($now -lt $wanted) {
+        Write-Log ('WARNING  {0}: installed {1} but the wanted version is {2}. Correct the version, or it reinstalls at every start.' -f $App.Name, $now, $wanted)
+    }
+    $note = if ($code -in 1641, 3010) { ' (restart needed)' } else { '' }
+    Write-Log ('DONE     {0} {1}{2}' -f $App.Name, $now, $note)
+}
+
+function Remove-App {
+    param([Parameter(Mandatory)]$App)
+    $msiexec = Join-Path $env:WINDIR 'System32\msiexec.exe'
+    $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
+    foreach ($entry in @(Get-InstalledApp -Match $App.Match)) {
+        Write-Log ('REMOVE   {0}' -f $entry.DisplayName)
+        if ($entry.WindowsInstaller -eq 1) {
+            $null = Invoke-Checked -FilePath $msiexec -Arguments ('/x {0} /qn /norestart' -f $entry.PSChildName)
+        }
+        elseif ($entry.QuietUninstallString) {
+            $null = Invoke-Checked -FilePath $cmd -Arguments ('/s /c "{0}"' -f (Format-Command $entry.QuietUninstallString))
+        }
+        elseif ($entry.UninstallString -and $App.UninstallArgs) {
+            $null = Invoke-Checked -FilePath $cmd `
+                -Arguments ('/s /c "{0} {1}"' -f (Format-Command $entry.UninstallString), $App.UninstallArgs)
+        }
+        else {
+            throw ('No silent uninstall known for "{0}". Add uninstall arguments to its entry in the Remove list.' -f $entry.DisplayName)
+        }
+        Write-Log ('REMOVED  {0}' -f $entry.DisplayName)
+    }
+}
+
+try {
+    . (Join-Path $PSScriptRoot 'LabCommon.ps1')
+    $Lab = Get-LabConfig
+    $Software = Get-LabConfig -Name 'software.json'
+    $Share = '\\{0}\Software' -f $Lab.ServerName
+    $ServerLog = Join-Path ('\\{0}\Logs$' -f $Lab.ServerName) ($env:COMPUTERNAME + '.log')
+
+    Write-Log '--- Startup check started ---'
+    $failed = 0
+
+    if ($Lab.ResetStudentProfile) {
+        try { Reset-StudentProfile }
+        catch { $failed++; Write-Log ('ERROR    profile reset: {0}' -f $_.Exception.Message) }
+    }
+    try { Start-AppLockerService }
+    catch { $failed++; Write-Log ('ERROR    Application Identity service: {0}' -f $_.Exception.Message) }
+    try { Initialize-StudentFiles }
+    catch { $failed++; Write-Log ('ERROR    student files folder: {0}' -f $_.Exception.Message) }
+    try { Update-Wallpaper }
+    catch { $failed++; Write-Log ('ERROR    wallpaper: {0}' -f $_.Exception.Message) }
+    try { Lock-WifiNetwork }
+    catch { $failed++; Write-Log ('ERROR    Wi-Fi lock: {0}' -f $_.Exception.Message) }
+    try { Disable-Bluetooth }
+    catch { $failed++; Write-Log ('ERROR    Bluetooth: {0}' -f $_.Exception.Message) }
+
+    foreach ($app in @($Software.Remove)) {
+        if (-not $app) { continue }
+        try { Remove-App -App $app }
+        catch { $failed++; Write-Log ('ERROR    {0}: {1}' -f $app.Name, $_.Exception.Message) }
+    }
+    foreach ($app in @($Software.Apps)) {
+        if (-not $app) { continue }
+        try { Install-App -App $app }
+        catch { $failed++; Write-Log ('ERROR    {0}: {1}' -f $app.Name, $_.Exception.Message) }
+    }
+    Write-Log ('--- Finished with {0} error(s) ---' -f $failed)
+    if ($failed -gt 0) { exit 1 }
+    exit 0
+}
+catch {
+    Write-Log ('FATAL    {0}' -f $_.Exception.Message)
+    exit 1
+}

@@ -1,0 +1,1186 @@
+//! The setup wizard: an installer-style walk through the first-time setup, one page at a
+//! time with Back and Next. The setup step pages reuse the cards of the Setup page.
+//!
+//! Progress (page, ticked checklist items, steps that finished) is kept in
+//! `%ProgramData%\LabManager\setup-progress.json` so the wizard continues after the server
+//! restarts. Passwords are never written there.
+
+use crate::config::{self, LabConfig};
+use crate::runner::{LineKind, TaskKind};
+use crate::tabs::{self, STEP_COUNT};
+use crate::theme::{self, Tone};
+use crate::{install, validate, LabApp, PendingTask, SettingsText, Tab};
+use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Ui, Vec2};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+// ------------------------------------------------------------------------------- Pages
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Welcome,
+    Server,
+    Lab,
+    Install,
+    /// Setup step 1 to 11.
+    Step(u8),
+    Finished,
+}
+
+/// Welcome, server, lab, install, the setup steps, finished.
+pub const PAGE_COUNT: usize = 4 + STEP_COUNT as usize + 1;
+const FIRST_STEP_INDEX: usize = 4;
+
+impl Page {
+    pub fn from_index(index: usize) -> Page {
+        match index {
+            0 => Page::Welcome,
+            1 => Page::Server,
+            2 => Page::Lab,
+            3 => Page::Install,
+            i if i < FIRST_STEP_INDEX + STEP_COUNT as usize => {
+                Page::Step((i - FIRST_STEP_INDEX + 1) as u8)
+            }
+            _ => Page::Finished,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Page::Welcome => 0,
+            Page::Server => 1,
+            Page::Lab => 2,
+            Page::Install => 3,
+            Page::Step(n) => FIRST_STEP_INDEX + n as usize - 1,
+            Page::Finished => PAGE_COUNT - 1,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Page::Welcome => "Welcome",
+            Page::Server => "This server",
+            Page::Lab => "The lab",
+            Page::Install => "Install Lab Manager",
+            Page::Step(n) => tabs::step_title(n),
+            Page::Finished => "Finished",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------- Progress
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct SetupProgress {
+    pub page: usize,
+    pub finished: bool,
+    pub adapter: String,
+    pub shortcuts: bool,
+    pub checks: BTreeSet<String>,
+    pub steps_done: BTreeSet<u8>,
+}
+
+impl SetupProgress {
+    pub fn path() -> PathBuf {
+        config::app_data_dir().join("setup-progress.json")
+    }
+
+    /// The saved progress, or None when the wizard has never been started on this PC.
+    pub fn load_from(path: &Path) -> Result<Option<Self>, String> {
+        if path.exists() {
+            config::load_json(path).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn page(&self) -> Page {
+        Page::from_index(self.page.min(PAGE_COUNT - 1))
+    }
+}
+
+/// What the wizard keeps only while the app is open.
+#[derive(Default)]
+pub struct Wizard {
+    pub open: bool,
+    pub detected: Option<Detected>,
+    pub install_error: Option<String>,
+    /// The setup step whose last run failed, shown as "did not finish".
+    pub failed_step: Option<u8>,
+}
+
+// --------------------------------------------------------------------------- Checklists
+
+pub struct Check {
+    pub id: &'static str,
+    pub text: String,
+}
+
+fn check(id: &'static str, text: impl Into<String>) -> Check {
+    Check {
+        id,
+        text: text.into(),
+    }
+}
+
+/// What must be true before the setup can start (all required for Next).
+pub fn welcome_checks(cfg: &LabConfig) -> Vec<Check> {
+    let drive = cfg.software_root.get(..2).unwrap_or("D:");
+    vec![
+        check(
+            "welcome.windows",
+            "Windows Server 2025 is installed on this PC and Windows Update has finished.",
+        ),
+        check(
+            "welcome.admin",
+            "You are signed in as the local Administrator and opened Lab Manager as administrator.",
+        ),
+        check(
+            "welcome.drive",
+            format!("This PC has a data drive ({drive}) for the lab software and student work."),
+        ),
+        check(
+            "welcome.cable",
+            "This PC's network cable goes to the lab switch, and the router is switched on.",
+        ),
+        check(
+            "welcome.dhcprange",
+            "You can sign in to the router's admin page and see which addresses its DHCP hands \
+             out (the lab PCs get fixed addresses outside that range).",
+        ),
+    ]
+}
+
+/// Manual work to do before a step's button is used.
+fn before_checks(step: u8, cfg: &LabConfig) -> Vec<Check> {
+    match step {
+        2 => vec![check(
+            "step2.restarted",
+            format!(
+                "The server restarted after step 1 and is now called {}.",
+                cfg.server_name
+            ),
+        )],
+        9 => vec![check(
+            "step9.bios",
+            "On each PC: a BIOS password is set, it starts from the internal disk only, and Wake \
+             on LAN is on.",
+        )],
+        11 => vec![check(
+            "step11.audit",
+            "Allowed programs ran in test mode for a few days, and nothing the students need was \
+             reported as blocked.",
+        )],
+        _ => Vec::new(),
+    }
+}
+
+/// Manual work to do after a step, before going on.
+fn after_checks(step: u8, cfg: &LabConfig) -> Vec<Check> {
+    match step {
+        1 => vec![check(
+            "step1.restart",
+            "The server was restarted (red button above). Open Lab Manager again from the \
+             desktop shortcut: the wizard continues on this page.",
+        )],
+        2 => vec![check(
+            "step2.signin",
+            format!(
+                "After the automatic restart you signed in as {}\\Administrator (same password as \
+                 before) and opened Lab Manager again.",
+                cfg.net_bios
+            ),
+        )],
+        3 => vec![check(
+            "step3.dhcprange",
+            format!(
+                "The router's DHCP range does not include the server ({}) or the PC addresses \
+                 {} to {}.",
+                cfg.server_ip,
+                cfg.pc_ip(1),
+                cfg.pc_ip(cfg.pc_count)
+            ),
+        )],
+        4 => vec![
+            check(
+                "step4.passwords",
+                "Both passwords are written down and kept somewhere safe.",
+            ),
+            check(
+                "step4.signin",
+                format!(
+                    "From now on you sign in to the server as {}\\{}.",
+                    cfg.net_bios, cfg.admin_user
+                ),
+            ),
+        ],
+        5 => vec![check(
+            "step5.installers",
+            format!(
+                "Every installer in the list above has a tick (Choose... copies it into {}).",
+                cfg.software_root
+            ),
+        )],
+        6 => vec![check(
+            "step6.installer",
+            "MySQL Server is installed as a Development Computer on port 3306, with \"Open \
+             Windows Firewall ports\" ticked and the root password written down.",
+        )],
+        7 => vec![
+            check(
+                "step7.master",
+                "Veyon is installed with all its parts, including Veyon Master.",
+            ),
+            check(
+                "step7.keyauth",
+                "In Veyon Configurator: General, Authentication method, Key file \
+                 authentication, Apply.",
+            ),
+        ],
+        9 => vec![check(
+            "step9.joined",
+            "\"Join this PC\" ran on every PC, and every PC finished its first start (20 to 40 \
+             minutes while the software installs).",
+        )],
+        10 => vec![check(
+            "step10.veyon",
+            "Veyon Master shows every PC in the location \"Computer Lab\".",
+        )],
+        11 => vec![check(
+            "step11.filter",
+            "The website filter is on and the allowed sites open on a student PC.",
+        )],
+        _ => Vec::new(),
+    }
+}
+
+/// Steps without a button: they are done when their checklist is ticked.
+const MANUAL_STEPS: [u8; 2] = [9, 11];
+
+fn all_ticked(checks: &[Check], ticked: &BTreeSet<String>) -> bool {
+    checks.iter().all(|c| ticked.contains(c.id))
+}
+
+pub fn welcome_complete(progress: &SetupProgress, cfg: &LabConfig) -> bool {
+    all_ticked(&welcome_checks(cfg), &progress.checks)
+}
+
+pub fn step_done(progress: &SetupProgress, cfg: &LabConfig, step: u8) -> bool {
+    progress.steps_done.contains(&step)
+        || (MANUAL_STEPS.contains(&step)
+            && all_ticked(&before_checks(step, cfg), &progress.checks)
+            && all_ticked(&after_checks(step, cfg), &progress.checks))
+}
+
+// ------------------------------------------------------------------------------ Detect
+
+pub const DETECT_PREFIX: &str = "LABDETECT:";
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Detected {
+    pub computer_name: String,
+    pub time_zone: String,
+    pub adapters: Vec<DetectedAdapter>,
+    pub time_zones: Vec<TimeZoneEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct DetectedAdapter {
+    pub name: String,
+    pub status: String,
+    pub ip: String,
+    pub prefix_length: u8,
+    pub gateway: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct TimeZoneEntry {
+    pub id: String,
+    pub name: String,
+}
+
+/// Reads this PC's network adapters, their IPv4 settings and the time zones. Changes nothing.
+const DETECT_SCRIPT: &str = r#"$ips = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '169.254.*' })
+$routes = @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+$adapters = @(Get-NetAdapter -Physical | Sort-Object Name | ForEach-Object {
+    $index = $_.ifIndex
+    $ip = @($ips | Where-Object { $_.InterfaceIndex -eq $index }) | Select-Object -First 1
+    $route = @($routes | Where-Object { $_.InterfaceIndex -eq $index }) | Select-Object -First 1
+    $address = ''
+    $length = 0
+    $gateway = ''
+    if ($null -ne $ip) { $address = [string]$ip.IPAddress; $length = [int]$ip.PrefixLength }
+    if ($null -ne $route) { $gateway = [string]$route.NextHop }
+    [pscustomobject]@{ Name = [string]$_.Name; Status = [string]$_.Status; Ip = $address; PrefixLength = $length; Gateway = $gateway }
+})
+$zones = @([System.TimeZoneInfo]::GetSystemTimeZones() | ForEach-Object { [pscustomobject]@{ Id = [string]$_.Id; Name = [string]$_.DisplayName } })
+$result = [pscustomobject]@{ ComputerName = [string]$env:COMPUTERNAME; TimeZone = [string][System.TimeZoneInfo]::Local.Id; Adapters = $adapters; TimeZones = $zones }
+Write-Output ('LABDETECT:' + (ConvertTo-Json -InputObject $result -Compress -Depth 4))
+Write-Output ('This PC is {0}, time zone {1}. Network adapters found: {2}.' -f $env:COMPUTERNAME, [System.TimeZoneInfo]::Local.Id, $adapters.Count)
+foreach ($a in $adapters) {
+    $where = 'no IPv4 address'
+    if ($a.Ip -ne '') { $where = '{0}/{1}' -f $a.Ip, $a.PrefixLength }
+    if ($a.Gateway -ne '') { $where = '{0}, router {1}' -f $where, $a.Gateway }
+    Write-Output ('  {0} ({1}): {2}' -f $a.Name, $a.Status, $where)
+}"#;
+
+pub fn detect_task() -> PendingTask {
+    PendingTask {
+        kind: TaskKind::Detect,
+        title: "Read this PC's network settings".into(),
+        body: DETECT_SCRIPT.into(),
+        env: Vec::new(),
+        after: None,
+        setup_step: None,
+    }
+}
+
+pub fn parse_detect(output: &[String]) -> Result<Detected, String> {
+    let line = output
+        .iter()
+        .rev()
+        .find(|l| l.starts_with(DETECT_PREFIX))
+        .ok_or("the result line is missing")?;
+    serde_json::from_str(&line[DETECT_PREFIX.len()..]).map_err(|e| e.to_string())
+}
+
+/// Uses what Detect found: picks the connected adapter if none is chosen yet.
+pub fn apply_detected(app: &mut LabApp, detected: Detected) {
+    if app.adapter.trim().is_empty() {
+        let connected = detected
+            .adapters
+            .iter()
+            .find(|a| a.status == "Up")
+            .or(detected.adapters.first());
+        if let Some(adapter) = connected {
+            app.adapter = adapter.name.clone();
+            app.progress.adapter = adapter.name.clone();
+            app.save_progress();
+        }
+    }
+    app.wizard.detected = Some(detected);
+}
+
+// ---------------------------------------------------------------------- Network prefix
+
+/// "192.168.10." for 192.168.10.10, or None if the text is not an IPv4 address.
+pub fn network_prefix_of(ip: &str) -> Option<String> {
+    if !validate::is_ipv4(ip) {
+        return None;
+    }
+    ip.rsplit_once('.').map(|(prefix, _)| format!("{prefix}."))
+}
+
+/// After the server address changed: when it moved to another network, the router and the
+/// filter addresses move with it (keeping their last number).
+pub fn rebase_network(cfg: &mut LabConfig, text: &mut SettingsText) {
+    let Some(new) = network_prefix_of(cfg.server_ip.trim()) else {
+        return;
+    };
+    let old = std::mem::replace(&mut cfg.network_prefix, new.clone());
+    if old == new {
+        return;
+    }
+    let move_address = |address: &str| match address.strip_prefix(old.as_str()) {
+        Some(rest) => format!("{new}{rest}"),
+        None => address.to_string(),
+    };
+    cfg.gateway = move_address(&cfg.gateway);
+    cfg.adguard_ip = move_address(&cfg.adguard_ip);
+    text.filter_subnets = validate::split_list(&text.filter_subnets)
+        .iter()
+        .map(|s| move_address(s))
+        .collect::<Vec<_>>()
+        .join(", ");
+}
+
+// --------------------------------------------------------------------------- Navigation
+
+fn go_to(app: &mut LabApp, index: usize) {
+    app.progress.page = index.min(PAGE_COUNT - 1);
+    app.save_progress();
+}
+
+/// The left column: every page, done ones ticked, the current one highlighted.
+pub fn rail(app: &mut LabApp, ui: &mut Ui) {
+    let current = app.progress.page().index();
+    ui.add_space(18.0);
+    ui.label(
+        RichText::new("Lab Manager setup")
+            .font(theme::semibold(20.0))
+            .color(Color32::WHITE),
+    );
+    ui.label(
+        RichText::new(format!("Page {} of {PAGE_COUNT}", current + 1))
+            .color(theme::NAVY_MUTED)
+            .size(13.0),
+    );
+    ui.add_space(14.0);
+    let unlocked = welcome_complete(&app.progress, &app.cfg);
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for index in 0..PAGE_COUNT {
+                let page = Page::from_index(index);
+                if index == FIRST_STEP_INDEX || page == Page::Finished {
+                    ui.add_space(10.0);
+                }
+                if index == FIRST_STEP_INDEX {
+                    ui.label(
+                        RichText::new("Setup steps")
+                            .color(theme::NAVY_MUTED)
+                            .size(12.5),
+                    );
+                }
+                let mark = rail_mark(app, page, current);
+                let enabled = unlocked || index == 0;
+                if rail_item(ui, page, mark, index == current, enabled) {
+                    go_to(app, index);
+                }
+            }
+            ui.add_space(12.0);
+        });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Done,
+    Running,
+    /// A step before the current page that is not done yet.
+    Missing,
+    Plain,
+}
+
+fn rail_mark(app: &LabApp, page: Page, current: usize) -> Mark {
+    let passed = page.index() < current;
+    match page {
+        Page::Welcome if welcome_complete(&app.progress, &app.cfg) => Mark::Done,
+        Page::Server | Page::Lab if passed => Mark::Done,
+        Page::Install if install::is_installed() && app.progress.shortcuts => Mark::Done,
+        Page::Install if passed => Mark::Missing,
+        Page::Step(n) if app.runner.is_busy() && app.running_step == Some(n) => Mark::Running,
+        Page::Step(n) if step_done(&app.progress, &app.cfg, n) => Mark::Done,
+        Page::Step(_) if passed => Mark::Missing,
+        Page::Finished if app.progress.finished => Mark::Done,
+        _ => Mark::Plain,
+    }
+}
+
+fn rail_item(ui: &mut Ui, page: Page, mark: Mark, current: bool, enabled: bool) -> bool {
+    let size = Vec2::new(ui.available_width(), 30.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let painter = ui.painter();
+    let fill = if current {
+        theme::NAVY_SELECTED
+    } else if enabled && response.hovered() {
+        theme::NAVY_HOVER
+    } else {
+        theme::NAVY
+    };
+    painter.rect_filled(rect, CornerRadius::same(6), fill);
+
+    let center = rect.left_center() + Vec2::new(18.0, 0.0);
+    let ring = if current {
+        Color32::WHITE
+    } else {
+        theme::NAVY_MUTED
+    };
+    match mark {
+        Mark::Done => theme::paint_tick(
+            painter,
+            center,
+            9.0,
+            true,
+            Color32::from_rgb(0x3F, 0xA3, 0x6B),
+            ring,
+        ),
+        Mark::Missing => {
+            painter.circle_filled(center, 9.0, Color32::from_rgb(0xE0, 0xA8, 0x3C));
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                "!",
+                theme::semibold(12.0),
+                theme::NAVY,
+            );
+        }
+        Mark::Running => {
+            painter.circle_stroke(center, 8.25, egui::Stroke::new(2.0, theme::ACCENT_SOFT));
+            painter.circle_filled(center, 3.5, theme::ACCENT_SOFT);
+        }
+        Mark::Plain => {
+            painter.circle_stroke(center, 8.25, egui::Stroke::new(1.5, ring));
+            if let Page::Step(n) = page {
+                painter.text(
+                    center,
+                    egui::Align2::CENTER_CENTER,
+                    n.to_string(),
+                    egui::FontId::proportional(11.0),
+                    ring,
+                );
+            }
+        }
+    }
+    let text_color = if current {
+        Color32::WHITE
+    } else if enabled {
+        theme::NAVY_TEXT
+    } else {
+        theme::NAVY_MUTED
+    };
+    let font = if current {
+        theme::semibold(14.0)
+    } else {
+        egui::FontId::proportional(14.0)
+    };
+    painter.text(
+        rect.left_center() + Vec2::new(36.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        page.title(),
+        font,
+        text_color,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Tab, enabled, current, page.title())
+    });
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response.on_hover_text("Tick every item on the Welcome page first.")
+    };
+    response.clicked()
+}
+
+/// The bar under the page: Close wizard on the left, Back and Next on the right.
+pub fn nav_bar(app: &mut LabApp, ui: &mut Ui) {
+    let page = app.progress.page();
+    let index = page.index();
+    ui.horizontal(|ui| {
+        if theme::button(ui, true, "Close wizard") {
+            app.close_wizard();
+        }
+        theme::hint(
+            ui,
+            "Reopen it any time from \"Setup wizard\" in the sidebar.",
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if page == Page::Finished {
+                if theme::primary_button(ui, true, "Open Lab Manager") {
+                    app.progress.finished = true;
+                    app.save_progress();
+                    app.show_tab(Tab::Pcs);
+                }
+            } else {
+                let allowed = page != Page::Welcome || welcome_complete(&app.progress, &app.cfg);
+                if theme::primary_button(ui, allowed, "Next") {
+                    go_to(app, index + 1);
+                }
+                if index > 0 && theme::button(ui, true, "Back") {
+                    go_to(app, index - 1);
+                }
+                if !allowed {
+                    theme::hint(ui, "Tick every item to continue.");
+                }
+            }
+            if page == Page::Finished && theme::button(ui, true, "Back") {
+                go_to(app, index - 1);
+            }
+        });
+    });
+}
+
+// -------------------------------------------------------------------------------- Pages
+
+pub fn page(app: &mut LabApp, ui: &mut Ui) {
+    match app.progress.page() {
+        Page::Welcome => welcome(app, ui),
+        Page::Server => server(app, ui),
+        Page::Lab => lab(app, ui),
+        Page::Install => install_page(app, ui),
+        Page::Step(n) => step_page(app, ui, n),
+        Page::Finished => finished(app, ui),
+    }
+}
+
+/// Ticks for a list of checks; saves the progress when one changes.
+fn checklist(app: &mut LabApp, ui: &mut Ui, checks: &[Check]) {
+    let mut changed = false;
+    for item in checks {
+        let mut ticked = app.progress.checks.contains(item.id);
+        if theme::checklist_item(ui, &mut ticked, &item.text) {
+            changed = true;
+            if ticked {
+                app.progress.checks.insert(item.id.to_string());
+            } else {
+                app.progress.checks.remove(item.id);
+            }
+        }
+    }
+    if changed {
+        app.save_progress();
+    }
+}
+
+fn welcome(app: &mut LabApp, ui: &mut Ui) {
+    let intro = format!(
+        "This wizard turns this PC into the lab server for {} student PCs in the domain {}: \
+         automatic student sign-in, allowed programs and websites, MySQL and classroom control. \
+         Expect most of a day, mostly waiting for installs. You can close the wizard at any \
+         time; it continues where you left off.",
+        app.cfg.pc_count, app.cfg.domain
+    );
+    theme::page_header(ui, "Set up the computer lab", &intro);
+    let checks = welcome_checks(&app.cfg);
+    theme::card(
+        ui,
+        None,
+        "Before you start",
+        "Tick each item when it is true. Next becomes available once all are ticked.",
+        |ui| checklist(app, ui, &checks),
+    );
+    theme::callout(
+        ui,
+        Tone::Info,
+        "Passwords are never saved. Each step asks for the ones it needs.",
+    );
+}
+
+/// Problems in the settings, shown on the pages where they are entered.
+fn settings_problems_callout(app: &LabApp, ui: &mut Ui) {
+    let problems = tabs::settings_problems(app);
+    if !problems.is_empty() {
+        theme::callout(
+            ui,
+            Tone::Warning,
+            &format!("Fix before installing:\n  - {}", problems.join("\n  - ")),
+        );
+    }
+}
+
+fn server(app: &mut LabApp, ui: &mut Ui) {
+    theme::page_header(
+        ui,
+        "This server",
+        "Lab Manager gives this PC a new name and a fixed address on the lab network. Detect \
+         reads its current network settings so you can choose from lists.",
+    );
+    let busy = app.runner.is_busy();
+    theme::card(ui, None, "Name and network", "", |ui| {
+        ui.horizontal(|ui| {
+            if theme::button(ui, !busy, "Detect") {
+                app.start(detect_task());
+            }
+            let found = match &app.wizard.detected {
+                Some(d) => format!(
+                    "This PC is now called {} with time zone \"{}\".",
+                    d.computer_name, d.time_zone
+                ),
+                None => {
+                    "Reads the network adapters, addresses and time zones. Changes nothing.".into()
+                }
+            };
+            theme::hint(ui, &found);
+        });
+        ui.add_space(6.0);
+        tabs::settings_grid(ui, "wizard-server", |ui| {
+            tabs::settings_row(ui, "Server name", &mut app.cfg.server_name);
+            adapter_row(app, ui);
+            ui.label("Server IP address");
+            let ip =
+                ui.add(egui::TextEdit::singleline(&mut app.cfg.server_ip).desired_width(360.0));
+            if ip.changed() {
+                rebase_network(&mut app.cfg, &mut app.settings_text);
+            }
+            ui.end_row();
+            tabs::settings_row(ui, "Router / gateway", &mut app.cfg.gateway);
+            time_zone_row(app, ui);
+            ui.label("Lab network");
+            ui.label(
+                RichText::new(format!(
+                    "{}0 to {}255",
+                    app.cfg.network_prefix, app.cfg.network_prefix
+                ))
+                .color(theme::MUTED),
+            );
+            ui.end_row();
+            ui.label("Student PCs (fixed addresses)");
+            ui.label(
+                RichText::new(format!(
+                    "{} to {}",
+                    app.cfg.pc_ip(1),
+                    app.cfg.pc_ip(app.cfg.pc_count)
+                ))
+                .color(theme::MUTED),
+            );
+            ui.end_row();
+        });
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new("Advanced settings")
+            .id_salt("wizard-server-advanced")
+            .default_open(false)
+            .show(ui, |ui| {
+                let c = &mut app.cfg;
+                let t = &mut app.settings_text;
+                tabs::settings_grid(ui, "wizard-server-advanced-grid", |ui| {
+                    tabs::settings_row(ui, "Internet DNS (comma-separated)", &mut t.dns_forwarders);
+                    tabs::settings_row(
+                        ui,
+                        "AdGuard address (second server address)",
+                        &mut c.adguard_ip,
+                    );
+                    ui.label("PC address = network + this + PC number");
+                    ui.add(egui::DragValue::new(&mut c.pc_ip_offset).range(1..=150));
+                    ui.end_row();
+                    tabs::settings_row(ui, "Filtered PC address ranges", &mut t.filter_subnets);
+                });
+            });
+    });
+    settings_problems_callout(app, ui);
+}
+
+fn adapter_row(app: &mut LabApp, ui: &mut Ui) {
+    ui.label("Network adapter");
+    let adapters = app
+        .wizard
+        .detected
+        .as_ref()
+        .map(|d| d.adapters.clone())
+        .unwrap_or_default();
+    let before = app.adapter.clone();
+    ui.vertical(|ui| {
+        if adapters.is_empty() {
+            ui.add(
+                egui::TextEdit::singleline(&mut app.adapter)
+                    .hint_text("e.g. Ethernet (or press Detect)")
+                    .desired_width(360.0),
+            );
+        } else {
+            egui::ComboBox::from_id_salt("wizard-adapter")
+                .width(360.0)
+                .selected_text(app.adapter.as_str())
+                .show_ui(ui, |ui| {
+                    for a in &adapters {
+                        let label = format!("{} ({})", a.name, a.status);
+                        ui.selectable_value(&mut app.adapter, a.name.clone(), label);
+                    }
+                });
+            if let Some(a) = adapters.iter().find(|a| a.name == app.adapter) {
+                let now = if a.ip.is_empty() {
+                    "no IPv4 address yet".to_string()
+                } else if a.gateway.is_empty() {
+                    format!("now {}/{}", a.ip, a.prefix_length)
+                } else {
+                    format!("now {}/{}, router {}", a.ip, a.prefix_length, a.gateway)
+                };
+                theme::hint(ui, &now);
+            }
+        }
+    });
+    ui.end_row();
+    if app.adapter != before {
+        app.progress.adapter = app.adapter.trim().to_string();
+        app.save_progress();
+    }
+}
+
+fn time_zone_row(app: &mut LabApp, ui: &mut Ui) {
+    ui.label("Time zone");
+    let zones = app
+        .wizard
+        .detected
+        .as_ref()
+        .map(|d| d.time_zones.as_slice())
+        .unwrap_or_default();
+    if zones.is_empty() {
+        ui.add(egui::TextEdit::singleline(&mut app.cfg.time_zone).desired_width(360.0));
+    } else {
+        let selected = zones
+            .iter()
+            .find(|z| z.id == app.cfg.time_zone)
+            .map(|z| z.name.clone())
+            .unwrap_or_else(|| app.cfg.time_zone.clone());
+        egui::ComboBox::from_id_salt("wizard-time-zone")
+            .width(360.0)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                for z in zones {
+                    ui.selectable_value(&mut app.cfg.time_zone, z.id.clone(), &z.name);
+                }
+            });
+    }
+    ui.end_row();
+}
+
+fn lab(app: &mut LabApp, ui: &mut Ui) {
+    theme::page_header(
+        ui,
+        "The lab",
+        "Names for the domain, the student PCs and the two accounts. The defaults suit most labs.",
+    );
+    theme::card(ui, None, "Domain, PCs and accounts", "", |ui| {
+        let c = &mut app.cfg;
+        tabs::settings_grid(ui, "wizard-lab", |ui| {
+            tabs::settings_row(ui, "Domain name", &mut c.domain);
+            tabs::settings_row(ui, "Domain short name", &mut c.net_bios);
+            ui.label("Number of student PCs");
+            ui.add(egui::DragValue::new(&mut c.pc_count).range(1..=99));
+            ui.end_row();
+            tabs::settings_row(ui, "PC name prefix", &mut c.pc_prefix);
+            ui.label("");
+            theme::hint(
+                ui,
+                &format!(
+                    "The PCs will be called {p}01 to {p}{n:02}.",
+                    p = c.pc_prefix,
+                    n = c.pc_count
+                ),
+            );
+            ui.end_row();
+            tabs::settings_row(ui, "Your admin account", &mut c.admin_user);
+            tabs::settings_row(ui, "Student account", &mut c.student_user);
+        });
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new("Advanced settings")
+            .id_salt("wizard-lab-advanced")
+            .default_open(false)
+            .show(ui, |ui| {
+                let c = &mut app.cfg;
+                let t = &mut app.settings_text;
+                tabs::settings_grid(ui, "wizard-lab-advanced-grid", |ui| {
+                    tabs::settings_row(ui, "Student group", &mut c.student_group);
+                    tabs::settings_row(ui, "Student files folder on each PC", &mut c.student_files);
+                    tabs::settings_row(ui, "Software share folder", &mut c.software_root);
+                    tabs::settings_row(ui, "Student Work folder", &mut c.student_work_root);
+                    tabs::settings_row(ui, "Logs folder", &mut c.log_root);
+                    tabs::settings_row(ui, "Class folders in Student Work", &mut t.class_folders);
+                    tabs::settings_row(ui, "Edge home page", &mut c.home_page);
+                    ui.label("Reset the student account at every restart");
+                    ui.checkbox(&mut c.reset_student_profile, "");
+                    ui.end_row();
+                    ui.label("Block pen drives and other removable storage");
+                    ui.checkbox(&mut c.block_usb_storage, "");
+                    ui.end_row();
+                });
+            });
+    });
+    settings_problems_callout(app, ui);
+}
+
+fn summary_row(ui: &mut Ui, label: &str, value: &str) {
+    ui.label(RichText::new(label).color(theme::MUTED));
+    ui.label(RichText::new(value).color(theme::INK));
+    ui.end_row();
+}
+
+fn install_page(app: &mut LabApp, ui: &mut Ui) {
+    theme::page_header(
+        ui,
+        "Install Lab Manager",
+        "Check the summary, then install. Lab Manager saves the settings, copies itself to \
+         Program Files and puts a shortcut on your desktop and in the Start menu. After each \
+         restart, open it from there.",
+    );
+    theme::card(ui, None, "Summary", "", |ui| {
+        let c = &app.cfg;
+        tabs::settings_grid(ui, "wizard-summary", |ui| {
+            summary_row(
+                ui,
+                "Server",
+                &format!("{} at {}", c.server_name, c.server_ip),
+            );
+            summary_row(ui, "Network adapter", app.adapter.trim());
+            summary_row(ui, "Router", &c.gateway);
+            summary_row(ui, "Time zone", &c.time_zone);
+            summary_row(ui, "Domain", &format!("{} ({})", c.domain, c.net_bios));
+            summary_row(
+                ui,
+                "Student PCs",
+                &format!("{p}01 to {p}{n:02}", p = c.pc_prefix, n = c.pc_count),
+            );
+            summary_row(
+                ui,
+                "Accounts",
+                &format!("{} (you), {} (students)", c.admin_user, c.student_user),
+            );
+            summary_row(ui, "Lab data", &c.software_root);
+        });
+    });
+
+    let problems = tabs::settings_problems(app);
+    let busy = app.runner.is_busy();
+    let target = install::target_exe();
+    theme::card(ui, None, "Install", "", |ui| {
+        theme::status_line(
+            ui,
+            config::app_settings_path().is_file(),
+            "Settings saved for Lab Manager and the setup scripts",
+        );
+        theme::status_line(
+            ui,
+            install::is_installed(),
+            &format!("Lab Manager copied to {}", target.display()),
+        );
+        theme::status_line(
+            ui,
+            app.progress.shortcuts,
+            "Shortcut on your desktop and in the Start menu",
+        );
+        ui.add_space(6.0);
+        if !problems.is_empty() {
+            theme::callout(
+                ui,
+                Tone::Error,
+                &format!(
+                    "Go back and fix these first:\n  - {}",
+                    problems.join("\n  - ")
+                ),
+            );
+            ui.add_space(6.0);
+        }
+        if let Some(err) = &app.wizard.install_error {
+            theme::callout(ui, Tone::Error, err);
+            ui.add_space(6.0);
+        }
+        let label = if install::is_installed() {
+            "Install again"
+        } else {
+            "Install"
+        };
+        if theme::primary_button(ui, !busy && problems.is_empty(), label) {
+            run_install(app);
+        }
+    });
+}
+
+fn run_install(app: &mut LabApp) {
+    app.wizard.install_error = None;
+    if !tabs::save_settings(app) {
+        app.wizard.install_error =
+            Some("The settings could not be saved: see the output below.".into());
+        return;
+    }
+    match install::copy_exe() {
+        Ok(done) => app.note(LineKind::Success, done),
+        Err(err) => {
+            app.note(LineKind::Error, format!("Install: {err}"));
+            app.wizard.install_error = Some(err);
+            return;
+        }
+    }
+    app.start(install::shortcut_task(true));
+}
+
+fn step_page(app: &mut LabApp, ui: &mut Ui, step: u8) {
+    theme::page_header(
+        ui,
+        &format!("Step {step} of {STEP_COUNT}: {}", tabs::step_title(step)),
+        "",
+    );
+    ui.horizontal(|ui| {
+        let (text, fg, bg) = if app.runner.is_busy() && app.running_step == Some(step) {
+            ("Running", theme::ACCENT, theme::ACCENT_SOFT)
+        } else if step_done(&app.progress, &app.cfg, step) {
+            ("Done", theme::GREEN, theme::GREEN_SOFT)
+        } else if app.wizard.failed_step == Some(step) {
+            (
+                "Did not finish: read the red lines below",
+                theme::RED,
+                theme::RED_SOFT,
+            )
+        } else if MANUAL_STEPS.contains(&step) {
+            ("Done when every item is ticked", theme::MUTED, theme::LINE)
+        } else {
+            ("Not run yet", theme::MUTED, theme::LINE)
+        };
+        theme::pill(ui, text, fg, bg);
+    });
+    ui.add_space(10.0);
+
+    let before = before_checks(step, &app.cfg);
+    if !before.is_empty() {
+        theme::card(ui, None, "Before you run this step", "", |ui| {
+            checklist(app, ui, &before)
+        });
+    }
+    tabs::step(app, ui, step);
+    let after = after_checks(step, &app.cfg);
+    if !after.is_empty() {
+        theme::card(ui, None, "Before you go on", "", |ui| {
+            checklist(app, ui, &after);
+        });
+    }
+    if step == 1 || step == 2 {
+        theme::callout(
+            ui,
+            Tone::Info,
+            "The server restarts after this step. Open Lab Manager again from the desktop \
+             shortcut and the wizard continues here.",
+        );
+    }
+}
+
+fn finished(app: &mut LabApp, ui: &mut Ui) {
+    let open: Vec<u8> = (1..=STEP_COUNT)
+        .filter(|&n| !step_done(&app.progress, &app.cfg, n))
+        .collect();
+    let intro = if open.is_empty() {
+        "Every setup step is done. From now on, use Lab Manager from the desktop shortcut for \
+         the daily work."
+            .to_string()
+    } else {
+        format!(
+            "{} of {STEP_COUNT} steps are done. The ones without a tick can be finished later \
+             here or on the First-time setup page.",
+            STEP_COUNT as usize - open.len()
+        )
+    };
+    let title = if open.is_empty() {
+        "The lab is set up"
+    } else {
+        "Setup summary"
+    };
+    theme::page_header(ui, title, &intro);
+    theme::card(ui, None, "Setup steps", "", |ui| {
+        for n in 1..=STEP_COUNT {
+            let done = !open.contains(&n);
+            theme::status_line(ui, done, &format!("{n}. {}", tabs::step_title(n)));
+        }
+    });
+    theme::card(
+        ui,
+        None,
+        "Every day",
+        "These pages are where you run the lab once it is set up.",
+        |ui| {
+            ui.horizontal(|ui| {
+                for (label, tab) in [
+                    ("PCs", Tab::Pcs),
+                    ("Allowed programs", Tab::Programs),
+                    ("Websites", Tab::Websites),
+                ] {
+                    if theme::button(ui, true, label) {
+                        app.progress.finished = true;
+                        app.save_progress();
+                        app.show_tab(tab);
+                    }
+                }
+            });
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_round_trip() {
+        for index in 0..PAGE_COUNT {
+            assert_eq!(Page::from_index(index).index(), index);
+        }
+        assert_eq!(Page::from_index(4), Page::Step(1));
+        assert_eq!(Page::from_index(PAGE_COUNT - 2), Page::Step(STEP_COUNT));
+        assert_eq!(Page::from_index(99), Page::Finished);
+    }
+
+    #[test]
+    fn server_ip_moves_the_network() {
+        let mut cfg = LabConfig::default();
+        let mut text = SettingsText {
+            filter_subnets: cfg.filter_subnets.join(", "),
+            ..SettingsText::default()
+        };
+        cfg.server_ip = "10.20.30.10".into();
+        rebase_network(&mut cfg, &mut text);
+        assert_eq!(cfg.network_prefix, "10.20.30.");
+        assert_eq!(cfg.gateway, "10.20.30.1");
+        assert_eq!(cfg.adguard_ip, "10.20.30.11");
+        assert_eq!(cfg.pc_ip(1), "10.20.30.101");
+        assert_eq!(text.filter_subnets, "10.20.30.96/27, 10.20.30.128/28");
+
+        // A half-typed address changes nothing.
+        cfg.server_ip = "10.20.".into();
+        rebase_network(&mut cfg, &mut text);
+        assert_eq!(cfg.network_prefix, "10.20.30.");
+        // An address the user set by hand in another network is kept.
+        cfg.gateway = "172.16.0.1".into();
+        cfg.server_ip = "10.20.31.10".into();
+        rebase_network(&mut cfg, &mut text);
+        assert_eq!(cfg.gateway, "172.16.0.1");
+        assert_eq!(text.filter_subnets, "10.20.31.96/27, 10.20.31.128/28");
+    }
+
+    #[test]
+    fn progress_round_trip() {
+        let dir = std::env::temp_dir().join(format!("labmanager-wizard-{}", std::process::id()));
+        let path = dir.join("setup-progress.json");
+        assert_eq!(SetupProgress::load_from(&path).unwrap(), None);
+        let progress = SetupProgress {
+            page: 7,
+            adapter: "Ethernet 2".into(),
+            checks: ["welcome.cable".to_string()].into(),
+            steps_done: [1, 2].into(),
+            ..SetupProgress::default()
+        };
+        config::save_json(&path, &progress).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.to_lowercase().contains("password"));
+        assert_eq!(SetupProgress::load_from(&path).unwrap(), Some(progress));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn welcome_needs_every_tick() {
+        let cfg = LabConfig::default();
+        let mut progress = SetupProgress::default();
+        let checks = welcome_checks(&cfg);
+        for item in &checks[..checks.len() - 1] {
+            progress.checks.insert(item.id.to_string());
+        }
+        assert!(!welcome_complete(&progress, &cfg));
+        progress
+            .checks
+            .insert(checks[checks.len() - 1].id.to_string());
+        assert!(welcome_complete(&progress, &cfg));
+    }
+
+    #[test]
+    fn manual_steps_are_done_by_ticks() {
+        let cfg = LabConfig::default();
+        let mut progress = SetupProgress::default();
+        assert!(!step_done(&progress, &cfg, 9));
+        progress.checks.insert("step9.bios".into());
+        progress.checks.insert("step9.joined".into());
+        assert!(step_done(&progress, &cfg, 9));
+        // Steps with a button count only when their task succeeded.
+        progress.checks.insert("step3.dhcprange".into());
+        assert!(!step_done(&progress, &cfg, 3));
+        progress.steps_done.insert(3);
+        assert!(step_done(&progress, &cfg, 3));
+    }
+
+    #[test]
+    fn detect_output_is_read() {
+        let output = vec![
+            "something else".to_string(),
+            r#"LABDETECT:{"ComputerName":"WIN-AB12","TimeZone":"India Standard Time","Adapters":[{"Name":"Ethernet","Status":"Up","Ip":"192.168.1.5","PrefixLength":24,"Gateway":"192.168.1.1"}],"TimeZones":[{"Id":"UTC","Name":"(UTC) Coordinated Universal Time"}]}"#.to_string(),
+        ];
+        let d = parse_detect(&output).unwrap();
+        assert_eq!(d.computer_name, "WIN-AB12");
+        assert_eq!(d.adapters[0].gateway, "192.168.1.1");
+        assert_eq!(d.adapters[0].prefix_length, 24);
+        assert_eq!(d.time_zones[0].id, "UTC");
+        assert!(parse_detect(&output[..1]).is_err());
+    }
+}

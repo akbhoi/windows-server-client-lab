@@ -1,0 +1,16 @@
+<Project Sdk="WixToolset.Sdk/7.0.1">
+  <!-- LabManager-Setup-<version>.exe, with the .msi of LabManager.wixproj inside. -->
+  <PropertyGroup>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.0.0</ProductVersion>
+    <OutputType>Bundle</OutputType>
+    <OutputName>LabManager-Setup-$(ProductVersion)</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants>ProductVersion=$(ProductVersion)</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Bundle.wxs" />
+    <PackageReference Include="WixToolset.BootstrapperApplications.wixext" Version="7.0.1" />
+    <ProjectReference Include="LabManager.wixproj" />
+  </ItemGroup>
+</Project>

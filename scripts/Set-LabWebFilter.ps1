@@ -1,0 +1,105 @@
+<#
+.SYNOPSIS
+    Lab-wide web filter in the DNS server on SERVER01. Works for every program on the lab
+    PCs (not only Edge), because a blocked site's name simply does not resolve.
+
+.DESCRIPTION
+    Modes:
+      AllowList - lab PCs can reach ONLY the sites in AllowedSites.txt (and their sub-sites).
+      BlockList - lab PCs can reach everything EXCEPT the sites in BlockedSites.txt.
+      Off       - no filtering (use during the maintenance window for Windows Update).
+      Show      - shows the current filter.
+    Only the lab PC addresses (FilterSubnets in lab.json) are filtered. The server itself
+    and other devices on the network are not affected.
+    After editing a list file, run the same mode again to apply it.
+
+.EXAMPLE
+    .\Set-LabWebFilter.ps1 -Mode AllowList
+.EXAMPLE
+    .\Set-LabWebFilter.ps1 -Mode Off
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('AllowList', 'BlockList', 'Off', 'Show')][string]$Mode,
+    [string]$AllowFile,
+    [string]$BlockFile,
+    # Default: FilterSubnets from lab.json (192.168.10.96/27 and .128/28 cover LAB-01 ... LAB-39).
+    [string[]]$LabSubnets
+)
+$ErrorActionPreference = 'Stop'
+Import-Module DnsServer
+. (Join-Path $PSScriptRoot 'LabCommon.ps1')
+$Lab = Get-LabConfig
+if (-not $AllowFile) { $AllowFile = Join-Path $LabConfigDir 'AllowedSites.txt' }
+if (-not $BlockFile) { $BlockFile = Join-Path $LabConfigDir 'BlockedSites.txt' }
+if (-not $LabSubnets) { $LabSubnets = @($Lab.FilterSubnets) }
+if ($LabSubnets.Count -eq 0) { throw 'No filter subnets: set FilterSubnets in lab.json.' }
+
+$SubnetName = 'LabPCs'
+$PolicyName = 'Lab web filter'
+
+function Read-SiteList {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { throw ('List file not found: {0}' -f $Path) }
+    $valid = '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+    $sites = @(Get-Content -LiteralPath $Path |
+            ForEach-Object { ($_ -replace '#.*$', '').Trim().ToLower().TrimEnd('.') } |
+            Where-Object { $_ -ne '' } | Sort-Object -Unique)
+    foreach ($site in $sites) {
+        if ($site -notmatch $valid) { throw ('"{0}" in {1} is not a valid domain name (write it like example.com).' -f $site, $Path) }
+    }
+    if ($sites.Count -eq 0) { throw ('{0} contains no domain names.' -f $Path) }
+    # Each name and every sub-name: example.com and *.example.com
+    return @($sites | ForEach-Object { $_; ('*.{0}' -f $_) })
+}
+
+function Remove-LabFilter {
+    # With no policies at all the cmdlet reports an error instead of returning nothing.
+    $existing = @(Get-DnsServerQueryResolutionPolicy -ErrorAction SilentlyContinue | Where-Object Name -eq $PolicyName)
+    if ($existing.Count -gt 0) { Remove-DnsServerQueryResolutionPolicy -Name $PolicyName -Force }
+}
+
+function Set-LabSubnet {
+    $existing = @(Get-DnsServerClientSubnet -ErrorAction SilentlyContinue | Where-Object Name -eq $SubnetName)
+    if ($existing.Count -gt 0) { Remove-DnsServerClientSubnet -Name $SubnetName -Force }
+    $null = Add-DnsServerClientSubnet -Name $SubnetName -IPv4Subnet $LabSubnets
+}
+
+switch ($Mode) {
+    'Show' {
+        $policy = @(Get-DnsServerQueryResolutionPolicy -ErrorAction SilentlyContinue | Where-Object Name -eq $PolicyName)
+        if ($policy.Count -eq 0) { Write-Host 'Web filter is OFF.'; return }
+        $policy | Format-List Name, Action, IsEnabled, Criteria | Out-Host
+        return
+    }
+    'Off' {
+        Remove-LabFilter
+        Clear-DnsServerCache -Force
+        Write-Host 'Web filter is OFF: lab PCs can reach every site. Remember to switch it back on.'
+    }
+    'AllowList' {
+        $names = Read-SiteList -Path $AllowFile
+        Remove-LabFilter
+        Set-LabSubnet
+        try {
+            $null = Add-DnsServerQueryResolutionPolicy -Name $PolicyName -Action DENY -Condition AND -ProcessingOrder 1 `
+                -ClientSubnet ('EQ,{0}' -f $SubnetName) -Fqdn ('NE,' + ($names -join ','))
+        }
+        catch { throw ('Could not apply the filter - the web filter is now OFF: {0}' -f $_.Exception.Message) }
+        Clear-DnsServerCache -Force
+        Write-Host ('Web filter is ON (allow-list): lab PCs can reach only {0} listed domain(s).' -f ($names.Count / 2))
+    }
+    'BlockList' {
+        $names = Read-SiteList -Path $BlockFile
+        Remove-LabFilter
+        Set-LabSubnet
+        try {
+            $null = Add-DnsServerQueryResolutionPolicy -Name $PolicyName -Action DENY -Condition AND -ProcessingOrder 1 `
+                -ClientSubnet ('EQ,{0}' -f $SubnetName) -Fqdn ('EQ,' + ($names -join ','))
+        }
+        catch { throw ('Could not apply the filter - the web filter is now OFF: {0}' -f $_.Exception.Message) }
+        Clear-DnsServerCache -Force
+        Write-Host ('Web filter is ON (block-list): {0} domain(s) blocked for the lab PCs.' -f ($names.Count / 2))
+    }
+}
+Write-Host 'Lab PCs notice the change within a few minutes (or run ipconfig /flushdns on a PC).'

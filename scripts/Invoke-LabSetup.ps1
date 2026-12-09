@@ -1,0 +1,647 @@
+<#
+.SYNOPSIS
+    First-time setup of the lab server, one step at a time. Lab Manager's Setup tab runs these
+    steps; you can also run them yourself in PowerShell (as administrator) on the server.
+
+.DESCRIPTION
+    Steps, in order:
+      ListAdapters  - lists the network adapters (to find the name for ServerBasics).
+      ServerBasics  - fixed IP address, DNS, time zone, computer name. Restart afterwards.
+      Domain        - installs AD DS and DNS and creates the domain. RESTARTS the server.
+                      Needs $env:LAB_DSRM_PASSWORD.
+      Network       - DNS forwarders (internet look-ups). The lab has no DHCP server of its own:
+                      every PC gets a fixed address from Join-LabPC.ps1.
+      Accounts      - organisational units, groups, the labadmin and student accounts.
+                      Needs $env:LAB_ADMIN_PASSWORD and $env:LAB_STUDENT_PASSWORD.
+      Shares        - folders and shares on the data drive.
+      GroupPolicy   - creates or updates all lab Group Policy objects (backs up all GPOs first).
+                      Needs $env:LAB_STUDENT_PASSWORD (for automatic sign-in).
+      EdgeAllowList - Edge: block every site except Config\AllowedSites.txt (matches the AllowList filter).
+      EdgeOpen      - Edge: remove the block-all and allow lists (matches the BlockList and Off filter).
+      Veyon         - creates the Veyon key pair and exports key and configuration to the share.
+      VeyonComputers- adds every lab PC (name and fixed address from lab.json) to Veyon Master.
+      Office        - writes Office\configuration.xml and downloads Office to the share.
+                      Uses $env:LAB_OFFICE_KEY (MAK key; empty = KMS activation).
+    Every step can be run again; it only adds or corrects what is missing.
+
+.EXAMPLE
+    .\Invoke-LabSetup.ps1 -Step Network
+#>
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'AdapterName',
+    Justification = 'Read by Invoke-ServerBasics through the script scope.')]
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [ValidateSet('ListAdapters', 'ServerBasics', 'Domain', 'Network', 'Accounts', 'Shares', 'GroupPolicy',
+        'EdgeAllowList', 'EdgeOpen', 'Veyon', 'VeyonComputers', 'Office')]
+    [string]$Step,
+    [string]$AdapterName
+)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'LabCommon.ps1')
+$Lab = Get-LabConfig
+
+function Get-RequiredSecret {
+    param([Parameter(Mandatory)][string]$Name)
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    if (-not $value) { throw ('{0} is not set. Enter the password in Lab Manager.' -f $Name) }
+    return $value
+}
+
+function Get-PrefixLength {
+    # 192.168.10. -> 24 (the lab network is assumed to be a /24, as in the guide)
+    if (([string]$Lab.NetworkPrefix).Split('.').Count -ne 4) { throw 'NetworkPrefix in lab.json must look like 192.168.10.' }
+    return 24
+}
+
+# ------------------------------------------------------------------------- ListAdapters
+function Invoke-ListAdapters {
+    Get-NetAdapter | Sort-Object Name | Format-Table Name, InterfaceDescription, Status, MacAddress -AutoSize |
+        Out-String -Width 200 | Write-Host
+}
+
+# ------------------------------------------------------------------------- ServerBasics
+function Invoke-ServerBasics {
+    if (-not $AdapterName) { throw 'Choose the network adapter name first (List adapters).' }
+    $adapter = Get-NetAdapter -Name $AdapterName
+    $ip = [string]$Lab.ServerIp
+    $existing = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -eq $adapter.ifIndex -and $_.IPAddress -eq $ip })
+    if ($existing.Count -eq 0) {
+        Set-NetIPInterface -InterfaceIndex $adapter.ifIndex -Dhcp Disabled
+        # Filter with Where-Object: Get-NetIPAddress/Get-NetRoute with a filter that matches nothing is an error.
+        @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceIndex -eq $adapter.ifIndex) |
+            Remove-NetIPAddress -Confirm:$false
+        @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -eq $adapter.ifIndex -and $_.DestinationPrefix -eq '0.0.0.0/0' }) |
+            Remove-NetRoute -Confirm:$false
+        $null = New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress $ip -PrefixLength (Get-PrefixLength) `
+            -DefaultGateway ([string]$Lab.Gateway)
+        Write-Host ('Fixed address {0} set on {1}.' -f $ip, $AdapterName)
+    }
+    else {
+        Write-Host ('{0} already has {1}.' -f $AdapterName, $ip)
+    }
+    # The server's own address, not 127.0.0.1: with AdGuard Home installed, Windows DNS listens on ServerIp only.
+    $dnsServer = if (Get-Service -Name DNS -ErrorAction SilentlyContinue) { $ip } else { [string]$Lab.Gateway }
+    Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses $dnsServer
+    Set-TimeZone -Id ([string]$Lab.TimeZone)
+    Write-Host ('Time zone: {0}' -f $Lab.TimeZone)
+    if ($env:COMPUTERNAME -ne [string]$Lab.ServerName) {
+        Rename-Computer -NewName ([string]$Lab.ServerName) -Force
+        Write-Host ('Computer renamed to {0}. RESTART the server before the next step.' -f $Lab.ServerName)
+    }
+    else {
+        Write-Host ('Computer name is already {0}.' -f $Lab.ServerName)
+    }
+}
+
+# ------------------------------------------------------------------------------- Domain
+function Invoke-Domain {
+    if ($env:COMPUTERNAME -ne [string]$Lab.ServerName) { throw 'Run Server basics and restart first (the computer name is not yet set).' }
+    $null = Install-WindowsFeature -Name AD-Domain-Services, DNS -IncludeManagementTools
+    Write-Host 'Roles installed: Active Directory, DNS.'
+    $isDc = (Get-CimInstance -ClassName Win32_ComputerSystem).DomainRole -ge 4
+    if ($isDc) { Write-Host 'This server is already a domain controller - nothing more to do.'; return }
+    $dsrm = ConvertTo-SecureString (Get-RequiredSecret 'LAB_DSRM_PASSWORD') -AsPlainText -Force
+    Import-Module ADDSDeployment
+    Write-Host ('Creating domain {0} - the server restarts by itself when this finishes.' -f $Lab.Domain)
+    Install-ADDSForest -DomainName ([string]$Lab.Domain) -DomainNetbiosName ([string]$Lab.NetBios) -InstallDns `
+        -SafeModeAdministratorPassword $dsrm -Force
+}
+
+# ------------------------------------------------------------------------------ Network
+function Invoke-Network {
+    Import-Module DnsServer
+    $adapter = Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -eq ([string]$Lab.ServerIp) | Select-Object -First 1
+    if (-not $adapter) { throw ('No adapter has the server address {0}. Run Server basics first.' -f $Lab.ServerIp) }
+    Set-DnsClientServerAddress -InterfaceIndex $adapter.InterfaceIndex -ServerAddresses ([string]$Lab.ServerIp)
+    if (@(Get-Service | Where-Object Name -eq 'AdGuardHome').Count -gt 0) {
+        # AdGuard Home is installed: keep sending look-ups through it (Install-LabAdGuard.ps1).
+        Set-DnsServerForwarder -IPAddress ([string]$Lab.AdGuardIp) -UseRootHint $false
+        Write-Host ('DNS forwarder: AdGuard Home on {0} (it uses {1}).' -f $Lab.AdGuardIp, (@($Lab.DnsForwarders) -join ', '))
+    }
+    else {
+        Set-DnsServerForwarder -IPAddress @($Lab.DnsForwarders)
+        Write-Host ('DNS forwarders: {0}' -f (@($Lab.DnsForwarders) -join ', '))
+    }
+    $first = [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + 1)
+    $last = [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + [int]$Lab.PcCount)
+    Write-Host ('The lab PCs use fixed addresses {0} - {1}, set by Join-LabPC.ps1 on each PC.' -f $first, $last)
+    Write-Host ('Check that the router hands out (DHCP) none of these addresses and not {0}.' -f $Lab.ServerIp)
+}
+
+# ----------------------------------------------------------------------------- Accounts
+function Invoke-Accounts {
+    Import-Module ActiveDirectory
+    $dn = (Get-ADDomain).DistinguishedName
+    $labOu = 'OU=Lab,{0}' -f $dn
+    foreach ($ou in @(@{ Name = 'Lab'; Path = $dn }, @{ Name = 'Lab-Computers'; Path = $labOu }, @{ Name = 'Lab-Users'; Path = $labOu })) {
+        $found = @(Get-ADOrganizationalUnit -Filter ('Name -eq "{0}"' -f $ou.Name) -SearchBase $ou.Path -SearchScope OneLevel)
+        if ($found.Count -eq 0) { New-ADOrganizationalUnit -Name $ou.Name -Path $ou.Path; Write-Host ('OU {0} created.' -f $ou.Name) }
+    }
+    $usersOu = 'OU=Lab-Users,{0}' -f $labOu
+    $computersOu = 'OU=Lab-Computers,{0}' -f $labOu
+    $ErrorActionPreference = 'Continue'   # read stderr as text; the exit code decides
+    $output = & redircmp.exe $computersOu 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($code -ne 0) { throw ('redircmp failed: {0}' -f $output.Trim()) }
+    Write-Host 'New computers will be placed in Lab-Computers.'
+
+    $group = [string]$Lab.StudentGroup
+    if (@(Get-ADGroup -Filter ('Name -eq "{0}"' -f $group)).Count -eq 0) {
+        New-ADGroup -Name $group -GroupScope Global -Path $usersOu
+        Write-Host ('Group {0} created.' -f $group)
+    }
+
+    $upnSuffix = [string]$Lab.Domain
+    $admin = [string]$Lab.AdminUser
+    $adminPw = ConvertTo-SecureString (Get-RequiredSecret 'LAB_ADMIN_PASSWORD') -AsPlainText -Force
+    if (@(Get-ADUser -Filter ('SamAccountName -eq "{0}"' -f $admin)).Count -eq 0) {
+        New-ADUser -Name $admin -SamAccountName $admin -UserPrincipalName ('{0}@{1}' -f $admin, $upnSuffix) -Path $usersOu `
+            -AccountPassword $adminPw -Enabled $true
+        Write-Host ('Account {0} created.' -f $admin)
+    }
+    else {
+        Set-ADAccountPassword -Identity $admin -NewPassword $adminPw -Reset
+        Write-Host ('Account {0} exists - password updated.' -f $admin)
+    }
+    Add-ADGroupMember -Identity 'Domain Admins' -Members $admin
+
+    $student = [string]$Lab.StudentUser
+    $studentPw = ConvertTo-SecureString (Get-RequiredSecret 'LAB_STUDENT_PASSWORD') -AsPlainText -Force
+    if (@(Get-ADUser -Filter ('SamAccountName -eq "{0}"' -f $student)).Count -eq 0) {
+        New-ADUser -Name $student -SamAccountName $student -UserPrincipalName ('{0}@{1}' -f $student, $upnSuffix) -Path $usersOu `
+            -AccountPassword $studentPw -Enabled $true -PasswordNeverExpires $true -CannotChangePassword $true
+        Write-Host ('Account {0} created.' -f $student)
+    }
+    else {
+        Set-ADAccountPassword -Identity $student -NewPassword $studentPw -Reset
+        Write-Host ('Account {0} exists - password updated (run the Group Policy step again so automatic sign-in uses it).' -f $student)
+    }
+    Add-ADGroupMember -Identity $group -Members $student
+    Write-Host 'Accounts ready. From now on sign in to the server as LAB\labadmin.'
+}
+
+# ------------------------------------------------------------------------------- Shares
+function Invoke-Shares {
+    $netbios = [string]$Lab.NetBios
+    $software = [string]$Lab.SoftwareRoot
+    $work = [string]$Lab.StudentWorkRoot
+    $logs = [string]$Lab.LogRoot
+    $folders = @($software) + @('Scripts', 'Config', 'Office', 'VCRedist', 'Java', 'NetBeans', 'MySQL', 'LibreOffice', 'Veyon' |
+            ForEach-Object { Join-Path $software $_ }) + @($work, $logs)
+    foreach ($class in @($Lab.ClassFolders)) { if ($class) { $folders += (Join-Path $work $class) } }
+    foreach ($folder in $folders) {
+        if (-not (Test-Path -LiteralPath $folder)) { $null = New-Item -ItemType Directory -Path $folder; Write-Host ('Created {0}' -f $folder) }
+    }
+
+    $shares = @(
+        @{ Name = 'Software'; Path = $software; Read = @("$netbios\Domain Computers", "$netbios\Domain Users"); Change = @() }
+        @{ Name = 'StudentWork'; Path = $work; Read = @(); Change = @(('{0}\{1}' -f $netbios, $Lab.StudentGroup)) }
+        @{ Name = 'Logs$'; Path = $logs; Read = @(); Change = @("$netbios\Domain Computers") }
+    )
+    foreach ($share in $shares) {
+        if (@(Get-SmbShare | Where-Object Name -eq $share.Name).Count -eq 0) {
+            $params = @{ Name = $share.Name; Path = $share.Path; FullAccess = "$netbios\Domain Admins" }
+            if ($share.Read.Count -gt 0) { $params.ReadAccess = $share.Read }
+            if ($share.Change.Count -gt 0) { $params.ChangeAccess = $share.Change }
+            $null = New-SmbShare @params
+            Write-Host ('Share {0} created.' -f $share.Name)
+        }
+    }
+
+    # Documents of the student on the server seat (the PCs create this folder themselves).
+    $seatFiles = [string]$Lab.StudentFiles
+    if (-not (Test-Path -LiteralPath $seatFiles)) { $null = New-Item -ItemType Directory -Path $seatFiles; Write-Host ('Created {0}' -f $seatFiles) }
+
+    $grants = @(
+        @{ Path = $seatFiles; Grant = ('{0}\{1}:(OI)(CI)M' -f $netbios, $Lab.StudentGroup) }
+        @{ Path = $software; Grant = "$netbios\Domain Computers:(OI)(CI)RX" }
+        @{ Path = $work; Grant = ('{0}\{1}:(OI)(CI)M' -f $netbios, $Lab.StudentGroup) }
+        @{ Path = $logs; Grant = "$netbios\Domain Computers:(OI)(CI)M" }
+    )
+    foreach ($item in $grants) {
+        $ErrorActionPreference = 'Continue'   # read stderr as text; the exit code decides
+        $output = & icacls.exe $item.Path /grant $item.Grant 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($code -ne 0) { throw ('icacls failed on {0}: {1}' -f $item.Path, $output.Trim()) }
+    }
+    Write-Host 'Folders, shares and permissions are ready.'
+}
+
+# -------------------------------------------------------------------------- GroupPolicy
+function Get-LabGpo {
+    param([Parameter(Mandatory)][string]$Name, [string[]]$LinkTargets = @())
+    $gpo = @(Get-GPO -All | Where-Object DisplayName -eq $Name) | Select-Object -First 1
+    $isNew = $false
+    if (-not $gpo) { $gpo = New-GPO -Name $Name; $isNew = $true; Write-Host ('GPO created: {0}' -f $Name) }
+    foreach ($target in $LinkTargets) {
+        $linked = @((Get-GPInheritance -Target $target).GpoLinks | Where-Object DisplayName -eq $Name)
+        if ($linked.Count -eq 0) { $null = New-GPLink -Guid $gpo.Id -Target $target -LinkEnabled Yes; Write-Host ('  linked to {0}' -f $target) }
+    }
+    $gpo | Add-Member -NotePropertyName IsNew -NotePropertyValue $isNew -Force
+    return $gpo
+}
+
+function Set-LabPolicy {
+    # A registry-based policy (the same as an Administrative Templates setting).
+    param($Gpo, [string]$Key, [string]$Name, [ValidateSet('DWord', 'String', 'ExpandString')][string]$Type, $Value)
+    $null = Set-GPRegistryValue -Guid $Gpo.Id -Key $Key -ValueName $Name -Type $Type -Value $Value
+}
+
+function Clear-LabPolicyKey {
+    param($Gpo, [string]$Key)
+    $configured = $true
+    try { $null = Get-GPRegistryValue -Guid $Gpo.Id -Key $Key }
+    catch { $configured = $false }   # Get-GPRegistryValue throws when nothing is set under the key
+    if ($configured) { $null = Remove-GPRegistryValue -Guid $Gpo.Id -Key $Key }
+}
+
+function Set-LabPreference {
+    # A Group Policy Preferences registry item (replaces any earlier item for the same value).
+    param($Gpo, [ValidateSet('Computer', 'User')][string]$Context, [string]$Key, [string]$Name,
+        [ValidateSet('DWord', 'String', 'ExpandString')][string]$Type, $Value)
+    $present = $true
+    try { $null = Get-GPPrefRegistryValue -Guid $Gpo.Id -Context $Context -Key $Key -ValueName $Name }
+    catch { $present = $false }   # Get-GPPrefRegistryValue throws when the item does not exist yet
+    if ($present) { Remove-GPPrefRegistryValue -Guid $Gpo.Id -Context $Context -Key $Key -ValueName $Name }
+    $null = Set-GPPrefRegistryValue -Guid $Gpo.Id -Context $Context -Key $Key -ValueName $Name -Type $Type -Value $Value -Action Update
+}
+
+function Read-SiteFile {
+    $path = Join-Path $LabConfigDir 'AllowedSites.txt'
+    if (-not (Test-Path -LiteralPath $path)) { throw ('Not found: {0}' -f $path) }
+    return @(Get-Content -LiteralPath $path | ForEach-Object { ($_ -replace '#.*$', '').Trim().ToLower() } |
+            Where-Object { $_ -ne '' } | Sort-Object -Unique)
+}
+
+function Set-EdgeAllowList {
+    param($Gpo)
+    $edge = 'HKCU\Software\Policies\Microsoft\Edge'
+    Clear-LabPolicyKey -Gpo $Gpo -Key "$edge\URLAllowlist"
+    $i = 1
+    foreach ($site in Read-SiteFile) {
+        Set-LabPolicy -Gpo $Gpo -Key "$edge\URLAllowlist" -Name ([string]$i) -Type String -Value $site
+        $i++
+    }
+    Write-Host ('Edge allow-list: {0} site(s).' -f ($i - 1))
+}
+
+function Step-GpoVersion {
+    # Raises the computer-side version of a GPO after its files were edited directly,
+    # so that PCs notice the change.
+    param([Parameter(Mandatory)][guid]$Id, [string]$AddMachineExtension)
+    $domain = Get-ADDomain
+    $adPath = 'CN={{{0}}},CN=Policies,CN=System,{1}' -f $Id, $domain.DistinguishedName
+    $object = Get-ADObject -Identity $adPath -Properties versionNumber, gPCMachineExtensionNames
+    $replace = @{ versionNumber = ([int]$object.versionNumber + 1) }
+    if ($AddMachineExtension) {
+        $current = [string]$object.gPCMachineExtensionNames
+        if (-not $current.Contains($AddMachineExtension)) {
+            $pairs = @([regex]::Matches($current, '\[[^\]]+\]') | ForEach-Object { $_.Value }) + $AddMachineExtension
+            $replace.gPCMachineExtensionNames = (($pairs | Sort-Object -Unique) -join '')
+        }
+    }
+    Set-ADObject -Identity $adPath -Replace $replace
+    $gptIni = '\\{0}\SYSVOL\{0}\Policies\{{{1}}}\GPT.INI' -f $domain.DNSRoot, $Id
+    $text = Get-Content -LiteralPath $gptIni -Raw
+    $text = [regex]::Replace($text, '(?m)^Version=\d+', ('Version={0}' -f $replace.versionNumber))
+    Set-Content -LiteralPath $gptIni -Value $text -Encoding ASCII -NoNewline
+}
+
+function Set-LibreOfficePolicy {
+    # LibreOffice reads HKLM\Software\Policies\LibreOffice\<node path>\<property>: Value (text)
+    # and Final = 1, which stops users changing the setting.
+    param($Gpo, [string]$Path, [string]$Value)
+    $key = 'HKLM\Software\Policies\LibreOffice\{0}' -f $Path
+    Set-LabPolicy $Gpo $key 'Value' String $Value
+    Set-LabPolicy $Gpo $key 'Final' DWord 1
+}
+
+function Set-LabMachineAppPolicy {
+    # Machine-wide program settings, for the lab PCs and for the server seat.
+    param($Gpo)
+    Set-LabPolicy $Gpo 'HKLM\Software\Policies\Microsoft\Edge' 'HideFirstRunExperience' DWord 1
+    Set-LibreOfficePolicy $Gpo 'org.openoffice.Office.Common\Misc\ShowTipOfTheDay' 'false'
+    Set-LibreOfficePolicy $Gpo 'org.openoffice.Setup\Product\WhatsNew' 'false'
+    Set-LibreOfficePolicy $Gpo 'org.openoffice.Setup\Product\WhatsNewDialog' 'false'
+    Set-LibreOfficePolicy $Gpo 'org.openoffice.Office.Common\Save\Document\WarnAlienFormat' 'false'
+    Set-LibreOfficePolicy $Gpo "org.openoffice.Office.Jobs\Jobs\org.openoffice.Office.Jobs:Job['UpdateCheck']\Arguments\AutoCheckEnabled" 'false'
+}
+
+function Invoke-GroupPolicy {
+    Import-Module GroupPolicy, ActiveDirectory
+    $domain = Get-ADDomain
+    $dn = $domain.DistinguishedName
+    $fqdn = $domain.DNSRoot
+    $netbios = [string]$Lab.NetBios
+    $labOu = 'OU=Lab-Computers,OU=Lab,{0}' -f $dn
+    $dcOu = $domain.DomainControllersContainer
+    $studentPassword = Get-RequiredSecret 'LAB_STUDENT_PASSWORD'
+
+    $backupRoot = Join-Path (Split-Path -Qualifier ([string]$Lab.SoftwareRoot)) ('\GPO-Backups\{0:yyyyMMdd-HHmmss}' -f (Get-Date))
+    $null = New-Item -ItemType Directory -Path $backupRoot -Force
+    $null = Backup-GPO -All -Path $backupRoot
+    Write-Host ('All existing GPOs backed up to {0}' -f $backupRoot)
+
+    # --- Lab - Computer Settings -------------------------------------------------------
+    $c = Get-LabGpo -Name 'Lab - Computer Settings' -LinkTargets @($labOu)
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\System' 'UserPolicyMode' DWord 1           # loopback: Merge
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows NT\CurrentVersion\Winlogon' 'SyncForegroundPolicy' DWord 1
+    Set-LabPolicy $c 'HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableFirstLogonAnimation' DWord 0
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\System' 'MaxGPOScriptWait' DWord 0
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WinRM\Service' 'AllowAutoConfig' DWord 1
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WinRM\Service' 'IPv4Filter' String '*'   # listen on the PC's own addresses; the firewall rule below limits who may connect
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoUpdate' DWord 0
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate\AU' 'AUOptions' DWord 2
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'SetUpdateNotificationLevel' DWord 1
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'UpdateNotificationLevel' DWord 2
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Power\PowerSettings\29F6C1DB-86DA-48C5-9FDB-F2B67B1F44DA' 'ACSettingIndex' DWord 0
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\WindowsStore' 'RemoveWindowsStore' DWord 1
+    Set-LabMachineAppPolicy -Gpo $c
+    # Radios: no app may switch Wi-Fi or Bluetooth; no connection sharing, hotspot or network bridge.
+    # The startup script limits Wi-Fi to the saved networks and turns Bluetooth off.
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\AppPrivacy' 'LetAppsAccessRadios' DWord 2
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\Network Connections' 'NC_ShowSharedAccessUI' DWord 0
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\Network Connections' 'NC_AllowNetBridge_NLA' DWord 0
+    $usbKey = 'HKLM\Software\Policies\Microsoft\Windows\RemovableStorageDevices'
+    if ($Lab.BlockUsbStorage) { Set-LabPolicy $c $usbKey 'Deny_All' DWord 1 } else { Clear-LabPolicyKey -Gpo $c -Key $usbKey }
+
+    $winlogon = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    Set-LabPreference $c Computer $winlogon 'AutoAdminLogon' String '1'
+    Set-LabPreference $c Computer $winlogon 'DefaultUserName' String ([string]$Lab.StudentUser)
+    Set-LabPreference $c Computer $winlogon 'DefaultDomainName' String $netbios
+    Set-LabPreference $c Computer $winlogon 'DefaultPassword' String $studentPassword
+    Set-LabPreference $c Computer $winlogon 'ForceAutoLogon' String '1'
+    Set-LabPreference $c Computer 'HKLM\SYSTEM\CurrentControlSet\Services\WinRM' 'Start' DWord 2
+
+    $store = '{0}\Lab - Computer Settings' -f $fqdn
+    # A new GPO has no firewall rules yet; Get-NetFirewallRule reports that as an error, which is expected here.
+    $rules = @(Get-NetFirewallRule -PolicyStore $store -ErrorAction SilentlyContinue | ForEach-Object { $_.DisplayName })
+    if ($rules -notcontains 'Lab - WinRM from server') {
+        $null = New-NetFirewallRule -PolicyStore $store -DisplayName 'Lab - WinRM from server' -Direction Inbound -Protocol TCP `
+            -LocalPort 5985 -RemoteAddress ([string]$Lab.ServerIp) -Profile Domain -Action Allow
+    }
+    if ($rules -notcontains 'Lab - Ping from server') {
+        $null = New-NetFirewallRule -PolicyStore $store -DisplayName 'Lab - Ping from server' -Direction Inbound -Protocol ICMPv4 `
+            -IcmpType 8 -RemoteAddress ([string]$Lab.ServerIp) -Profile Domain -Action Allow
+    }
+    Write-Host 'Lab - Computer Settings: done.'
+
+    # --- Lab - Student Restrictions -----------------------------------------------------
+    $r = Get-LabGpo -Name 'Lab - Student Restrictions' -LinkTargets @($labOu, $dcOu)
+    $explorer = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+    $system = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System'
+    Set-LabPolicy $r $explorer 'NoControlPanel' DWord 1
+    Set-LabPolicy $r $explorer 'NoRun' DWord 1
+    Set-LabPolicy $r 'HKCU\Software\Policies\Microsoft\Windows\System' 'DisableCMD' DWord 1
+    Set-LabPolicy $r $system 'DisableRegistryTools' DWord 1
+    Set-LabPolicy $r $system 'DisableLockWorkstation' DWord 1
+    Set-LabPolicy $r $system 'DisableChangePassword' DWord 1
+    Set-LabPolicy $r 'HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop' 'ScreenSaverIsSecure' String '0'
+    Set-LabPolicy $r $explorer 'HideSCANetwork' DWord 1   # no network icon: students cannot pick a Wi-Fi network
+    Set-LabPolicy $r 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop' 'NoChangingWallPaper' DWord 1
+
+    $edge = 'HKCU\Software\Policies\Microsoft\Edge'
+    Clear-LabPolicyKey -Gpo $r -Key "$edge\URLBlocklist"
+    Set-LabPolicy $r "$edge\URLBlocklist" '1' String '*'
+    Set-EdgeAllowList -Gpo $r
+    Clear-LabPolicyKey -Gpo $r -Key "$edge\RestoreOnStartupURLs"
+    Set-LabPolicy $r "$edge\RestoreOnStartupURLs" '1' String ([string]$Lab.HomePage)
+    Set-LabPolicy $r $edge 'RestoreOnStartup' DWord 4
+    Set-LabPolicy $r $edge 'HomepageLocation' String ([string]$Lab.HomePage)
+    Set-LabPolicy $r $edge 'InPrivateModeAvailability' DWord 1
+    Set-LabPolicy $r $edge 'DeveloperToolsAvailability' DWord 2
+    Set-LabPolicy $r $edge 'BrowserSignin' DWord 0
+    Set-LabPolicy $r $edge 'SyncDisabled' DWord 1
+    Set-LabPolicy $r $edge 'HideFirstRunExperience' DWord 1
+    Set-LabPolicy $r $edge 'DownloadRestrictions' DWord 3
+    Set-LabPolicy $r $edge 'DnsOverHttpsMode' String 'off'
+    # No first-run pages, offers or side panels: Edge opens straight to the home page.
+    Set-LabPolicy $r $edge 'AutoImportAtFirstRun' DWord 4
+    foreach ($name in 'DefaultBrowserSettingEnabled', 'ShowRecommendationsEnabled', 'PromotionalTabsEnabled',
+        'PersonalizationReportingEnabled', 'ShowMicrosoftRewards', 'HubsSidebarEnabled', 'EdgeShoppingAssistantEnabled',
+        'NewTabPageContentEnabled', 'UserFeedbackAllowed') {
+        Set-LabPolicy $r $edge $name DWord 0
+    }
+
+    # Office: no first-run wizard, privacy notice or sign-in prompt; Word, Excel and PowerPoint
+    # open a blank document instead of the Start screen.
+    $office = 'HKCU\Software\Policies\Microsoft\Office\16.0'
+    Set-LabPolicy $r "$office\Common\General" 'ShownFirstRunOptin' DWord 1
+    Set-LabPolicy $r "$office\FirstRun" 'BootedRTM' DWord 1
+    Set-LabPolicy $r "$office\FirstRun" 'DisableMovie' DWord 1
+    Set-LabPolicy $r "$office\Common\SignIn" 'SignInOptions' DWord 3
+    Set-LabPolicy $r "$office\Common\Privacy" 'ControllerConnectedServicesEnabled' DWord 2   # optional connected experiences off, so no notice about them
+    foreach ($app in 'Word', 'Excel', 'PowerPoint') {
+        Set-LabPolicy $r ('{0}\{1}\Options' -f $office, $app) 'DisableBootToOfficeStart' DWord 1
+    }
+
+    $shellFolders = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+    Set-LabPreference $r User $shellFolders 'Personal' ExpandString ([string]$Lab.StudentFiles)
+    Set-LabPreference $r User $shellFolders '{F42EE2D3-909F-4907-8871-4C22FC0BF756}' ExpandString ([string]$Lab.StudentFiles)
+
+    $null = Set-GPPermission -Guid $r.Id -TargetName ([string]$Lab.StudentGroup) -TargetType Group -PermissionLevel GpoApply
+    $null = Set-GPPermission -Guid $r.Id -TargetName 'Domain Computers' -TargetType Group -PermissionLevel GpoRead
+    $null = Set-GPPermission -Guid $r.Id -TargetName 'Domain Controllers' -TargetType Group -PermissionLevel GpoRead
+    $null = Set-GPPermission -Guid $r.Id -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel None -Replace
+    Write-Host 'Lab - Student Restrictions: done (applies to the student group only).'
+
+    # --- Lab - AppLocker -------------------------------------------------------------
+    $a = Get-LabGpo -Name 'Lab - AppLocker' -LinkTargets @($labOu)
+    Set-LabPreference $a Computer 'HKLM\SYSTEM\CurrentControlSet\Services\AppIDSvc' 'Start' DWord 2
+    $appLockerLdap = 'LDAP://{0}/CN={{{1}}},CN=Policies,CN=System,{2}' -f (Get-ADDomainController).HostName, $a.Id, $dn
+    $appLockerXml = [string](Get-AppLockerPolicy -Domain -Ldap $appLockerLdap -Xml)
+    if ($appLockerXml -notmatch '<File(Path|Publisher|Hash)Rule') {
+        & (Join-Path $PSScriptRoot 'New-LabAppLockerPolicy.ps1') -Mode Audit
+    }
+    else {
+        Write-Host 'Lab - AppLocker exists - its rules were left as they are (change them in the Programs tab).'
+    }
+
+    # --- Lab - Startup ---------------------------------------------------------------
+    $s = Get-LabGpo -Name 'Lab - Startup' -LinkTargets @($labOu)
+    $gpoFolder = '\\{0}\SYSVOL\{0}\Policies\{{{1}}}' -f $fqdn, $s.Id
+    $null = New-Item -ItemType Directory -Path (Join-Path $gpoFolder 'Machine\Scripts\Startup') -Force
+    $scriptsIni = Join-Path $gpoFolder 'Machine\Scripts\scripts.ini'
+    $wanted = "`r`n[Startup]`r`n0CmdLine=powershell.exe`r`n0Parameters=-NoProfile -ExecutionPolicy Bypass -File \\{0}\Software\Scripts\Invoke-LabStartup.ps1`r`n" -f $Lab.ServerName
+    $current = if (Test-Path -LiteralPath $scriptsIni) { Get-Content -LiteralPath $scriptsIni -Raw -Encoding Unicode } else { '' }
+    $scriptsCse = '[{42B5FAAE-6536-11D2-AE5A-0000F87571E3}{40B6664F-4972-11D1-A7CA-0000F87571E3}]'
+    $startupAd = Get-ADObject -Identity ('CN={{{0}}},CN=Policies,CN=System,{1}' -f $s.Id, $dn) -Properties gPCMachineExtensionNames
+    $cseMissing = -not ([string]$startupAd.gPCMachineExtensionNames).Contains($scriptsCse)
+    if ($current -ne $wanted -or $cseMissing) {
+        if ($current -ne $wanted) { Set-Content -LiteralPath $scriptsIni -Value $wanted -Encoding Unicode -NoNewline }
+        Step-GpoVersion -Id $s.Id -AddMachineExtension $scriptsCse
+        Write-Host 'Lab - Startup: startup script set.'
+    }
+    else {
+        Write-Host 'Lab - Startup: already set.'
+    }
+
+    # --- Server - Student Seat + logon right on the server ----------------------------
+    $seat = Get-LabGpo -Name 'Server - Student Seat' -LinkTargets @($dcOu)
+    Set-LabPolicy $seat 'HKLM\Software\Policies\Microsoft\Windows\System' 'UserPolicyMode' DWord 1
+    Set-LabMachineAppPolicy -Gpo $seat
+
+    $defaultDcPolicy = [guid]'6AC1786C-016F-11D2-945F-00C04FB984F9'
+    $inf = '\\{0}\SYSVOL\{0}\Policies\{{{1}}}\MACHINE\Microsoft\Windows NT\SecEdit\GptTmpl.inf' -f $fqdn, $defaultDcPolicy.ToString().ToUpper()
+    $sid = (Get-ADGroup -Identity ([string]$Lab.StudentGroup)).SID.Value
+    $lines = @(Get-Content -LiteralPath $inf -Encoding Unicode)
+    $index = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^\s*SeInteractiveLogonRight\s*=') { $index = $i; break } }
+    if ($index -lt 0) {
+        throw 'The Default Domain Controllers Policy has no "Allow log on locally" entry. Add the student group by hand (guide section 8.5) - adding it here could lock out administrators.'
+    }
+    if ($lines[$index] -notmatch ([regex]::Escape('*' + $sid) + '(,|\s*$)')) {
+        $lines[$index] = $lines[$index].TrimEnd() + ',*' + $sid
+        # Raise the version first: an extra raise is harmless, a missed one would hide the change.
+        Step-GpoVersion -Id $defaultDcPolicy
+        Set-Content -LiteralPath $inf -Value $lines -Encoding Unicode
+        Write-Host 'Student group may now sign in on the server (40th seat).'
+    }
+    else {
+        Write-Host 'Student group already allowed to sign in on the server.'
+    }
+
+    $ErrorActionPreference = 'Continue'   # gpupdate may print notes on stderr; its exit code decides
+    $output = & gpupdate.exe /force 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    Write-Host $output.Trim()
+    if ($code -ne 0) { throw ('gpupdate failed (exit code {0}).' -f $code) }
+    Write-Host 'Group Policy is ready.'
+}
+
+# ---------------------------------------------------------------------------- Veyon
+function Get-VeyonCli {
+    $cli = Join-Path $env:ProgramFiles 'Veyon\veyon-cli.exe'
+    if (-not (Test-Path -LiteralPath $cli)) { throw 'Veyon is not installed on this server. Run the Veyon installer first (full install, with Master).' }
+    return $cli
+}
+
+function Invoke-VeyonCli {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    $ErrorActionPreference = 'Continue'   # read veyon-cli messages on stderr as text; the exit code decides
+    $output = & (Get-VeyonCli) @Arguments 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($code -ne 0) { throw ('veyon-cli {0} failed (exit code {1}): {2}' -f ($Arguments -join ' '), $code, $output.Trim()) }
+    return $output
+}
+
+function Invoke-Veyon {
+    $folder = Join-Path ([string]$Lab.SoftwareRoot) 'Veyon'
+    $keys = Invoke-VeyonCli -Arguments @('authkeys', 'list')
+    if ($keys -notmatch 'teacher/private') {
+        $null = Invoke-VeyonCli -Arguments @('authkeys', 'create', 'teacher')
+        Write-Host 'Veyon key pair "teacher" created.'
+    }
+    $pem = Join-Path $folder 'teacher_public_key.pem'
+    if (Test-Path -LiteralPath $pem) { Remove-Item -LiteralPath $pem -Force }
+    $null = Invoke-VeyonCli -Arguments @('authkeys', 'export', 'teacher/public', $pem)
+    $null = Invoke-VeyonCli -Arguments @('config', 'export', (Join-Path $folder 'veyon-config.json'))
+    Write-Host ('Public key and configuration exported to {0}. Lab PCs install Veyon with them at their next start.' -f $folder)
+}
+
+function Invoke-VeyonComputers {
+    # Every PC has the fixed address NetworkPrefix + (PcIpOffset + number). Its MAC address
+    # (needed to switch it on from Veyon) is read from the server's neighbour table after a
+    # ping, so only PCs that are switched on get one.
+    $known = Invoke-VeyonCli -Arguments @('networkobjects', 'list')
+    $pcs = @()
+    $number = 0
+    foreach ($name in Get-LabPcNames -Lab $Lab) {
+        $number++
+        if ($known -match ('\b{0}\b' -f [regex]::Escape($name))) { continue }
+        $pcs += [pscustomobject]@{ Name = $name; Ip = [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + $number) }
+    }
+    if ($pcs.Count -eq 0) { Write-Host 'All PCs are already in Veyon.'; return }
+    # Ping all PCs at the same time (1 second timeout) so the server learns their MAC addresses.
+    $pings = foreach ($pc in $pcs) { (New-Object System.Net.NetworkInformation.Ping).SendPingAsync($pc.Ip, 1000) }
+    foreach ($ping in $pings) {
+        try { $null = $ping.GetAwaiter().GetResult() }
+        catch { Write-Verbose ('Ping failed: {0}' -f $_.Exception.Message) }   # switched off: no MAC, reported below
+    }
+    $neighbours = @(Get-NetNeighbor -AddressFamily IPv4 | Where-Object { $_.State -ne 'Unreachable' -and $_.LinkLayerAddress })
+    $withoutMac = @()
+    $lines = foreach ($pc in $pcs) {
+        $entry = @($neighbours | Where-Object IPAddress -eq $pc.Ip) | Select-Object -First 1
+        $mac = ''
+        if ($null -ne $entry) { $mac = ([string]$entry.LinkLayerAddress) -replace '-', ':' }
+        if (-not $mac) { $withoutMac += $pc.Name }
+        '{0};{1};{2}' -f $pc.Name, $pc.Ip, $mac
+    }
+    $csv = Join-Path $env:TEMP 'veyon-computers.csv'
+    $lines | Set-Content -LiteralPath $csv -Encoding ASCII
+    $null = Invoke-VeyonCli -Arguments @('networkobjects', 'import', $csv, 'location', 'Computer Lab', 'format', '%name%;%host%;%mac%')
+    Write-Host ('{0} PC(s) added to Veyon (location "Computer Lab"). Check Veyon Configurator > Locations & computers.' -f $pcs.Count)
+    if ($withoutMac.Count -gt 0) {
+        Write-Warning ('Switched off, so added without a MAC address (Veyon cannot switch them on): {0}. Switch them on and run this again after removing them in Veyon Configurator.' -f ($withoutMac -join ', '))
+    }
+}
+
+# ----------------------------------------------------------------------------- Office
+function Invoke-Office {
+    $folder = Join-Path ([string]$Lab.SoftwareRoot) 'Office'
+    $setup = Join-Path $folder 'setup.exe'
+    if (-not (Test-Path -LiteralPath $setup)) { throw ('Put the Office Deployment Tool setup.exe in {0} first.' -f $folder) }
+    $key = [Environment]::GetEnvironmentVariable('LAB_OFFICE_KEY')
+    if ($key -and $key -notmatch '^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$') { throw 'The Office key must look like XXXXX-XXXXX-XXXXX-XXXXX-XXXXX.' }
+    $pidKey = if ($key) { (' PIDKEY="{0}"' -f $key) } else { '' }
+    $share = '\\{0}\Software\Office' -f $Lab.ServerName
+    $xml = @"
+<Configuration>
+  <Add OfficeClientEdition="64" Channel="PerpetualVL2024" SourcePath="$share" AllowCdnFallback="FALSE">
+    <Product ID="ProPlus2024Volume"$pidKey>
+      <Language ID="en-us" />
+      <ExcludeApp ID="Outlook" />
+      <ExcludeApp ID="Lync" />
+      <ExcludeApp ID="OneDrive" />
+      <ExcludeApp ID="Groove" />
+    </Product>
+  </Add>
+  <Updates Enabled="TRUE" UpdatePath="$share" />
+  <RemoveMSI />
+  <Property Name="AUTOACTIVATE" Value="1" />
+  <Property Name="FORCEAPPSHUTDOWN" Value="TRUE" />
+  <Display Level="None" AcceptEULA="TRUE" />
+</Configuration>
+"@
+    $config = Join-Path $folder 'configuration.xml'
+    Set-Content -LiteralPath $config -Value $xml -Encoding UTF8
+    Write-Host ('configuration.xml written ({0}).' -f $(if ($key) { 'MAK key' } else { 'KMS activation' }))
+    Write-Host 'Downloading Office to the share - this can take a long time...'
+    $process = Start-Process -FilePath $setup -ArgumentList ('/download "{0}"' -f $config) -WorkingDirectory $folder -Wait -PassThru -WindowStyle Hidden
+    if ($process.ExitCode -ne 0) { throw ('Office download failed (exit code {0}). Check the server has internet access.' -f $process.ExitCode) }
+    Write-Host 'Office downloaded. Now switch it on in the Software tab (Enabled) and restart the PCs with the web filter off.'
+}
+
+switch ($Step) {
+    'ListAdapters' { Invoke-ListAdapters }
+    'ServerBasics' { Invoke-ServerBasics }
+    'Domain' { Invoke-Domain }
+    'Network' { Invoke-Network }
+    'Accounts' { Invoke-Accounts }
+    'Shares' { Invoke-Shares }
+    'GroupPolicy' { Invoke-GroupPolicy }
+    'EdgeAllowList' {
+        Import-Module GroupPolicy
+        $gpo = @(Get-GPO -All | Where-Object DisplayName -eq 'Lab - Student Restrictions') | Select-Object -First 1
+        if (-not $gpo) { throw 'Run the Group Policy setup step first.' }
+        Clear-LabPolicyKey -Gpo $gpo -Key 'HKCU\Software\Policies\Microsoft\Edge\URLBlocklist'
+        Set-LabPolicy $gpo 'HKCU\Software\Policies\Microsoft\Edge\URLBlocklist' '1' String '*'
+        Set-EdgeAllowList -Gpo $gpo
+    }
+    'EdgeOpen' {
+        Import-Module GroupPolicy
+        $gpo = @(Get-GPO -All | Where-Object DisplayName -eq 'Lab - Student Restrictions') | Select-Object -First 1
+        if (-not $gpo) { throw 'Run the Group Policy setup step first.' }
+        Clear-LabPolicyKey -Gpo $gpo -Key 'HKCU\Software\Policies\Microsoft\Edge\URLBlocklist'
+        Clear-LabPolicyKey -Gpo $gpo -Key 'HKCU\Software\Policies\Microsoft\Edge\URLAllowlist'
+        Write-Host 'Edge: site restrictions removed (the DNS web filter decides what is reachable).'
+    }
+    'Veyon' { Invoke-Veyon }
+    'VeyonComputers' { Invoke-VeyonComputers }
+    'Office' { Invoke-Office }
+}

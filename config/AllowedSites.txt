@@ -1,0 +1,26 @@
+# Sites the lab PCs may reach when the web filter is in AllowList mode.
+# One domain per line. Each line also allows every sub-site (khanacademy.org also
+# allows www.khanacademy.org). Text after # is a comment.
+# After a change run:  .\Set-LabWebFilter.ps1 -Mode AllowList
+
+# --- The lab network itself: do NOT remove (logins, policies, shares, Veyon) ---
+lab.internal
+in-addr.arpa
+
+# --- Khan Academy (domains listed by Khan Academy for school allow-lists) ---
+khanacademy.org
+kastatic.org
+kasandbox.org
+ka-cs-scratchpad-audio.s3.amazonaws.com
+youtube-nocookie.com
+ytimg.com
+googlevideo.com
+cookielaw.org
+
+# --- Windows internet check (stops the "No internet" globe icon) ---
+msftconnecttest.com
+msftncsi.com
+
+# --- Microsoft Defender virus-definition updates ---
+definitionupdates.microsoft.com
+windowsupdate.com

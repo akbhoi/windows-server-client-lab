@@ -1,0 +1,75 @@
+{
+  "Apps": [
+    {
+      "Name": "Visual C++ Redistributable (x64)",
+      "Enabled": true,
+      "Match": "Microsoft Visual C++*Redistributable (x64)*",
+      "Version": "14.0",
+      "File": "VCRedist\\vc_redist.x64.exe",
+      "Args": "/install /quiet /norestart",
+      "AfterFile": "",
+      "AfterArgs": ""
+    },
+    {
+      "Name": "Java JDK (Eclipse Temurin 21)",
+      "Enabled": true,
+      "Match": "Eclipse Temurin JDK*21*",
+      "Version": "0",
+      "File": "Java\\temurin-jdk21.msi",
+      "Args": "ADDLOCAL=FeatureMain,FeatureEnvironment,FeatureJarFileRunWith,FeatureJavaHome /qn /norestart",
+      "AfterFile": "",
+      "AfterArgs": ""
+    },
+    {
+      "Name": "Apache NetBeans",
+      "Enabled": true,
+      "Match": "Apache NetBeans*",
+      "Version": "0",
+      "File": "NetBeans\\netbeans-setup.exe",
+      "Args": "--silent --javahome \"{JAVA_HOME}\"",
+      "AfterFile": "",
+      "AfterArgs": ""
+    },
+    {
+      "Name": "MySQL Workbench",
+      "Enabled": true,
+      "Match": "MySQL Workbench*",
+      "Version": "0",
+      "File": "MySQL\\mysql-workbench.msi",
+      "Args": "/qn /norestart",
+      "AfterFile": "",
+      "AfterArgs": ""
+    },
+    {
+      "Name": "LibreOffice",
+      "Enabled": true,
+      "Match": "LibreOffice*",
+      "Version": "0",
+      "File": "LibreOffice\\libreoffice.msi",
+      "Args": "/qn /norestart ALLUSERS=1 CREATEDESKTOPLINK=0 REGISTER_ALL_MSO_TYPES=0 REGISTER_NO_MSO_TYPES=1 ISCHECKFORPRODUCTUPDATES=0 REMOVE=gm_o_Onlineupdate QUIETINSTALL=1 RebootYesNo=No",
+      "AfterFile": "",
+      "AfterArgs": ""
+    },
+    {
+      "Name": "Microsoft Office LTSC 2024",
+      "Enabled": false,
+      "Match": "Microsoft Office LTSC Professional Plus 2024*",
+      "Version": "0",
+      "File": "Office\\setup.exe",
+      "Args": "/configure \"{SHARE}\\Office\\configuration.xml\"",
+      "AfterFile": "",
+      "AfterArgs": ""
+    },
+    {
+      "Name": "Veyon (student part)",
+      "Enabled": true,
+      "Match": "Veyon*",
+      "Version": "0",
+      "File": "Veyon\\veyon-setup.exe",
+      "Args": "/S /NoMaster /ApplyConfig={SHARE}\\Veyon\\veyon-config.json",
+      "AfterFile": "%ProgramFiles%\\Veyon\\veyon-wcli.exe",
+      "AfterArgs": "authkeys import teacher/public \"{SHARE}\\Veyon\\teacher_public_key.pem\""
+    }
+  ],
+  "Remove": []
+}

@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Lab Manager .msi: installs into C:\Program Files\Lab Manager
+    lab-manager.exe
+    Scripts\*.ps1   the PowerShell scripts (Lab Manager itself runs the copies built into the exe)
+    Config\*        the default lists
+    Docs\           the setup guide (PDF and Word) and the release notes
+  plus Start menu and all-users desktop shortcuts. Settings in C:\ProgramData\LabManager and
+  everything in the Software share are never touched, also not by uninstalling.
+  Build with installer\build.ps1.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Lab Manager"
+           Manufacturer="Lab Manager"
+           Version="$(ProductVersion)"
+           UpgradeCode="81c83b4b-a25f-4ee9-a703-fad0c8d0547b"
+           Scope="perMachine"
+           Compressed="yes">
+    <SummaryInformation Description="Lab Manager $(ProductVersion): set up and manage the computer lab" />
+
+    <!-- Installing a newer version replaces the older one; an older one is refused. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Lab Manager is already installed. Uninstall it first to go back to an older version." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPCOMMENTS" Value="Sets up and manages the school computer lab." />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Lab Manager">
+        <Directory Id="ScriptsFolder" Name="Scripts" />
+        <Directory Id="ConfigFolder" Name="Config" />
+        <Directory Id="DocsFolder" Name="Docs" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="ProgramFiles" Directory="INSTALLFOLDER">
+      <!-- The exe carries a version resource (build.rs), so Windows Installer replaces an older
+           lab-manager.exe, also one without a version copied there by "Install Lab Manager". -->
+      <Component>
+        <File Id="LabManagerExe" Source="$(ExeSource)" Name="lab-manager.exe" KeyPath="yes" />
+      </Component>
+      <Files Directory="ScriptsFolder" Include="$(RepoRoot)scripts\*.ps1" />
+      <Files Directory="ConfigFolder" Include="$(RepoRoot)config\*" />
+      <Component Directory="DocsFolder">
+        <File Id="GuidePdf" Source="$(RepoRoot)docs\Computer Lab Setup Guide.pdf" KeyPath="yes" />
+      </Component>
+      <Component Directory="DocsFolder">
+        <File Id="GuideDocx" Source="$(RepoRoot)docs\Computer Lab Setup Guide.docx" KeyPath="yes" />
+      </Component>
+      <Component Directory="DocsFolder">
+        <File Id="ReleaseNotes" Source="$(RepoRoot)CHANGELOG.md" Name="Release notes.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Shortcuts">
+      <Component Id="StartMenuShortcuts" Directory="ProgramMenuFolder">
+        <Shortcut Id="StartMenuApp" Name="Lab Manager" Description="Set up and manage the computer lab"
+                  Target="[INSTALLFOLDER]lab-manager.exe" WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="StartMenuGuide" Name="Lab Manager setup guide"
+                  Target="[DocsFolder]Computer Lab Setup Guide.pdf" WorkingDirectory="DocsFolder" />
+        <RegistryValue Root="HKLM" Key="Software\LabManager\Installer" Name="StartMenuShortcuts"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <!-- Per-machine package: DesktopFolder is the Public desktop, seen by every admin account. -->
+      <Component Id="DesktopShortcut" Directory="DesktopFolder">
+        <Shortcut Id="DesktopApp" Name="Lab Manager" Description="Set up and manage the computer lab"
+                  Target="[INSTALLFOLDER]lab-manager.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKLM" Key="Software\LabManager\Installer" Name="DesktopShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="Lab Manager">
+      <ComponentGroupRef Id="ProgramFiles" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>

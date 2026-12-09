@@ -1,0 +1,142 @@
+# Changelog
+
+## 1.4.0 — 2026-12-09
+
+- New: **installer**. `installer\build.ps1` builds `dist\LabManager-<version>.msi` and
+  `dist\LabManager-Setup-<version>.exe` (WiX Toolset v7: the .exe is the setup wizard with the
+  .msi inside). It installs `lab-manager.exe`, `Scripts\` (all PowerShell scripts), `Config\`
+  (default lists) and `Docs\` (setup guide as PDF and Word, release notes) into
+  `C:\Program Files\Lab Manager`, with Start menu shortcuts (Lab Manager, setup guide) and a
+  Lab Manager shortcut on the all-users desktop. It is listed in Installed apps with an
+  uninstaller; a newer version replaces the older one. Uninstalling keeps the settings in
+  `C:\ProgramData\LabManager` and everything in the Software share. Lab Manager still runs the
+  scripts built into the exe; the copies in Program Files are for reading.
+- New: **Help** page (under Setting up): opens the setup guide (PDF or Word), the release
+  notes, the scripts folder, the Software share and the settings folder, and answers everyday
+  questions with a "Go there" button.
+- New: **choose installers instead of copying them by hand.** Software page → "Installer on the
+  share": "Choose the installer file..." / "Update: choose the new installer..." (and "... with
+  its folder" for installers that need their other files). `Import-LabInstaller.ps1` copies the
+  file into the share under the name the list expects (temporary file, then renamed), keeps
+  the old one in `<SoftwareRoot>\Previous`, and reads the version (MSI ProductVersion, or the
+  .exe's version information). Lab Manager then sets **Lowest version** and saves the list, so
+  every PC updates at its next restart. For a new program it also fills in the name, the name
+  in Installed apps and (for an .msi) `/qn /norestart`.
+- Setup step 5 lists every installer with a tick or a **Choose.../Update...** button (also in
+  the wizard); steps 6 and 7 have a **Browse...** button for the MySQL and Veyon installers.
+- The Software page refuses an installer path outside the share (drive letter, `..`).
+- Startup script: versions are compared with 4 parts, so `25` and `25.0.0.0` count as the same
+  version (an .exe installer reporting 25.0.0.0 is no longer reinstalled at every start).
+- The desktop shortcut prompt is skipped when the installer's all-users shortcut exists.
+- `lab-manager.exe` now carries a version resource (Properties > Details shows 1.4.0), so the
+  installer replaces older copies by version.
+
+## 1.3.0 — 2026-12-09
+
+- New: **ad and tracker blocker (AdGuard Home)** on the server, managed from Websites →
+  "Ad and tracker blocker". `Install-LabAdGuard.ps1 -Step Install|Status|Remove` gives the
+  server a second address (`AdGuardIp`, default `NetworkPrefix + 11`), runs AdGuard Home there
+  as a service and points Windows DNS at it (no root hints). Its web page (block lists, own
+  rules) opens on the server only: http://127.0.0.1:3000, user = the lab admin account. The lab
+  web filter, Active Directory and the lab zone stay in Windows DNS.
+- New setting **AdGuard address** (an older lab.json gets `NetworkPrefix + 11`); checked like the
+  server address and moved with it in the wizard.
+- Step 3 keeps forwarding to AdGuard Home when it is installed. The server's own DNS client is
+  its lab address instead of 127.0.0.1.
+- New: **Wallpaper** page. Drag a JPG, PNG or BMP onto the window, preview it, choose
+  Fill/Fit/Stretch/Centre and "Use this picture on every PC": the app saves it as
+  `<SoftwareRoot>\Wallpaper\wallpaper.jpg` (scaled to at most 3840 px), `Set-LabWallpaper.ps1` sets
+  the Desktop Wallpaper policy for students, and the startup script copies the picture to
+  `C:\ProgramData\Lab` on each PC. "Use the Windows default" removes it.
+- Group Policy step: students cannot change the wallpaper (`NoChangingWallPaper`) and have no
+  network icon; apps may not switch radios; no connection sharing, hotspot or network bridge.
+- Group Policy step: no first-run screens. Edge: no first-run page, import, default-browser
+  prompt, recommendations, Rewards, sidebar, shopping or feedback. Office: no opt-in wizard,
+  first-run movie or sign-in, optional connected experiences off, Word/Excel/PowerPoint open a
+  blank document. LibreOffice (lab PCs and the server seat): no tip of the day, no what's-new
+  dialog, no automatic update check, no format warning — all locked.
+- Startup script: Wi-Fi only to the networks an administrator saved on the PC (netsh allow
+  filters + deny-all), Bluetooth turned off (devices and the Bluetooth service).
+- `software.json` (new installs only): LibreOffice without the online-update feature
+  (`REMOVE=gm_o_Onlineupdate`). An existing `D:\Software\Config\software.json` is not changed.
+- New dependency: `image` (JPEG, PNG, BMP only).
+- Word guide 2.3: AdGuard Home (13.4), first-run settings and wallpaper (8.1, 8.2), Wi-Fi and
+  Bluetooth (8.4, 9.2), new rows in 1.2, 15.1 and 16, startup script listing A.1 updated.
+
+## 1.2.0 — 2026-12-09
+
+- **No DHCP server in the lab any more.** The router keeps its DHCP for other devices; every
+  student PC gets a fixed address (`NetworkPrefix + PcIpOffset + number`, LAB-07 =
+  192.168.10.107) with the server as DNS server.
+- New: **"Join this PC" kit** in `D:\Software\JoinPC`, written with the settings. Run
+  `Join this PC.cmd` on each PC: it asks for the PC number and the lab admin password, sets
+  the fixed address, renames the PC, joins the domain and restarts (`Join-LabPC.ps1`).
+- Step 2 installs Active Directory and DNS only. Step 3 is "Internet look-ups (DNS)" and asks
+  you to check that the router's DHCP range leaves out the server and PC addresses. Step 9
+  explains the kit and lists every PC's address. Step 10 is "Add the PCs to Veyon".
+- Removed: `New-LabDhcpReservations.ps1`, the DHCP settings (`DhcpStart`, `DhcpEnd`,
+  `DhcpReservedEnd`; an older lab.json still loads) and Maintenance → "Fixed IP addresses".
+- Veyon's PC list and the PCs page use the computed fixed addresses; Veyon gets MAC addresses
+  from the PCs that are switched on.
+- Settings warns when the server or router address is also a PC address, or when a PC address
+  is outside the filtered ranges.
+- Wizard ticks whose meaning changed (Welcome router check, steps 3 and 10) must be ticked again.
+
+## 1.1.1 — 2026-12-05
+
+- Fix: the exe did not start on a fresh Windows Server 2025. It needed the Visual C++
+  Redistributable (`VCRUNTIME140.dll`), and then failed with "egui_glow requires opengl 2.0+"
+  because a server without a graphics driver has only OpenGL 1.1. The C runtime is now built
+  in, and the window is drawn with DirectX 12, falling back to Windows' software renderer.
+- Start-up errors are shown in a message box and saved in
+  `C:\ProgramData\LabManager\startup-error.log` instead of the app closing silently.
+- The title bar follows the Windows light/dark setting; the pages stay light.
+
+## 1.1.0 — 2026-12-05
+
+- New: first-run **setup wizard**, like a Windows installer. Back / Next pages: Welcome
+  checklist, This server (name, IP, router, time zone and adapter, with **Detect**), The lab
+  (domain, PCs, accounts), each with a collapsed **Advanced settings** section, Install, one
+  page per setup step with the manual work before and after it, and a summary. It continues
+  after restarts and can be reopened from the sidebar.
+- New: **Install** copies Lab Manager to `C:\Program Files\Lab Manager` and creates a desktop
+  and Start menu shortcut. Each admin who opens the installed app gets a desktop shortcut.
+- The setup step cards are shared by the First-time setup page and the wizard.
+
+## 1.0.1 — 2026-12-05
+
+- Fix: warnings and errors from the scripts appeared as one long block of XML (CLIXML) at the
+  end of a task. They are now decoded and shown line by line as they happen.
+- Fix: `cargo test` failed on Windows ("requires elevation"): the code moved into a library,
+  the admin-manifest executable has no test harness.
+- Fix: the Settings page could crash on a folder path with a non-ASCII character after the
+  drive letter.
+- Fix: deleting a new, never-saved program from the software list added an empty entry to the
+  Remove list, which then blocked saving; a program in both lists is now refused.
+- Fix: IP addresses were accepted as website names; AppLocker lines made only of wildcards
+  (e.g. `%OSDRIVE%\*\*`) were accepted and would allow everything.
+- Fix: PCs that no longer exist after lowering the PC count stayed selected.
+- Fix: the Software, Allowed programs and Websites pages were blank before setup step 5;
+  they now say which step creates the lists.
+- Fix: `New-LabAppLockerPolicy.ps1` gives a clear message when "Lab - AppLocker" does not
+  exist yet (it used `Get-GPO -Name`, which fails with a generic error).
+- New look: sidebar navigation, white cards with numbered setup steps, red buttons for
+  actions that delete or restart, a seating-plan view of the lab PCs, a console-style output
+  panel, Segoe UI fonts.
+
+## 1.0.0 — 2026-12-05
+
+First version of Lab Manager.
+
+- Desktop app (Rust, egui 0.38) with tabs: First-time setup, PCs, Software, Allowed programs,
+  Websites, Maintenance, Settings. Runs elevated (manifest), one PowerShell task at a time,
+  output panel, confirmations for destructive actions.
+- Scripts moved from hard-coded values to `Config\lab.json`, `software.json`,
+  `allowed-programs.json`, `AllowedSites.txt`, `BlockedSites.txt`.
+- New: `Invoke-LabSetup.ps1` (all first-time setup steps incl. Group Policy creation),
+  `LabCommon.ps1`, `Get-LabStatus.ps1`, `Restart-LabPCs.ps1`.
+- Student account reset at every restart; files in `C:\StudentFiles` kept (replaces the
+  Unified Write Filter approach of the guide's version 1).
+- Review fixes before release: WinRM listener filter, Edge kept in step with the web filter
+  mode, idempotent startup-script/AppLocker GPO steps, native-command error handling under
+  PS 5.1, MySQL login for the server seat, fail-open warning in the web filter.

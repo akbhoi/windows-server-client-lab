@@ -1,0 +1,33 @@
+# Sites blocked for the lab PCs when the web filter is in BlockList mode
+# (every other site is then allowed). One domain per line; each line also blocks every
+# sub-site. Text after # is a comment.
+# After a change run:  .\Set-LabWebFilter.ps1 -Mode BlockList
+
+# --- Social media and chat ---
+facebook.com
+instagram.com
+x.com
+twitter.com
+snapchat.com
+tiktok.com
+whatsapp.com
+web.whatsapp.com
+discord.com
+telegram.org
+
+# --- Video and streaming (note: Khan Academy videos come from YouTube) ---
+netflix.com
+primevideo.com
+hotstar.com
+twitch.tv
+
+# --- Games ---
+roblox.com
+poki.com
+crazygames.com
+miniclip.com
+
+# --- Proxies and VPN sites that get round filters ---
+hidemyass.com
+proxysite.com
+croxyproxy.com

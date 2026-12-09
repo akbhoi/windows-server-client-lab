@@ -1,0 +1,111 @@
+# Architecture
+
+## Big picture
+
+```
+            ┌──────────────────────── SERVER01 (Windows Server 2025, DC) ────────────────────────┐
+            │                                                                                    │
+ teacher ──►│ lab-manager.exe (Rust/egui, runs elevated)                                         │
+            │   │ edits JSON/TXT lists ───────────────► D:\Software\Config\*  (share: \\SERVER01\Software)
+            │   │ runs PowerShell (-EncodedCommand) ──► D:\Software\Scripts\*.ps1                │
+            │   │                                          │                                     │
+            │   │                                          ├─► AD DS, DNS (web filter policy),   │
+            │   │                                          │   Group Policy, MySQL, Veyon        │
+            │   │                                          │                                     │
+            │   │                                          └─► Invoke-Command (WinRM) ──────┐    │
+            └───┼────────────────────────────────────────────────────────────────────────┼────┘
+                │                                                                         ▼
+                │                               LAB-01 … LAB-39 (Windows 11, domain members)
+                │                                 • GPO startup script: \\SERVER01\Software\Scripts\Invoke-LabStartup.ps1
+                │                                   (as SYSTEM, before sign-in): reset student profile,
+                │                                   ensure C:\StudentFiles, install/update/remove software,
+                │                                   log to \\SERVER01\Logs$\<PC>.log
+                │                                 • auto sign-in as LAB\student, AppLocker, Edge policy
+                └── reads D:\Logs\*.log directly for the PCs tab
+```
+
+## Rust app (`src/`)
+
+| File | Responsibility |
+|---|---|
+| `main.rs` | Thin executable: `lab_manager::run()`. Only it gets the admin manifest; `test = false` in Cargo.toml |
+| `lib.rs` | `LabApp` state, sidebar navigation / central page / output console, confirmation modal, task completion (`handle_finished`), local script copy in `%ProgramData%\LabManager`. `run()` uses the wgpu renderer on DirectX 12 with its own adapter choice (GPU first, then WARP "Microsoft Basic Render Driver"): a fresh server has only OpenGL 1.1, which egui_glow cannot use. Start-up failures and panics go to a message box and `%ProgramData%\LabManager\startup-error.log`, since the release exe has no console. The C runtime is linked statically (`.cargo/config.toml`, `+crt-static`) so no Visual C++ Redistributable is needed |
+| `theme.rs` | Colours, fonts (Segoe UI, Cascadia Mono or Consolas from `%WINDIR%\Fonts`, egui's fonts as fallback), cards, primary/danger buttons, callouts |
+| `tabs.rs` | One function per tab. Builds `PendingTask`s; validation before saving lists. Setup steps are `step_1` … `step_11` (via `tabs::step`), used by both the First-time setup page and the wizard; a step's main task carries `setup_step` |
+| `wizard.rs` | First-run setup wizard: full window, step rail, Back / Next. Opens when `lab.json` did not exist or `setup-progress.json` says it is unfinished (an existing `lab.json` without a progress file counts as finished). The progress file `%ProgramData%\LabManager\setup-progress.json` holds the page, ticked checklist items, the adapter and the steps that succeeded — no secrets. A task with `setup_step` marks its step done in `handle_finished`; steps 9 and 11 are done when their checklist is ticked; step 2 is also marked done when `USERDNSDOMAIN` equals the lab domain (the domain step reboots before it can report). **Detect** is an inline read-only PowerShell body that prints a `LABDETECT:{json}` line (`TaskKind::Detect`, hidden from the console like `LABSTATUS:`) |
+| `install.rs` | Copies `current_exe()` to `%ProgramFiles%\Lab Manager\lab-manager.exe` (temp file + rename; skipped when already running from there). Shortcuts via a `WScript.Shell` task: current user's Desktop and the all-users Start menu (`CommonPrograms`). At every start, if installed and `%USERPROFILE%\Desktop` has no shortcut, the desktop one is created for that admin |
+| `runner.rs` | One background task at a time. Wraps the body in a prelude (`$ErrorActionPreference='Stop'`, UTF-8 output, try/catch → `ERROR:` + exit 1), Base64 UTF-16LE for `-EncodedCommand`, streams stdout lines and decoded stderr through an mpsc channel. Windows PowerShell 5.1 writes warnings, errors and progress to a redirected stderr as CLIXML (`#< CLIXML` + `<Objs>`); `StderrDecoder` turns that back into `WARNING:` / error lines and drops progress records `CREATE_NO_WINDOW` on Windows |
+| `config.rs` | serde models (`LabConfig`, `SoftwareList`, `AllowedPrograms`), embedded defaults and scripts, `deploy()`; `save()` also writes the `JoinPC` kit (`write_join_kit`, always overwritten) |
+| `validate.rs` | Pure validation helpers, unit-tested |
+| `installers.rs` | Software page "Installer on the share" and the step 5 checklist: Windows Open dialog (`rfd`, Windows only), `destination()` keeps the entry's share path (extension swapped if .msi/.exe changes), runs `Import-LabInstaller.ps1` as `TaskKind::Installer`; the `LABINSTALLER:` line updates Lowest version (and name, Match, MSI args for a new entry) and saves `software.json` |
+| `help.rs` | Help tab: `<exe folder>\Docs` (guide PDF/docx, `Release notes.txt`) and `Scripts`, opened with explorer.exe; how-to list with Go there |
+| `wallpaper.rs` | Wallpaper tab: dropped file or typed path, preview texture, `convert_to_jpeg` (image crate, scaled to at most 3840 px, temp file + rename) to `<SoftwareRoot>\Wallpaper\wallpaper.jpg`, then `Set-LabWallpaper.ps1` |
+
+### Where scripts are run from
+
+`LabApp::script_path(name)` uses `D:\Software\Scripts\name` once the share exists. Before that
+(first setup steps), it uses the app's private copy in `%ProgramData%\LabManager\Scripts`,
+refreshed at every start (`sync_local_scripts`). `LabCommon.ps1` finds its settings at
+`..\Config\lab.json` relative to the script folder, so both locations work.
+
+### Task flow
+
+1. A button builds a `PendingTask { kind, title, body, env, after }`.
+2. Destructive ones go through `LabApp::ask` (modal; `require_word` for the worst).
+3. `Runner::start` spawns `powershell.exe` with secrets in `env`.
+4. `Runner::poll` (every frame, repaint every 250 ms while busy) collects lines.
+5. On finish, `handle_finished`: `TaskKind::Status` parses the `LABSTATUS:` JSON line into the
+   PCs table. `After::DeployToShare` / `After::ReloadLists` run on success only.
+
+## Settings and lists
+
+| File (on the share, `D:\Software\Config`) | Read by | Written by |
+|---|---|---|
+| `lab.json` | every script (`Get-LabConfig`) | app (Settings tab; copy also in `%ProgramData%\LabManager`) |
+| `software.json` | `Invoke-LabStartup.ps1` on every PC | app (Software tab) |
+| `allowed-programs.json` | `New-LabAppLockerPolicy.ps1` | app (Allowed programs tab) |
+| `AllowedSites.txt`, `BlockedSites.txt` | `Set-LabWebFilter.ps1`, `Invoke-LabSetup.ps1 -Step EdgeAllowList` | app (Websites tab) |
+
+Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\SERVER01\Software`),
+`{SERVER}`, `{JAVA_HOME}`, and `%ENVIRONMENT%` variables.
+
+## Scripts (`scripts/`)
+
+| Script | Runs on | Purpose |
+|---|---|---|
+| `LabCommon.ps1` | — | `Get-LabConfig`, `Get-LabPcNames`, `Write-LabRemoteError` |
+| `Invoke-LabSetup.ps1 -Step …` | server | ListAdapters, ServerBasics, Domain, Network, Accounts, Shares, GroupPolicy, EdgeAllowList, EdgeOpen, Veyon, VeyonComputers, Office |
+| `Invoke-LabStartup.ps1` | each PC (GPO startup, SYSTEM) | profile reset, AppIDSvc, student files + desktop shortcuts, wallpaper copy, Wi-Fi allow filters (saved networks + deny-all, marker `C:\ProgramData\Lab\wifi-allowed.txt`), Bluetooth off, software |
+| `New-LabAppLockerPolicy.ps1 -Mode Audit\|Enforce` | server | builds AppLocker XML, `Set-AppLockerPolicy -Ldap` into "Lab - AppLocker" |
+| `Set-LabWebFilter.ps1 -Mode AllowList\|BlockList\|Off\|Show` | server | DNS query resolution policy for the lab client subnets |
+| `Get-LabStatus.ps1` | server | async ping, fixed IP (`PcIpOffset + NN`), last log line → `LABSTATUS:` JSON |
+| `Restart-LabPCs.ps1`, `Clear-LabStudentFiles.ps1`, `Start-LabWindowsUpdate.ps1` | server → PCs via WinRM | maintenance |
+| `Install-LabAdGuard.ps1 -Step Install\|Status\|Remove` | server | second address `AdGuardIp` (SkipAsSource), Windows DNS listens on `ServerIp` only, AdGuard Home service (zip from `<SoftwareRoot>\AdGuard` or GitHub latest + `checksums.txt`), first-run API (web 127.0.0.1:3000, DNS `AdGuardIp:53`), upstream = `DnsForwarders`, rate limit 0, Windows DNS forwarder = AdGuard without root hints. Password only from `LAB_ADGUARD_PASSWORD` |
+| `Import-LabInstaller.ps1 -Source <file> -Destination <path in share> [-WithFolder]` | server | copies an installer into the share (temp + rename, robocopy of its folder with `-WithFolder`), previous one to `<SoftwareRoot>\Previous`, reads MSI ProductVersion/ProductName (WindowsInstaller COM) or the exe version; prints `LABINSTALLER:{json}` |
+| `Set-LabWallpaper.ps1 [-Style Fill\|Fit\|Stretch\|Center] [-Remove]` | server | Desktop Wallpaper policy (`Wallpaper`, `WallpaperStyle`) in Lab - Student Restrictions, local copy for the server seat |
+| `Join-LabPC.ps1 [-Number N] [-WhatIf]` | each PC, by hand, from `<SoftwareRoot>\JoinPC` | fixed IP (`PcIpOffset + NN`), DNS = server, rename + `Add-Computer`, restart; elevates itself from a local temp copy |
+| `New-LabMySqlUsers.ps1 -Mode Create\|Reset [-Seat N] [-Apply]` | server | SQL for labNN databases/logins; `-Apply` runs mysql.exe with a temporary option file |
+
+## Group Policy objects created by `-Step GroupPolicy`
+
+| GPO | Linked to | Contents |
+|---|---|---|
+| Lab - Computer Settings | Lab-Computers | loopback Merge, wait for network, no first-logon animation, no script timeout, WinRM (listener `*`, firewall from server only), ping from server, Windows Update notify-only + no notifications, no sleep, no Store, optional USB block, auto-logon GPP registry, WinRM service auto, Edge `HideFirstRunExperience`, LibreOffice policies (`HKLM\Software\Policies\LibreOffice`, `Value` + `Final`), apps may not access radios, no ICS/hotspot, no network bridge |
+| Lab - Student Restrictions | Lab-Computers + Domain Controllers | user side, security-filtered to Lab Students (+ Read for Domain Computers/Controllers): no Control Panel/Run/cmd/regedit/lock/change password, no network icon, wallpaper locked (and set by `Set-LabWallpaper.ps1`), Edge policies incl. no first-run/promotions, Office first-run/sign-in/Start screen off, Documents → `C:\StudentFiles` (GPP registry User Shell Folders) |
+| Lab - AppLocker | Lab-Computers | AppLocker rules (script-written), AppIDSvc auto (GPP registry; also enforced by the startup script) |
+| Lab - Startup | Lab-Computers | `Machine\Scripts\scripts.ini` (written directly) + Scripts CSE in `gPCMachineExtensionNames` |
+| Server - Student Seat | Domain Controllers | loopback Merge, Edge `HideFirstRunExperience`, LibreOffice policies |
+| Default Domain Controllers Policy | (existing) | `SeInteractiveLogonRight` += Lab Students (GptTmpl.inf, written directly) |
+
+Things without a PowerShell cmdlet are written as files (scripts.ini, GptTmpl.inf) followed by
+`Step-GpoVersion`. Drive mapping and desktop shortcuts were replaced by public-desktop shortcuts
+created by the startup script, to avoid more direct GPP XML editing.
+
+## Web filter
+
+`Set-LabWebFilter.ps1` keeps one server-level DNS query resolution policy named
+"Lab web filter" with `-Action DENY`, criteria `ClientSubnet EQ,LabPCs` AND `FQDN NE,<list>`
+(allow-list) or `FQDN EQ,<list>` (block-list). Each domain is added as `d` and `*.d`.
+The client subnet "LabPCs" comes from `FilterSubnets` in lab.json (default .96/27 and .128/28,
+covering the fixed LAB-NN addresses; Settings warns when a PC address is outside them). The server itself is not filtered. Edge has a second layer
+(URLBlocklist `*` + URLAllowlist) that is kept in step by `EdgeAllowList` / `EdgeOpen`.

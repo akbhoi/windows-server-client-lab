@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  LabManager-Setup.exe: the setup wizard (Install / Repair / Uninstall with progress), with the
+  Lab Manager .msi inside. Build with installer\build.ps1.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Name="Lab Manager"
+          Manufacturer="Lab Manager"
+          Version="$(ProductVersion)"
+          UpgradeCode="790a0f80-856d-4161-ab07-54149025102a">
+    <BootstrapperApplication>
+      <!-- LicenseUrl is empty on purpose: Lab Manager has no licence text, so the wizard shows
+           no licence link or checkbox. -->
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" ShowVersion="yes" />
+    </BootstrapperApplication>
+    <Chain>
+      <MsiPackage SourceFile="$(LabManager.TargetPath)" />
+    </Chain>
+  </Bundle>
+</Wix>
