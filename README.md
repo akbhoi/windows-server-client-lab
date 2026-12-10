@@ -1,7 +1,7 @@
 # Lab Manager
 
 A Windows app for setting up and running the school computer lab (Windows Server 2025 domain,
-39 student PCs plus the server as the 40th seat) **without the terminal or the Group Policy
+39 student PCs, optionally with the server as the 40th seat) **without the terminal or the Group Policy
 Management console**.
 
 | Tab | What you do there |
@@ -97,20 +97,49 @@ The **setup wizard** opens by itself and walks through everything with Back and 
    Each step can be run again; it only adds or corrects what is missing.
 5. **Finished** — what is done and what is still open.
 
+### Dedicated server or student seat
+
+By default the server is also a student seat: students may sign in on it and get the student
+rules. Untick "Students can also use this server" (Settings, or the wizard's server page) for a
+dedicated server, then run the Group Policy step (8) again: it unlinks the student policies from
+the Domain Controllers OU and takes the students' "Allow log on locally" right on the server away
+(a Group Policy backup is taken first). The server's `C:\StudentFiles` folder is kept, but no
+longer created; MySQL then has one seat per PC.
+
 ### Student PC addresses (no DHCP server in the lab)
 
 The server does not hand out addresses: the router keeps its DHCP for other devices. Every
 student PC gets a fixed address, `NetworkPrefix + PcIpOffset + number` (LAB-01 =
-192.168.10.101 … LAB-39 = 192.168.10.139), with the server as its DNS server. Keep these
+192.168.10.101 … LAB-39 = 192.168.10.139), with the server as its DNS server. In Settings (and
+on the wizard's lab page) you set the number of PCs (1–99) and the first PC's address; under
+"Address of each PC" any single PC can get another address (`PcAddresses` in lab.json). A PC
+that has already joined keeps its old address until "Join this PC" runs on it again. Keep these
 addresses and the server's address outside the router's DHCP range. The AdGuard address
 (default 192.168.10.11) is a second address of the server; keep it outside that range too.
+
+### Joining a PC with one command
+
+Instead of the JoinPC folder, step 9 can start a small **join web server** on the server
+(Start the join web server; it stops by itself after 4 hours). Then on each student PC, in
+PowerShell as the PC's local administrator:
+
+```powershell
+irm 192.168.10.10/join | iex
+```
+
+It downloads `Join-LabPC.ps1`, `LabCommon.ps1` and `lab.json` from the server to the PC's temp
+folder and runs Join-LabPC exactly as `Join this PC.cmd` does. The server answers only PCs in the
+lab network, serves only those three files (no passwords) and logs each request to
+`<LogRoot>\JoinServer.log`. It is plain HTTP: stop it when all PCs have joined, because while it
+runs another device on the network could pretend to be the server and capture the admin
+password typed during a join.
 
 ### After setup: ad blocker, wallpaper, Wi-Fi
 
 - **Websites → Ad and tracker blocker** installs AdGuard Home on the server (internet needed
   the first time, or put `AdGuardHome_windows_amd64.zip` in `D:\Software\AdGuard`). Its own page,
   **Open AdGuard**, is where you choose block lists and add rules; it opens on the server only.
-- **Wallpaper** sets one picture on every PC and the server seat; PCs show it after a restart.
+- **Wallpaper** sets one picture on every PC (and on the server when it is a student seat); PCs show it after a restart.
 - Students cannot change the wallpaper, see no network icon, can use only the Wi-Fi networks
   saved on the PC by an administrator, and have no Bluetooth (all from setup step 8 and the
   startup script).

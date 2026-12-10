@@ -58,9 +58,11 @@ if ($Remove) {
 if (-not (Test-Path -LiteralPath $SharedFile)) {
     throw ('{0} does not exist. Choose a picture on the Wallpaper page first.' -f $SharedFile)
 }
-$null = New-Item -ItemType Directory -Path (Split-Path -Parent $LocalFile) -Force
-Copy-Item -LiteralPath $SharedFile -Destination $LocalFile -Force
-Write-Host ('Copied the picture to {0} for the student seat on this server.' -f $LocalFile)
+if (Test-LabServerSeat -Lab $Lab) {
+    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $LocalFile) -Force
+    Copy-Item -LiteralPath $SharedFile -Destination $LocalFile -Force
+    Write-Host ('Copied the picture to {0} for the student seat on this server.' -f $LocalFile)
+}
 
 $null = Set-GPRegistryValue -Guid $gpo.Id -Key $PolicyKey -ValueName 'Wallpaper' -Type String -Value 'C:\ProgramData\Lab\wallpaper.jpg'
 $null = Set-GPRegistryValue -Guid $gpo.Id -Key $PolicyKey -ValueName 'WallpaperStyle' -Type String -Value $StyleCodes[$Style]

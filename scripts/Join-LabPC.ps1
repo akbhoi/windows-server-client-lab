@@ -9,7 +9,7 @@
     \\<server address>\Software\JoinPC on the PC, and double-click "Join this PC.cmd".
 
     The script asks for the PC number (7 = LAB-07) and then:
-      1. sets the fixed address NetworkPrefix + (PcIpOffset + number), e.g. 192.168.10.107,
+      1. sets the fixed address from lab.json (Get-LabPcIp), e.g. 192.168.10.107,
          with the router as gateway and the server as DNS server;
       2. checks that the server answers for the lab domain;
       3. renames the PC and joins it to the domain (asks for the lab admin password);
@@ -59,13 +59,107 @@ function Start-Elevated {
     Write-Host 'Continue in the administrator window that has just opened.'
 }
 
+function Read-LabAnswer {
+    # Read-Host returns nothing when the input has ended (no keyboard): stop instead of asking forever.
+    param([Parameter(Mandatory)][string]$Prompt)
+    $answer = Read-Host $Prompt
+    if ($null -eq $answer) { throw 'No answer typed - nothing was changed.' }
+    return $answer.Trim()
+}
+
 function Read-PcNumber {
     $count = [int]$Lab.PcCount
     while ($true) {
-        $answer = Read-Host ('Number of this PC (1 - {0}; for example 7 for {1}07)' -f $count, $Lab.PcPrefix)
+        $answer = Read-LabAnswer ('Number of this PC (1 - {0}; for example 7 for {1}07)' -f $count, $Lab.PcPrefix)
         $parsed = 0
-        if ([int]::TryParse($answer.Trim(), [ref]$parsed) -and $parsed -ge 1 -and $parsed -le $count) { return $parsed }
+        if ([int]::TryParse($answer, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le $count) { return $parsed }
         Write-Warning ('Type a number from 1 to {0}.' -f $count)
+    }
+}
+
+function Confirm-LabChoice {
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][string]$Question)
+    while ($true) {
+        $answer = Read-LabAnswer ('{0} Type Y for yes or N for no' -f $Question)
+        if ($answer -eq 'y' -or $answer -eq 'yes') { return $true }
+        if ($answer -eq 'n' -or $answer -eq 'no') { return $false }
+        Write-Warning 'Type Y or N.'
+    }
+}
+
+function Test-LabAddressInUse {
+    # Another device on the address? Lab PCs answer ping only from the server (firewall), so the
+    # ARP entry counts too: a device that is switched on answers ARP even when it ignores ping.
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][string]$Ip)
+    $own = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -eq $Ip)
+    if ($own.Count -gt 0) { return $false }
+    if ((New-Object System.Net.NetworkInformation.Ping).Send($Ip, 1000).Status -eq 'Success') { return $true }
+    $neighbor = @(Get-NetNeighbor -AddressFamily IPv4 | Where-Object { $_.IPAddress -eq $Ip -and $_.State -eq 'Reachable' })
+    return ($neighbor.Count -gt 0)
+}
+
+function Get-LabNameOwner {
+    # The address the lab DNS has for this PC name: another PC already joined under this name?
+    # Returns the address, '' when the name is free, $null when the server cannot be asked yet.
+    param([Parameter(Mandatory)][string]$Name)
+    try {
+        $records = @(Resolve-DnsName -Name ('{0}.{1}' -f $Name, $Lab.Domain) -Server ([string]$Lab.ServerIp) -Type A -DnsOnly -QuickTimeout -ErrorAction Stop |
+                Where-Object Type -eq 'A')
+        return (($records | ForEach-Object { $_.IPAddress }) -join ', ')
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'DNS_ERROR_RCODE_NAME_ERROR*') { return '' }   # name not in the domain yet
+        Write-Verbose ('DNS check not possible yet: {0}' -f $_.Exception.Message)
+        return $null
+    }
+}
+
+function Assert-LabNameFree {
+    # The name check that Select-LabPc could not do before the address change (server not
+    # reachable from the old address). Stops before joining if the user does not confirm.
+    param([Parameter(Mandatory)][string]$Name)
+    $owner = Get-LabNameOwner -Name $Name
+    if (-not $owner -or $env:COMPUTERNAME -eq $Name) { return }
+    Write-Warning ('{0} is already in the domain (address {1}). Joining takes over that name: the other PC called {0} would stop working in the domain.' -f $Name, $owner)
+    if (-not (Confirm-LabChoice -Question 'Join anyway?')) {
+        throw ('Stopped before joining. This PC keeps its new address; run Join this PC again with the right number.')
+    }
+}
+
+function Select-LabPc {
+    # Asks for the PC number (unless -Number was given), shows name and address with the checks
+    # that need no change on this PC, and asks for confirmation. Returns the confirmed number.
+    [OutputType([int])]
+    param([int]$Given)
+    $count = [int]$Lab.PcCount
+    $pcNumber = $Given
+    while ($true) {
+        if (-not $pcNumber) { $pcNumber = Read-PcNumber }
+        if ($pcNumber -gt $count) { throw ('PC number {0} is higher than the number of lab PCs ({1}).' -f $pcNumber, $count) }
+        $name = '{0}{1:D2}' -f $Lab.PcPrefix, $pcNumber
+        $ip = Get-LabPcIp -Lab $Lab -Number $pcNumber
+        Write-Host ''
+        Write-Host ('This PC becomes {0} with the fixed address {1}.' -f $name, $ip)
+        if (Test-LabAddressInUse -Ip $ip) {
+            $problem = 'Another device already uses {0}. Check the PC number, or find that device and give it another address.' -f $ip
+            if ($Given) { throw $problem }
+            Write-Warning $problem
+            $pcNumber = 0
+            continue
+        }
+        $owner = Get-LabNameOwner -Name $name
+        $script:NameChecked = ($null -ne $owner)
+        if ($null -eq $owner) {
+            Write-Host ('(The server cannot be asked yet whether {0} is already in use; that is checked before joining.)' -f $name)
+        }
+        elseif ($owner -and $env:COMPUTERNAME -ne $name) {
+            Write-Warning ('{0} is already in the domain (address {1}). Continue only if this PC replaces it: the other PC called {0} would stop working in the domain.' -f $name, $owner)
+        }
+        if (Confirm-LabChoice -Question 'Is this right?') { return $pcNumber }
+        if ($Given) { throw 'Stopped - nothing was changed.' }
+        $pcNumber = 0
     }
 }
 
@@ -84,9 +178,9 @@ function Select-LabAdapter {
         Write-Host ('  {0}. {1} ({2})' -f ($i + 1), $up[$i].Name, $up[$i].InterfaceDescription)
     }
     while ($true) {
-        $answer = Read-Host 'Number of the adapter that is plugged into the lab network'
+        $answer = Read-LabAnswer 'Number of the adapter that is plugged into the lab network'
         $parsed = 0
-        if ([int]::TryParse($answer.Trim(), [ref]$parsed) -and $parsed -ge 1 -and $parsed -le $up.Count) { return $up[$parsed - 1] }
+        if ([int]::TryParse($answer, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le $up.Count) { return $up[$parsed - 1] }
         Write-Warning ('Type a number from 1 to {0}.' -f $up.Count)
     }
 }
@@ -102,16 +196,33 @@ function Set-LabAddress {
         Write-Host ('{0} already has {1}.' -f $Adapter.Name, $Ip)
     }
     else {
-        $inUse = (New-Object System.Net.NetworkInformation.Ping).Send($Ip, 1000).Status -eq 'Success'
-        if ($inUse) { throw ('Another device already answers on {0}. Check the PC number, or find that device and give it another address.' -f $Ip) }
         $what = 'fixed address {0}/24, gateway {1}' -f $Ip, $Lab.Gateway
         if ($PSCmdlet.ShouldProcess($Adapter.Name, ('Set {0}' -f $what))) {
-            Set-NetIPInterface -InterfaceIndex $index -Dhcp Disabled
-            @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceIndex -eq $index) |
-                Remove-NetIPAddress -Confirm:$false
-            @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -eq $index -and $_.DestinationPrefix -eq '0.0.0.0/0' }) |
-                Remove-NetRoute -Confirm:$false
-            $null = New-NetIPAddress -InterfaceIndex $index -IPAddress $Ip -PrefixLength 24 -DefaultGateway ([string]$Lab.Gateway)
+            try {
+                Set-NetIPInterface -InterfaceIndex $index -Dhcp Disabled
+                # Old addresses and default routes go from the saved (persistent) settings too:
+                # a saved default route left over from an earlier fixed address makes
+                # New-NetIPAddress -DefaultGateway fail.
+                @(Get-NetIPAddress -PolicyStore PersistentStore | Where-Object { $_.InterfaceIndex -eq $index -and $_.AddressFamily -eq 'IPv4' }) |
+                    Remove-NetIPAddress -Confirm:$false
+                @(Get-NetRoute -PolicyStore PersistentStore | Where-Object { $_.InterfaceIndex -eq $index -and $_.DestinationPrefix -eq '0.0.0.0/0' }) |
+                    Remove-NetRoute -Confirm:$false
+                @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceIndex -eq $index) |
+                    Remove-NetIPAddress -Confirm:$false
+                @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -eq $index -and $_.DestinationPrefix -eq '0.0.0.0/0' }) |
+                    Remove-NetRoute -Confirm:$false
+                $null = New-NetIPAddress -InterfaceIndex $index -IPAddress $Ip -PrefixLength 24 -DefaultGateway ([string]$Lab.Gateway)
+            }
+            catch {
+                # Do not leave the PC without any address: go back to an address from the router,
+                # so the network works again and this can simply be run again.
+                $failure = $_.Exception.Message
+                @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -eq $index -and $_.PrefixOrigin -eq 'Manual' }) |
+                    Remove-NetIPAddress -Confirm:$false
+                Set-NetIPInterface -InterfaceIndex $index -Dhcp Enabled
+                Set-DnsClientServerAddress -InterfaceIndex $index -ResetServerAddresses
+                throw ('Could not set the fixed address ({0}). {1} gets its address from the router again; run Join this PC once more.' -f $failure, $Adapter.Name)
+            }
             Write-Host ('{0}: {1}.' -f $Adapter.Name, $what)
         }
     }
@@ -171,13 +282,10 @@ try {
         Start-Elevated
         return
     }
-    $count = [int]$Lab.PcCount
-    if (-not $Number) { $Number = Read-PcNumber }
-    if ($Number -gt $count) { throw ('PC number {0} is higher than the number of lab PCs ({1}).' -f $Number, $count) }
     if (([string]$Lab.NetworkPrefix).Split('.').Count -ne 4) { throw 'NetworkPrefix in lab.json must look like 192.168.10.' }
-    $name = '{0}{1:D2}' -f $Lab.PcPrefix, $Number
-    $ip = [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + $Number)
-    Write-Host ('This PC becomes {0} with the fixed address {1}.' -f $name, $ip)
+    $pcNumber = Select-LabPc -Given $Number
+    $name = '{0}{1:D2}' -f $Lab.PcPrefix, $pcNumber
+    $ip = Get-LabPcIp -Lab $Lab -Number $pcNumber
 
     $adapter = Select-LabAdapter
     Set-LabAddress -Adapter $adapter -Ip $ip
@@ -186,6 +294,7 @@ try {
     }
     else {
         Wait-LabDomain
+        if (-not $script:NameChecked) { Assert-LabNameFree -Name $name }
     }
     if (Join-LabDomain -Name $name) {
         $null = Read-Host 'Press Enter to restart the PC now'

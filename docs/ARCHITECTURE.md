@@ -66,6 +66,13 @@ refreshed at every start (`sync_local_scripts`). `LabCommon.ps1` finds its setti
 | `allowed-programs.json` | `New-LabAppLockerPolicy.ps1` | app (Allowed programs tab) |
 | `AllowedSites.txt`, `BlockedSites.txt` | `Set-LabWebFilter.ps1`, `Invoke-LabSetup.ps1 -Step EdgeAllowList` | app (Websites tab) |
 
+PC addresses: `Get-LabPcIp -Lab -Number N` (LabCommon.ps1) and `LabConfig::pc_ip` return the
+entry for `"N"` in `PcAddresses` when there is one, else `NetworkPrefix + PcIpOffset + N`.
+`PcAddresses` holds only PCs whose address differs from that formula; `tidy_pc_addresses`
+drops other entries (and PC numbers above `PcCount`) on save. The Settings page checks that
+every address is in the server's network, unique, not a server/router/AdGuard address and
+inside `FilterSubnets`.
+
 Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\SERVER01\Software`),
 `{SERVER}`, `{JAVA_HOME}`, and `%ENVIRONMENT%` variables.
 
@@ -78,12 +85,14 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 | `Invoke-LabStartup.ps1` | each PC (GPO startup, SYSTEM) | profile reset, AppIDSvc, student files + desktop shortcuts, wallpaper copy, Wi-Fi allow filters (saved networks + deny-all, marker `C:\ProgramData\Lab\wifi-allowed.txt`), Bluetooth off, software |
 | `New-LabAppLockerPolicy.ps1 -Mode Audit\|Enforce` | server | builds AppLocker XML, `Set-AppLockerPolicy -Ldap` into "Lab - AppLocker" |
 | `Set-LabWebFilter.ps1 -Mode AllowList\|BlockList\|Off\|Show` | server | DNS query resolution policy for the lab client subnets |
-| `Get-LabStatus.ps1` | server | async ping, fixed IP (`PcIpOffset + NN`), last log line → `LABSTATUS:` JSON |
+| `Get-LabStatus.ps1` | server | async ping, fixed IP (`Get-LabPcIp`), last log line → `LABSTATUS:` JSON |
 | `Restart-LabPCs.ps1`, `Clear-LabStudentFiles.ps1`, `Start-LabWindowsUpdate.ps1` | server → PCs via WinRM | maintenance |
 | `Install-LabAdGuard.ps1 -Step Install\|Status\|Remove` | server | second address `AdGuardIp` (SkipAsSource), Windows DNS listens on `ServerIp` only, AdGuard Home service (zip from `<SoftwareRoot>\AdGuard` or GitHub latest + `checksums.txt`), first-run API (web 127.0.0.1:3000, DNS `AdGuardIp:53`), upstream = `DnsForwarders`, rate limit 0, Windows DNS forwarder = AdGuard without root hints. Password only from `LAB_ADGUARD_PASSWORD` |
 | `Import-LabInstaller.ps1 -Source <file> -Destination <path in share> [-WithFolder]` | server | copies an installer into the share (temp + rename, robocopy of its folder with `-WithFolder`), previous one to `<SoftwareRoot>\Previous`, reads MSI ProductVersion/ProductName (WindowsInstaller COM) or the exe version; prints `LABINSTALLER:{json}` |
-| `Set-LabWallpaper.ps1 [-Style Fill\|Fit\|Stretch\|Center] [-Remove]` | server | Desktop Wallpaper policy (`Wallpaper`, `WallpaperStyle`) in Lab - Student Restrictions, local copy for the server seat |
-| `Join-LabPC.ps1 [-Number N] [-WhatIf]` | each PC, by hand, from `<SoftwareRoot>\JoinPC` | fixed IP (`PcIpOffset + NN`), DNS = server, rename + `Add-Computer`, restart; elevates itself from a local temp copy |
+| `Set-LabWallpaper.ps1 [-Style Fill\|Fit\|Stretch\|Center] [-Remove]` | server | Desktop Wallpaper policy (`Wallpaper`, `WallpaperStyle`) in Lab - Student Restrictions, local copy for the server seat (only when `ServerIsStudentSeat`) |
+| `Join-LabPC.ps1 [-Number N] [-WhatIf]` | each PC, by hand, from `<SoftwareRoot>\JoinPC` | fixed IP (`Get-LabPcIp`), DNS = server, rename + `Add-Computer`, restart; elevates itself from a local temp copy |
+| `Start-LabJoinServer.ps1 [-Hours 4] [-Stop]` | server | scheduled task "Lab Join Server" (SYSTEM) running `Invoke-LabJoinServer.ps1`, firewall rule "Lab - Join server (HTTP)" (TCP 80, LocalSubnet), checks `http://127.0.0.1/join`; `-Stop` removes both |
+| `Invoke-LabJoinServer.ps1 [-Prefix] [-Hours]` | server (task) | `HttpListener` on `http://+:80/join/`, GET only, lab network only: `/join` = bootstrap (downloads the three kit files to `%TEMP%\LabJoin-<guid>`, runs Join-LabPC in a child `powershell.exe -ExecutionPolicy Bypass`), `/join/Scripts/Join-LabPC.ps1`, `/join/Scripts/LabCommon.ps1`, `/join/Config/lab.json` from the JoinPC kit; log `<LogRoot>\JoinServer.log`; stops after `-Hours` |
 | `New-LabMySqlUsers.ps1 -Mode Create\|Reset [-Seat N] [-Apply]` | server | SQL for labNN databases/logins; `-Apply` runs mysql.exe with a temporary option file |
 
 ## Group Policy objects created by `-Step GroupPolicy`
@@ -96,6 +105,14 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 | Lab - Startup | Lab-Computers | `Machine\Scripts\scripts.ini` (written directly) + Scripts CSE in `gPCMachineExtensionNames` |
 | Server - Student Seat | Domain Controllers | loopback Merge, Edge `HideFirstRunExperience`, LibreOffice policies |
 | Default Domain Controllers Policy | (existing) | `SeInteractiveLogonRight` += Lab Students (GptTmpl.inf, written directly) |
+
+The two Domain Controllers rows (and the DC link of Lab - Student Restrictions) apply only when
+`ServerIsStudentSeat` is true (`Test-LabServerSeat`; a lab.json without the key counts as true).
+With a dedicated server, `Remove-LabServerSeat` undoes an earlier seat setup: it removes both DC
+OU links (the GPOs stay) and only the Lab Students `*SID` from `SeInteractiveLogonRight` (with
+`Step-GpoVersion`); it refuses to leave the right empty. The Shares step then creates no
+StudentFiles folder on the server, and `New-LabMySqlUsers.ps1` makes `PcCount` seats instead of
+`PcCount + 1`.
 
 Things without a PowerShell cmdlet are written as files (scripts.ini, GptTmpl.inf) followed by
 `Step-GpoVersion`. Drive mapping and desktop shortcuts were replaced by public-desktop shortcuts

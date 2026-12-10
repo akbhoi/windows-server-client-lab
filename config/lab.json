@@ -11,6 +11,8 @@
   "PcPrefix": "LAB-",
   "PcCount": 39,
   "PcIpOffset": 100,
+  "PcAddresses": {},
+  "ServerIsStudentSeat": true,
   "FilterSubnets": ["192.168.10.96/27", "192.168.10.128/28"],
   "AdminUser": "labadmin",
   "StudentUser": "student",

@@ -4,6 +4,7 @@
 //! * The scripts and the lab PCs read `<SoftwareRoot>\Config\*` (written by the app).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,14 @@ pub struct LabConfig {
     pub pc_prefix: String,
     pub pc_count: u32,
     pub pc_ip_offset: u32,
+    /// PCs whose address is not "one after another": PC number ("7") -> address. Read by
+    /// Get-LabPcIp in LabCommon.ps1. Missing in lab.json files from before 1.5.0.
+    #[serde(default)]
+    pub pc_addresses: BTreeMap<String, String>,
+    /// The server is also a student seat (students may sign in on it). False = a dedicated
+    /// server. Missing in lab.json files from before 1.5.0, which meant true.
+    #[serde(default = "yes")]
+    pub server_is_student_seat: bool,
     pub filter_subnets: Vec<String>,
     pub admin_user: String,
     pub student_user: String,
@@ -38,6 +47,10 @@ pub struct LabConfig {
     pub reset_student_profile: bool,
     pub block_usb_storage: bool,
     pub class_folders: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for LabConfig {
@@ -123,6 +136,14 @@ pub const SCRIPTS: &[(&str, &str)] = &[
     ),
     ("Join-LabPC.ps1", include_str!("../scripts/Join-LabPC.ps1")),
     (
+        "Start-LabJoinServer.ps1",
+        include_str!("../scripts/Start-LabJoinServer.ps1"),
+    ),
+    (
+        "Invoke-LabJoinServer.ps1",
+        include_str!("../scripts/Invoke-LabJoinServer.ps1"),
+    ),
+    (
         "Set-LabWallpaper.ps1",
         include_str!("../scripts/Set-LabWallpaper.ps1"),
     ),
@@ -188,8 +209,50 @@ impl LabConfig {
             .map(|n| format!("{}{:02}", self.pc_prefix, n))
             .collect()
     }
-    pub fn pc_ip(&self, number: u32) -> String {
+    /// The address PC `number` gets when it is not changed in the table: one after another.
+    pub fn default_pc_ip(&self, number: u32) -> String {
         format!("{}{}", self.network_prefix, self.pc_ip_offset + number)
+    }
+    /// The fixed address of PC `number` (same rule as Get-LabPcIp in LabCommon.ps1).
+    pub fn pc_ip(&self, number: u32) -> String {
+        match self.pc_addresses.get(&number.to_string()) {
+            Some(address) if !address.trim().is_empty() => address.trim().to_string(),
+            _ => self.default_pc_ip(number),
+        }
+    }
+    /// The PCs' addresses in a sentence: "192.168.10.101 to 192.168.10.139", plus every PC
+    /// whose address was changed.
+    pub fn pc_ip_summary(&self) -> String {
+        let changed: Vec<String> = (1..=self.pc_count)
+            .filter(|&n| self.pc_ip(n) != self.default_pc_ip(n))
+            .map(|n| format!("{}{n:02} = {}", self.pc_prefix, self.pc_ip(n)))
+            .collect();
+        let range = format!(
+            "{} to {}",
+            self.default_pc_ip(1),
+            self.default_pc_ip(self.pc_count)
+        );
+        if changed.is_empty() {
+            range
+        } else {
+            format!("{range} (changed: {})", changed.join(", "))
+        }
+    }
+    /// Seats with a MySQL database: the PCs, plus the server when students use it too.
+    pub fn seat_count(&self) -> u32 {
+        self.pc_count + u32::from(self.server_is_student_seat)
+    }
+    /// Forgets changed addresses of PCs that no longer exist and those equal to the default.
+    pub fn tidy_pc_addresses(&mut self) {
+        let defaults: BTreeMap<String, String> = (1..=self.pc_count)
+            .map(|n| (n.to_string(), self.default_pc_ip(n)))
+            .collect();
+        self.pc_addresses.retain(|number, address| {
+            *address = address.trim().to_string();
+            defaults
+                .get(number)
+                .is_some_and(|default| default != address)
+        });
     }
     /// The folder with everything a student PC needs to join the lab (see Join-LabPC.ps1).
     pub fn join_kit_dir(&self) -> PathBuf {
@@ -374,6 +437,8 @@ mod tests {
             "\"FilterSubnets\"",
             "\"StudentFiles\"",
             "\"ResetStudentProfile\"",
+            "\"PcAddresses\"",
+            "\"ServerIsStudentSeat\"",
         ] {
             assert!(lab.contains(key), "missing {key}");
         }
@@ -397,6 +462,39 @@ mod tests {
         let old = DEFAULT_LAB_JSON.replacen('{', "{\"DhcpStart\": \"192.168.10.100\",", 1);
         let cfg: LabConfig = serde_json::from_str(&old).unwrap();
         assert_eq!(cfg, LabConfig::default());
+    }
+
+    #[test]
+    fn pc_addresses_and_seats() {
+        let mut cfg = LabConfig::default();
+        assert_eq!(cfg.pc_ip(7), "192.168.10.107");
+        assert_eq!(cfg.seat_count(), 40);
+        cfg.pc_addresses
+            .insert("7".into(), " 192.168.10.200 ".into());
+        cfg.pc_addresses.insert("8".into(), "192.168.10.108".into());
+        cfg.pc_addresses
+            .insert("50".into(), "192.168.10.250".into());
+        assert_eq!(cfg.pc_ip(7), "192.168.10.200");
+        assert_eq!(cfg.pc_ip(9), "192.168.10.109");
+        assert_eq!(
+            cfg.pc_ip_summary(),
+            "192.168.10.101 to 192.168.10.139 (changed: LAB-07 = 192.168.10.200)"
+        );
+        cfg.tidy_pc_addresses();
+        assert_eq!(cfg.pc_addresses.len(), 1, "{:?}", cfg.pc_addresses);
+        cfg.server_is_student_seat = false;
+        assert_eq!(cfg.seat_count(), 39);
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert!(text.contains("\"PcAddresses\":{\"7\":\"192.168.10.200\"}"));
+    }
+
+    #[test]
+    fn settings_from_before_1_5_keep_the_server_seat() {
+        let old = DEFAULT_LAB_JSON.replace("\"ServerIsStudentSeat\": true,", "");
+        assert!(!old.contains("ServerIsStudentSeat"));
+        let cfg: LabConfig = serde_json::from_str(&old).unwrap();
+        assert!(cfg.server_is_student_seat);
+        assert!(cfg.pc_addresses.is_empty());
     }
 
     #[test]

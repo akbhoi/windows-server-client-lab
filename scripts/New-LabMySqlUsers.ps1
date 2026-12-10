@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Seat NN gets database labNN and login labNN with password labNN. Seats 1 ... PcCount are
-    the lab PCs; seat PcCount+1 is the server seat.
+    the lab PCs; seat PcCount+1 is the server seat (only when ServerIsStudentSeat is on).
     -Mode Create : creates the databases and logins (safe to run again).
     -Mode Reset  : empties the databases (DROP + CREATE). Logins and permissions stay.
     -Seat N      : only that seat (default: all seats).
@@ -29,7 +29,9 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'LabCommon.ps1')
 $Lab = Get-LabConfig
 
-$count = [int]$Lab.PcCount + 1
+$serverSeat = Test-LabServerSeat -Lab $Lab
+$count = [int]$Lab.PcCount
+if ($serverSeat) { $count++ }
 $clientHosts = [string]$Lab.NetworkPrefix + '%'
 if ($clientHosts -notmatch '^[0-9.%]+$') { throw ('NetworkPrefix in lab.json looks wrong: {0}' -f $Lab.NetworkPrefix) }
 if ($Seat -gt $count) { throw ('Seat {0} does not exist (1 ... {1}).' -f $Seat, $count) }
@@ -43,7 +45,7 @@ foreach ($i in $seats) {
     if ($Mode -eq 'Create') {
         $lines.Add(('CREATE DATABASE IF NOT EXISTS {0};' -f $name))
         $hostList = @($clientHosts)
-        if ($i -eq $count) { $hostList += 'localhost', '127.0.0.1' }   # the server seat may connect locally
+        if ($serverSeat -and $i -eq $count) { $hostList += 'localhost', '127.0.0.1' }   # the server seat may connect locally
         foreach ($h in $hostList) {
             $lines.Add(("CREATE USER IF NOT EXISTS '{0}'@'{1}' IDENTIFIED BY '{0}';" -f $name, $h))
             $lines.Add(("GRANT ALL PRIVILEGES ON {0}.* TO '{0}'@'{1}';" -f $name, $h))

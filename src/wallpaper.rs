@@ -149,8 +149,13 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Wallpaper",
-        "One desktop picture for every lab PC and the student seat on the server. Students cannot \
-         change it. A PC shows a new picture after its next restart.",
+        if app.cfg.server_is_student_seat {
+            "One desktop picture for every lab PC and the student seat on the server. Students \
+             cannot change it. A PC shows a new picture after its next restart."
+        } else {
+            "One desktop picture for every lab PC. Students cannot change it. A PC shows a new \
+             picture after its next restart."
+        },
     );
     let dropped = ui
         .ctx()

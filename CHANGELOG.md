@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.5.0 — 2026-12-10
+
+- New: **dedicated server**. "Students can also use this server" (Settings and the wizard's
+  server page, setting `ServerIsStudentSeat`, default on as before). Off: the Group Policy step
+  links the student policies to the lab PCs only and, if the server was a seat before, removes
+  the Domain Controllers links and the students' "Allow log on locally" right on the server
+  (after the usual Group Policy backup). The Shares step makes no StudentFiles folder on the
+  server, MySQL gets one seat per PC and the wallpaper is no longer copied to the server.
+- New: **address of each PC**. Settings and the wizard's lab page show the number of PCs
+  (1–99, no longer hidden), the first PC's address (instead of the "network + this + PC number"
+  spin box) and a table with every PC's address; any PC can get its own address
+  (`PcAddresses`). Join this PC, the PCs page, the Network step and Veyon use it. Settings are
+  not saved while an address is outside the network, used twice, or outside the web filter's
+  address ranges.
+- The step 3 and wizard texts list the real PC addresses, including changed ones.
+- New: **join a PC with one command**. Step 9 starts a join web server on the server for 4 hours
+  (`Start-LabJoinServer.ps1`, scheduled task + firewall rule for the local subnet); on each PC
+  `irm <server>/join | iex` in PowerShell downloads the Join this PC script and runs it. Plain
+  HTTP, lab network only, three files served, every request logged; Stop removes it again.
+- Join this PC (also through the one command) now shows the name and address and asks "Is this
+  right?" before changing anything; a wrong number can be typed again. Before that it checks that
+  no other device uses the address (also PCs that ignore ping: their network card still answers)
+  and warns when the name is already in the domain (joining would take over that PC's name; if
+  the server cannot be asked yet, this is checked right before joining). If setting the address
+  fails, the PC gets its address from the router again, so it stays online and Join this PC can
+  simply be run again; old saved addresses and gateways of the adapter are removed first. When no
+  answer can be typed (input ended), it stops instead of asking forever. Guide 9.3 and A.8 updated.
+- Fixed: the Copy buttons (output panel "Copy all") did nothing: eframe was built without its
+  clipboard feature.
+- Setup guide 2.4: the server seat is optional (1.1, 8.2, 8.5, Phase 13), one-command join (9.3), addresses of single PCs
+  (1.8, 9.3, Phase 9), MySQL seats (6.2), appendix A.8/A.9 and B.
+
 ## 1.4.0 — 2026-12-09
 
 - New: **installer**. `installer\build.ps1` builds `dist\LabManager-<version>.msi` and

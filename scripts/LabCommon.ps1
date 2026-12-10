@@ -20,6 +20,27 @@ function Get-LabPcNames {
     return @(1..[int]$Lab.PcCount | ForEach-Object { '{0}{1:D2}' -f $Lab.PcPrefix, $_ })
 }
 
+function Get-LabPcIp {
+    # The fixed address of PC number N: its entry in PcAddresses (changed in the app), otherwise
+    # NetworkPrefix + (PcIpOffset + N). Same rule as LabConfig::pc_ip in the app.
+    param([Parameter(Mandatory)]$Lab, [Parameter(Mandatory)][int]$Number)
+    $table = $Lab.PSObject.Properties['PcAddresses']
+    if ($table -and $table.Value) {
+        $entry = $table.Value.PSObject.Properties[[string]$Number]
+        if ($entry -and ([string]$entry.Value).Trim()) { return ([string]$entry.Value).Trim() }
+    }
+    return [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + $Number)
+}
+
+function Test-LabServerSeat {
+    # True when students may also use the server as a seat (ServerIsStudentSeat). lab.json files
+    # from before Lab Manager 1.5.0 do not have the setting: the server was always a seat then.
+    param([Parameter(Mandatory)]$Lab)
+    $setting = $Lab.PSObject.Properties['ServerIsStudentSeat']
+    if (-not $setting) { return $true }
+    return [bool]$setting.Value
+}
+
 function Write-LabRemoteError {
     # Prints the errors collected by Invoke-Command -ErrorVariable, one line per PC.
     param($ErrorList)

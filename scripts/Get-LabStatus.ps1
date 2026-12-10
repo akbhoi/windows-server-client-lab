@@ -14,12 +14,12 @@ $ErrorActionPreference = 'Stop'
 $Lab = Get-LabConfig
 $pcs = Get-LabPcNames -Lab $Lab
 
-# Every PC has a fixed address: NetworkPrefix + (PcIpOffset + PC number), set by Join-LabPC.ps1.
+# Every PC has a fixed address (Get-LabPcIp), set by Join-LabPC.ps1.
 $addresses = @{}
 $number = 0
 foreach ($pc in $pcs) {
     $number++
-    $addresses[$pc] = [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + $number)
+    $addresses[$pc] = Get-LabPcIp -Lab $Lab -Number $number
 }
 
 # Ping all PCs at the same time (1 second timeout) instead of one after another.

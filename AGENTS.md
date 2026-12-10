@@ -9,11 +9,11 @@ computer lab without the terminal or the Group Policy Management console:
 
 - Windows Server 2025 domain controller **SERVER01** (domain `lab.internal`, NetBIOS `LAB`)
 - 39 student PCs **LAB-01 … LAB-39** (36 × Windows 11 IoT Enterprise, 3 × Windows 11 Pro)
-- the server doubles as the 40th student seat
+- the server doubles as the 40th student seat, unless `ServerIsStudentSeat` is false (dedicated server)
 - students sign in automatically as one restricted account (`LAB\student`), which is reset at
   every restart; files in `C:\StudentFiles` (= Documents) are kept
 - no DHCP server in the lab (the router keeps its DHCP): every student PC gets a fixed address
-  (`NetworkPrefix + PcIpOffset + N`) from `Join-LabPC.ps1`, run by hand on the PC from the
+  (`NetworkPrefix + PcIpOffset + N`, or its entry in `PcAddresses`; `Get-LabPcIp`) from `Join-LabPC.ps1`, run by hand on the PC from the
   `<SoftwareRoot>\JoinPC` kit that `LabConfig::save` writes
 - AppLocker allow-list of programs, DNS-based lab-wide web filter, MySQL server for Workbench,
   Veyon classroom control, software deployed by a startup script
@@ -117,7 +117,7 @@ matching `Invoke-LabSetup.ps1 -Step EdgeAllowList|EdgeOpen` in one task (`filter
 
 ## Testing reality
 
-- Rust side: compiled, clippy-clean, 44 unit tests, UI clicked through on Windows 11.
+- Rust side: compiled, clippy-clean, 49 unit tests, UI clicked through on Windows 11.
   All code and tests live in the library: the executable carries the requireAdministrator
   manifest, so a test program built from it could not start without elevation.
 - PowerShell side: reviewed line by line but **never executed** — see `docs/KNOWN-ISSUES.md`.

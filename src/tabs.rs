@@ -1,10 +1,10 @@
 //! The tabs of Lab Manager (the Wallpaper page is in wallpaper.rs).
 
-use crate::config::{self, AllowedPrograms, AppEntry, RemoveEntry};
+use crate::config::{self, AllowedPrograms, AppEntry, LabConfig, RemoveEntry};
 use crate::runner::{ps_quote, LineKind, TaskKind};
 use crate::theme::{self, Tone};
 use crate::validate;
-use crate::{installers, After, LabApp, PcStatus, PendingTask, Tab};
+use crate::{installers, After, LabApp, PcStatus, PendingTask, SettingsText, Tab};
 use eframe::egui::{self, CornerRadius, RichText, Sense, Stroke, Ui, Vec2};
 use std::path::Path;
 
@@ -246,15 +246,15 @@ fn step_2(app: &mut LabApp, ui: &mut Ui) {
 
 fn step_3(app: &mut LabApp, ui: &mut Ui) {
     let busy = app.runner.is_busy();
-    let (first, last) = (app.cfg.pc_ip(1), app.cfg.pc_ip(app.cfg.pc_count));
+    let addresses = app.cfg.pc_ip_summary();
     let explanation = format!(
         "Internet look-ups go through {} (family-safe). The student PCs get the fixed addresses \
-         {first} to {last} when they join (step 9): the lab has no DHCP server of its own.",
+         {addresses} when they join (step 9): the lab has no DHCP server of its own.",
         app.cfg.dns_forwarders.join(", ")
     );
     let warning = format!(
         "The router keeps handing out addresses (DHCP) to other devices. In the router's \
-         settings, check that its DHCP range does not include {} or {first} to {last}. \
+         settings, check that its DHCP range does not include {} or {addresses}. \
          If it does, make the router's range smaller.",
         app.cfg.server_ip
     );
@@ -481,8 +481,9 @@ fn step_8(app: &mut LabApp, ui: &mut Ui) {
         "Group Policy: the lab rules",
         "Creates or updates all lab policies: automatic student sign-in, student restrictions, Edge \
          limited to the allowed sites, Documents kept in the student files folder, allowed programs \
-         (audit mode at first), the startup script, remote management and the server seat. All \
-         existing policies are backed up first.",
+         (audit mode at first), the startup script, remote management and the server seat (or, \
+         for a dedicated server, no student sign-in on it). All existing policies are backed up \
+         first.",
         |ui| {
             let label = format!("Password of {} (from step 4):", app.cfg.student_user);
             password_field(ui, &label, &mut app.secrets.student);
@@ -542,8 +543,9 @@ fn step_9(app: &mut LabApp, ui: &mut Ui) {
                     config::JOIN_KIT_LAUNCHER
                 ),
                 format!(
-                    "Type the PC's number (7 for {}07) and the {user} password. The PC gets its \
-                     address, joins the domain and restarts.",
+                    "Type the PC's number (7 for {}07). Check the name and address it shows and \
+                     type Y, then the {user} password. The PC gets its address, joins the domain \
+                     and restarts.",
                     app.cfg.pc_prefix
                 ),
             ]
@@ -556,6 +558,8 @@ fn step_9(app: &mut LabApp, ui: &mut Ui) {
             if theme::button(ui, true, "Open the JoinPC folder") {
                 open_join_kit(app);
             }
+            ui.add_space(8.0);
+            join_command_box(app, ui);
             ui.add_space(4.0);
             egui::CollapsingHeader::new("Name and address of every PC")
                 .id_salt("step9-addresses")
@@ -567,6 +571,54 @@ fn step_9(app: &mut LabApp, ui: &mut Ui) {
                  minutes): do not switch the PC off.",
             );
         },
+    );
+}
+
+/// The command typed on a student PC to join through the join web server.
+pub fn join_command(cfg: &LabConfig) -> String {
+    format!("irm {}/join | iex", cfg.server_ip.trim())
+}
+
+/// Step 9, the one-command way: start/stop the join web server and copy the command.
+fn join_command_box(app: &mut LabApp, ui: &mut Ui) {
+    let busy = app.runner.is_busy();
+    let command = join_command(&app.cfg);
+    ui.label(RichText::new("Or with one command").strong());
+    theme::hint(
+        ui,
+        "Start the join web server, then on each PC open PowerShell as its local administrator \
+         and type the command below. It downloads the same Join this PC script and runs it.",
+    );
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(&command).monospace());
+        if ui.small_button("Copy").clicked() {
+            ui.ctx().copy_text(command.clone());
+            app.note(LineKind::Success, format!("Copied: {command}"));
+        }
+    });
+    ui.horizontal(|ui| {
+        if theme::button(ui, !busy, "Start the join web server (4 hours)") {
+            let task = app.script_task(
+                "Start the join web server",
+                "Start-LabJoinServer.ps1",
+                "-Hours 4",
+            );
+            app.start(task);
+        }
+        if theme::button(ui, !busy, "Stop the join web server") {
+            let task = app.script_task(
+                "Stop the join web server",
+                "Start-LabJoinServer.ps1",
+                "-Stop",
+            );
+            app.start(task);
+        }
+    });
+    theme::hint(
+        ui,
+        "It uses plain web traffic on the lab network and stops by itself after 4 hours. Stop it \
+         as soon as all PCs have joined: while it runs, another device on the network could \
+         pretend to be the server.",
     );
 }
 
@@ -1460,8 +1512,8 @@ pub fn websites(app: &mut LabApp, ui: &mut Ui) {
     ui.add_space(8.0);
     theme::hint(
         ui,
-        "Turning on the allow-list also updates Edge's allow-list policy, which covers the server \
-         seat. Lab PCs notice changes within a few minutes; Edge policy changes after the next sign-in.",
+        "Turning on the allow-list also updates Edge's allow-list policy, which also covers the \
+         server when it is a student seat. Lab PCs notice changes within a few minutes; Edge policy changes after the next sign-in.",
     );
     ui.add_space(12.0);
     adguard_card(app, ui);
@@ -1791,7 +1843,11 @@ fn maintenance_mysql(app: &mut LabApp, ui: &mut Ui) {
         ui,
         None,
         "MySQL databases",
-        "Seat NN has database and login labNN. The last seat is the server seat.",
+        if app.cfg.server_is_student_seat {
+            "Seat NN has database and login labNN. The last seat is the server seat."
+        } else {
+            "Seat NN (PC number NN) has database and login labNN."
+        },
         |ui| {
             password_field(ui, "MySQL root password:", &mut app.secrets.mysql_root);
             let root = app.secrets.mysql_root.clone();
@@ -1823,7 +1879,7 @@ fn maintenance_mysql(app: &mut LabApp, ui: &mut Ui) {
             });
             ui.horizontal(|ui| {
                 ui.label("Seat:");
-                ui.add(egui::DragValue::new(&mut app.mysql_seat).range(1..=app.cfg.pc_count + 1));
+                ui.add(egui::DragValue::new(&mut app.mysql_seat).range(1..=app.cfg.seat_count()));
                 if theme::danger_button(ui, ready, "Empty this seat's database") {
                     let seat = app.mysql_seat;
                     let mut task = app.script_task(
@@ -1926,18 +1982,15 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
                 &mut c.adguard_ip,
             );
         });
+        server_seat_field(ui, c);
     });
     theme::card(ui, None, "Lab PCs and accounts", "", |ui| {
         let c = &mut app.cfg;
         let t = &mut app.settings_text;
+        pc_address_fields(ui, c, t);
+        ui.add_space(6.0);
         settings_grid(ui, "settings-pcs", |ui| {
             settings_row(ui, "PC name prefix", &mut c.pc_prefix);
-            ui.label("Number of student PCs");
-            ui.add(egui::DragValue::new(&mut c.pc_count).range(1..=99));
-            ui.end_row();
-            ui.label("PC address = network + this + PC number");
-            ui.add(egui::DragValue::new(&mut c.pc_ip_offset).range(1..=150));
-            ui.end_row();
             settings_row(ui, "Filtered PC address ranges", &mut t.filter_subnets);
             settings_row(ui, "Admin account", &mut c.admin_user);
             settings_row(ui, "Student account", &mut c.student_user);
@@ -1983,6 +2036,147 @@ fn is_full_path(path: &str) -> bool {
     path.len() >= 4 && path.as_bytes()[0].is_ascii_alphabetic() && path.get(1..3) == Some(":\\")
 }
 
+/// `PcIpOffset` for a typed first PC address: Some when it is `<network><1..=254>`.
+pub(crate) fn first_pc_offset(network_prefix: &str, first: &str) -> Option<u32> {
+    first
+        .trim()
+        .strip_prefix(network_prefix)
+        .and_then(|last| last.parse::<u32>().ok())
+        .filter(|last| (1..=254).contains(last))
+        .map(|last| last - 1)
+}
+
+/// Every PC address must be a usable address in the server's network, used only once.
+pub(crate) fn pc_address_problems(c: &LabConfig) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut seen: Vec<(String, u32)> = Vec::new();
+    for n in 1..=c.pc_count {
+        let ip = c.pc_ip(n);
+        let name = format!("{}{n:02}", c.pc_prefix);
+        let last = ip
+            .strip_prefix(&c.network_prefix)
+            .and_then(|rest| rest.parse::<u32>().ok());
+        if !validate::is_ipv4(&ip) || !last.is_some_and(|l| (1..=254).contains(&l)) {
+            problems.push(format!(
+                "{name}: \"{ip}\" is not a PC address in the network {} (last number 1 to 254)",
+                c.network_prefix
+            ));
+            continue;
+        }
+        if let Some((other, _)) = seen.iter().find(|(_, m)| c.pc_ip(*m) == ip) {
+            problems.push(format!("{name} and {other} both have the address {ip}"));
+        }
+        seen.push((name, n));
+    }
+    problems
+}
+
+/// The tick box that makes the server a student seat or a dedicated server.
+pub fn server_seat_field(ui: &mut Ui, c: &mut LabConfig) {
+    ui.add_space(6.0);
+    ui.checkbox(
+        &mut c.server_is_student_seat,
+        format!(
+            "Students can also use this server (as seat {})",
+            c.pc_count + 1
+        ),
+    );
+    theme::hint(
+        ui,
+        if c.server_is_student_seat {
+            "The server is also a student PC: students may sign in on it and get the student rules."
+        } else {
+            "Dedicated server: only you sign in on it. If the server was a student seat before, \
+             run the Group Policy step (8) again to take that away."
+        },
+    );
+}
+
+/// How many PCs share one row of the "Address of each PC" table.
+const PCS_PER_ROW: u32 = 3;
+
+/// Number of PCs, the first PC address and each PC's own address (Settings and the wizard).
+pub fn pc_address_fields(ui: &mut Ui, c: &mut LabConfig, text: &mut SettingsText) {
+    settings_grid(ui, "pc-count-and-first-address", |ui| {
+        ui.label("Number of student PCs");
+        ui.add(egui::DragValue::new(&mut c.pc_count).range(1..=99));
+        ui.end_row();
+        ui.label("");
+        theme::hint(
+            ui,
+            &format!(
+                "The PCs are called {p}01 to {p}{n:02}.",
+                p = c.pc_prefix,
+                n = c.pc_count
+            ),
+        );
+        ui.end_row();
+        ui.label("First PC address");
+        let first = ui.add(egui::TextEdit::singleline(&mut text.first_pc_ip).desired_width(360.0));
+        if first.changed() {
+            if let Some(offset) = first_pc_offset(&c.network_prefix, &text.first_pc_ip) {
+                c.pc_ip_offset = offset;
+            }
+        }
+        ui.end_row();
+        ui.label("");
+        theme::hint(
+            ui,
+            "The other PCs get the next addresses, one after another. Give a single PC another \
+             address below.",
+        );
+        ui.end_row();
+    });
+    let changed = (1..=c.pc_count)
+        .filter(|&n| c.pc_ip(n) != c.default_pc_ip(n))
+        .count();
+    egui::CollapsingHeader::new(format!("Address of each PC ({changed} changed)"))
+        .id_salt("pc-address-table")
+        .show(ui, |ui| {
+            theme::hint(
+                ui,
+                "A PC that has already joined keeps its old address until \"Join this PC\" runs \
+                 on it again.",
+            );
+            egui::Grid::new("pc-address-grid")
+                .num_columns(3 * PCS_PER_ROW as usize)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    for n in 1..=c.pc_count {
+                        let key = n.to_string();
+                        let default = c.default_pc_ip(n);
+                        let mut value = c
+                            .pc_addresses
+                            .get(&key)
+                            .cloned()
+                            .unwrap_or_else(|| default.clone());
+                        ui.label(format!("{}{n:02}", c.pc_prefix));
+                        let field = egui::TextEdit::singleline(&mut value);
+                        if ui.add_sized([130.0, 22.0], field).changed() {
+                            c.pc_addresses.insert(key.clone(), value.clone());
+                        }
+                        if value.trim() != default && c.pc_addresses.contains_key(&key) {
+                            if ui
+                                .small_button("Reset")
+                                .on_hover_text(format!("Back to {default}"))
+                                .clicked()
+                            {
+                                c.pc_addresses.remove(&key);
+                            }
+                        } else {
+                            ui.label("");
+                        }
+                        if n % PCS_PER_ROW == 0 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            if changed > 0 && theme::button(ui, true, "Reset all (one after another)") {
+                c.pc_addresses.clear();
+            }
+        });
+}
+
 pub(crate) fn settings_problems(app: &LabApp) -> Vec<String> {
     let c = &app.cfg;
     let mut problems = Vec::new();
@@ -2025,9 +2219,15 @@ pub(crate) fn settings_problems(app: &LabApp) -> Vec<String> {
     if c.adguard_ip == c.server_ip || c.adguard_ip == c.gateway {
         problems.push("AdGuard address must differ from the server and router addresses".into());
     }
-    if c.pc_ip_offset + c.pc_count > 254 {
-        problems.push("PC addresses would go past .254".into());
+    if first_pc_offset(&c.network_prefix, &app.settings_text.first_pc_ip).is_none() {
+        problems.push(format!(
+            "First PC address \"{}\" must be an address in the network {}, for example {}101",
+            app.settings_text.first_pc_ip.trim(),
+            c.network_prefix,
+            c.network_prefix
+        ));
     }
+    problems.extend(pc_address_problems(c));
     let pc_ips: Vec<String> = (1..=c.pc_count).map(|n| c.pc_ip(n)).collect();
     for (label, ip) in fixed {
         if let Some(n) = pc_ips.iter().position(|pc| pc == ip) {
@@ -2090,6 +2290,7 @@ pub fn save_settings(app: &mut LabApp) -> bool {
     app.cfg.dns_forwarders = validate::split_list(&app.settings_text.dns_forwarders);
     app.cfg.filter_subnets = validate::split_list(&app.settings_text.filter_subnets);
     app.cfg.class_folders = validate::split_list(&app.settings_text.class_folders);
+    app.cfg.tidy_pc_addresses();
     match app.cfg.save() {
         Ok(paths) => {
             for p in paths {
@@ -2111,6 +2312,41 @@ pub fn save_settings(app: &mut LabApp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_command_uses_the_server_address() {
+        let cfg = LabConfig::default();
+        assert_eq!(join_command(&cfg), "irm 192.168.10.10/join | iex");
+    }
+
+    #[test]
+    fn first_pc_address_sets_the_offset() {
+        assert_eq!(first_pc_offset("192.168.10.", "192.168.10.101"), Some(100));
+        assert_eq!(first_pc_offset("192.168.10.", " 192.168.10.1 "), Some(0));
+        assert_eq!(first_pc_offset("192.168.10.", "192.168.11.101"), None);
+        assert_eq!(first_pc_offset("192.168.10.", "192.168.10.255"), None);
+        assert_eq!(first_pc_offset("192.168.10.", "192.168.10."), None);
+    }
+
+    #[test]
+    fn pc_addresses_are_checked() {
+        let mut cfg = LabConfig::default();
+        assert!(pc_address_problems(&cfg).is_empty());
+        cfg.pc_addresses.insert("7".into(), "192.168.10.108".into());
+        cfg.pc_addresses.insert("9".into(), "192.168.11.9".into());
+        cfg.pc_addresses
+            .insert("10".into(), "192.168.10.256".into());
+        let problems = pc_address_problems(&cfg);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems[0].contains("LAB-08 and LAB-07"));
+        assert!(problems[1].starts_with("LAB-09"));
+        assert!(problems[2].starts_with("LAB-10"));
+        cfg.pc_addresses.clear();
+        cfg.pc_ip_offset = 240;
+        assert!(pc_address_problems(&cfg)
+            .iter()
+            .any(|p| p.starts_with("LAB-15")));
+    }
 
     #[test]
     fn product_keys() {

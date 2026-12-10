@@ -129,6 +129,8 @@ pub struct SettingsText {
     pub dns_forwarders: String,
     pub filter_subnets: String,
     pub class_folders: String,
+    /// "First PC address" as typed; sets `PcIpOffset` when it is in the server's network.
+    pub first_pc_ip: String,
 }
 
 pub struct LabApp {
@@ -297,6 +299,7 @@ impl LabApp {
         self.settings_text.dns_forwarders = self.cfg.dns_forwarders.join(", ");
         self.settings_text.filter_subnets = self.cfg.filter_subnets.join(", ");
         self.settings_text.class_folders = self.cfg.class_folders.join(", ");
+        self.settings_text.first_pc_ip = self.cfg.default_pc_ip(1);
     }
 
     /// The app keeps a private copy of the scripts in %ProgramData%\LabManager so the first

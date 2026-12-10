@@ -126,6 +126,14 @@ function Invoke-Network {
     $first = [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + 1)
     $last = [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + [int]$Lab.PcCount)
     Write-Host ('The lab PCs use fixed addresses {0} - {1}, set by Join-LabPC.ps1 on each PC.' -f $first, $last)
+    $number = 0
+    foreach ($name in Get-LabPcNames -Lab $Lab) {
+        $number++
+        $ip = Get-LabPcIp -Lab $Lab -Number $number
+        if ($ip -ne ([string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + $number))) {
+            Write-Host ('  except {0}: {1}' -f $name, $ip)
+        }
+    }
     Write-Host ('Check that the router hands out (DHCP) none of these addresses and not {0}.' -f $Lab.ServerIp)
 }
 
@@ -210,16 +218,20 @@ function Invoke-Shares {
         }
     }
 
-    # Documents of the student on the server seat (the PCs create this folder themselves).
-    $seatFiles = [string]$Lab.StudentFiles
-    if (-not (Test-Path -LiteralPath $seatFiles)) { $null = New-Item -ItemType Directory -Path $seatFiles; Write-Host ('Created {0}' -f $seatFiles) }
-
     $grants = @(
-        @{ Path = $seatFiles; Grant = ('{0}\{1}:(OI)(CI)M' -f $netbios, $Lab.StudentGroup) }
         @{ Path = $software; Grant = "$netbios\Domain Computers:(OI)(CI)RX" }
         @{ Path = $work; Grant = ('{0}\{1}:(OI)(CI)M' -f $netbios, $Lab.StudentGroup) }
         @{ Path = $logs; Grant = "$netbios\Domain Computers:(OI)(CI)M" }
     )
+    if (Test-LabServerSeat -Lab $Lab) {
+        # Documents of the student on the server seat (the PCs create this folder themselves).
+        $seatFiles = [string]$Lab.StudentFiles
+        if (-not (Test-Path -LiteralPath $seatFiles)) { $null = New-Item -ItemType Directory -Path $seatFiles; Write-Host ('Created {0}' -f $seatFiles) }
+        $grants += @{ Path = $seatFiles; Grant = ('{0}\{1}:(OI)(CI)M' -f $netbios, $Lab.StudentGroup) }
+    }
+    else {
+        Write-Host 'Dedicated server: no student files folder on the server.'
+    }
     foreach ($item in $grants) {
         $ErrorActionPreference = 'Continue'   # read stderr as text; the exit code decides
         $output = & icacls.exe $item.Path /grant $item.Grant 2>&1 | Out-String
@@ -330,6 +342,38 @@ function Set-LabMachineAppPolicy {
     Set-LibreOfficePolicy $Gpo "org.openoffice.Office.Jobs\Jobs\org.openoffice.Office.Jobs:Job['UpdateCheck']\Arguments\AutoCheckEnabled" 'false'
 }
 
+function Remove-LabServerSeat {
+    # Dedicated server: undoes what an earlier GroupPolicy run did for the server seat. Removes
+    # the two GPO links on the Domain Controllers OU (the GPOs themselves stay) and the student
+    # group's entry in "Allow log on locally" of the Default Domain Controllers Policy.
+    param(
+        [Parameter(Mandatory)][string]$DcOu,
+        [Parameter(Mandatory)][string]$InfPath,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Lines,
+        [Parameter(Mandatory)][int]$Index,
+        [Parameter(Mandatory)][string]$Sid,
+        [Parameter(Mandatory)][guid]$DefaultDcPolicy
+    )
+    foreach ($name in 'Server - Student Seat', 'Lab - Student Restrictions') {
+        $link = @((Get-GPInheritance -Target $DcOu).GpoLinks | Where-Object DisplayName -eq $name)
+        if ($link.Count -gt 0) {
+            $null = Remove-GPLink -Guid $link[0].GpoId -Target $DcOu
+            Write-Host ('Dedicated server: {0} is no longer linked to the server.' -f $name)
+        }
+    }
+    if ($Index -lt 0) { Write-Host 'Dedicated server: students cannot sign in on the server.'; return }
+    $parts = $Lines[$Index].Split('=', 2)
+    $entries = @($parts[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    $kept = @($entries | Where-Object { $_ -ne ('*' + $Sid) })
+    if ($kept.Count -eq $entries.Count) { Write-Host 'Dedicated server: students cannot sign in on the server.'; return }
+    if ($kept.Count -eq 0) { throw 'Removing the student group would leave nobody allowed to sign in on the server. Check "Allow log on locally" by hand (guide section 8.5).' }
+    $Lines[$Index] = $parts[0].TrimEnd() + ' = ' + ($kept -join ',')
+    # Raise the version first: an extra raise is harmless, a missed one would hide the change.
+    Step-GpoVersion -Id $DefaultDcPolicy
+    Set-Content -LiteralPath $InfPath -Value $Lines -Encoding Unicode
+    Write-Host 'Dedicated server: the student group may no longer sign in on the server.'
+}
+
 function Invoke-GroupPolicy {
     Import-Module GroupPolicy, ActiveDirectory
     $domain = Get-ADDomain
@@ -390,7 +434,11 @@ function Invoke-GroupPolicy {
     Write-Host 'Lab - Computer Settings: done.'
 
     # --- Lab - Student Restrictions -----------------------------------------------------
-    $r = Get-LabGpo -Name 'Lab - Student Restrictions' -LinkTargets @($labOu, $dcOu)
+    # Linked to the Domain Controllers OU only when students also sign in on the server.
+    $serverSeat = Test-LabServerSeat -Lab $Lab
+    $restrictionTargets = @($labOu)
+    if ($serverSeat) { $restrictionTargets += $dcOu }
+    $r = Get-LabGpo -Name 'Lab - Student Restrictions' -LinkTargets $restrictionTargets
     $explorer = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
     $system = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System'
     Set-LabPolicy $r $explorer 'NoControlPanel' DWord 1
@@ -480,28 +528,32 @@ function Invoke-GroupPolicy {
     }
 
     # --- Server - Student Seat + logon right on the server ----------------------------
-    $seat = Get-LabGpo -Name 'Server - Student Seat' -LinkTargets @($dcOu)
-    Set-LabPolicy $seat 'HKLM\Software\Policies\Microsoft\Windows\System' 'UserPolicyMode' DWord 1
-    Set-LabMachineAppPolicy -Gpo $seat
-
     $defaultDcPolicy = [guid]'6AC1786C-016F-11D2-945F-00C04FB984F9'
     $inf = '\\{0}\SYSVOL\{0}\Policies\{{{1}}}\MACHINE\Microsoft\Windows NT\SecEdit\GptTmpl.inf' -f $fqdn, $defaultDcPolicy.ToString().ToUpper()
     $sid = (Get-ADGroup -Identity ([string]$Lab.StudentGroup)).SID.Value
     $lines = @(Get-Content -LiteralPath $inf -Encoding Unicode)
     $index = -1
     for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^\s*SeInteractiveLogonRight\s*=') { $index = $i; break } }
-    if ($index -lt 0) {
-        throw 'The Default Domain Controllers Policy has no "Allow log on locally" entry. Add the student group by hand (guide section 8.5) - adding it here could lock out administrators.'
-    }
-    if ($lines[$index] -notmatch ([regex]::Escape('*' + $sid) + '(,|\s*$)')) {
-        $lines[$index] = $lines[$index].TrimEnd() + ',*' + $sid
-        # Raise the version first: an extra raise is harmless, a missed one would hide the change.
-        Step-GpoVersion -Id $defaultDcPolicy
-        Set-Content -LiteralPath $inf -Value $lines -Encoding Unicode
-        Write-Host 'Student group may now sign in on the server (40th seat).'
+    if ($serverSeat) {
+        $seat = Get-LabGpo -Name 'Server - Student Seat' -LinkTargets @($dcOu)
+        Set-LabPolicy $seat 'HKLM\Software\Policies\Microsoft\Windows\System' 'UserPolicyMode' DWord 1
+        Set-LabMachineAppPolicy -Gpo $seat
+        if ($index -lt 0) {
+            throw 'The Default Domain Controllers Policy has no "Allow log on locally" entry. Add the student group by hand (guide section 8.5) - adding it here could lock out administrators.'
+        }
+        if ($lines[$index] -notmatch ([regex]::Escape('*' + $sid) + '(,|\s*$)')) {
+            $lines[$index] = $lines[$index].TrimEnd() + ',*' + $sid
+            # Raise the version first: an extra raise is harmless, a missed one would hide the change.
+            Step-GpoVersion -Id $defaultDcPolicy
+            Set-Content -LiteralPath $inf -Value $lines -Encoding Unicode
+            Write-Host 'Student group may now sign in on the server (student seat).'
+        }
+        else {
+            Write-Host 'Student group already allowed to sign in on the server.'
+        }
     }
     else {
-        Write-Host 'Student group already allowed to sign in on the server.'
+        Remove-LabServerSeat -DcOu $dcOu -InfPath $inf -Lines $lines -Index $index -Sid $sid -DefaultDcPolicy $defaultDcPolicy
     }
 
     $ErrorActionPreference = 'Continue'   # gpupdate may print notes on stderr; its exit code decides
@@ -545,7 +597,7 @@ function Invoke-Veyon {
 }
 
 function Invoke-VeyonComputers {
-    # Every PC has the fixed address NetworkPrefix + (PcIpOffset + number). Its MAC address
+    # Every PC has a fixed address (Get-LabPcIp). Its MAC address
     # (needed to switch it on from Veyon) is read from the server's neighbour table after a
     # ping, so only PCs that are switched on get one.
     $known = Invoke-VeyonCli -Arguments @('networkobjects', 'list')
@@ -554,7 +606,7 @@ function Invoke-VeyonComputers {
     foreach ($name in Get-LabPcNames -Lab $Lab) {
         $number++
         if ($known -match ('\b{0}\b' -f [regex]::Escape($name))) { continue }
-        $pcs += [pscustomobject]@{ Name = $name; Ip = [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + $number) }
+        $pcs += [pscustomobject]@{ Name = $name; Ip = (Get-LabPcIp -Lab $Lab -Number $number) }
     }
     if ($pcs.Count -eq 0) { Write-Host 'All PCs are already in Veyon.'; return }
     # Ping all PCs at the same time (1 second timeout) so the server learns their MAC addresses.

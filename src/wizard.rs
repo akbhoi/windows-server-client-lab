@@ -197,10 +197,9 @@ fn after_checks(step: u8, cfg: &LabConfig) -> Vec<Check> {
             "step3.dhcprange",
             format!(
                 "The router's DHCP range does not include the server ({}) or the PC addresses \
-                 {} to {}.",
+                 {}.",
                 cfg.server_ip,
-                cfg.pc_ip(1),
-                cfg.pc_ip(cfg.pc_count)
+                cfg.pc_ip_summary()
             ),
         )],
         4 => vec![
@@ -392,6 +391,10 @@ pub fn rebase_network(cfg: &mut LabConfig, text: &mut SettingsText) {
     };
     cfg.gateway = move_address(&cfg.gateway);
     cfg.adguard_ip = move_address(&cfg.adguard_ip);
+    for address in cfg.pc_addresses.values_mut() {
+        *address = move_address(address.trim());
+    }
+    text.first_pc_ip = move_address(text.first_pc_ip.trim());
     text.filter_subnets = validate::split_list(&text.filter_subnets)
         .iter()
         .map(|s| move_address(s))
@@ -715,16 +718,10 @@ fn server(app: &mut LabApp, ui: &mut Ui) {
             );
             ui.end_row();
             ui.label("Student PCs (fixed addresses)");
-            ui.label(
-                RichText::new(format!(
-                    "{} to {}",
-                    app.cfg.pc_ip(1),
-                    app.cfg.pc_ip(app.cfg.pc_count)
-                ))
-                .color(theme::MUTED),
-            );
+            ui.label(RichText::new(app.cfg.pc_ip_summary()).color(theme::MUTED));
             ui.end_row();
         });
+        tabs::server_seat_field(ui, &mut app.cfg);
         ui.add_space(4.0);
         egui::CollapsingHeader::new("Advanced settings")
             .id_salt("wizard-server-advanced")
@@ -739,9 +736,6 @@ fn server(app: &mut LabApp, ui: &mut Ui) {
                         "AdGuard address (second server address)",
                         &mut c.adguard_ip,
                     );
-                    ui.label("PC address = network + this + PC number");
-                    ui.add(egui::DragValue::new(&mut c.pc_ip_offset).range(1..=150));
-                    ui.end_row();
                     tabs::settings_row(ui, "Filtered PC address ranges", &mut t.filter_subnets);
                 });
             });
@@ -833,23 +827,12 @@ fn lab(app: &mut LabApp, ui: &mut Ui) {
         tabs::settings_grid(ui, "wizard-lab", |ui| {
             tabs::settings_row(ui, "Domain name", &mut c.domain);
             tabs::settings_row(ui, "Domain short name", &mut c.net_bios);
-            ui.label("Number of student PCs");
-            ui.add(egui::DragValue::new(&mut c.pc_count).range(1..=99));
-            ui.end_row();
             tabs::settings_row(ui, "PC name prefix", &mut c.pc_prefix);
-            ui.label("");
-            theme::hint(
-                ui,
-                &format!(
-                    "The PCs will be called {p}01 to {p}{n:02}.",
-                    p = c.pc_prefix,
-                    n = c.pc_count
-                ),
-            );
-            ui.end_row();
             tabs::settings_row(ui, "Your admin account", &mut c.admin_user);
             tabs::settings_row(ui, "Student account", &mut c.student_user);
         });
+        ui.add_space(6.0);
+        tabs::pc_address_fields(ui, c, &mut app.settings_text);
         ui.add_space(4.0);
         egui::CollapsingHeader::new("Advanced settings")
             .id_salt("wizard-lab-advanced")
@@ -1099,11 +1082,15 @@ mod tests {
         let mut cfg = LabConfig::default();
         let mut text = SettingsText {
             filter_subnets: cfg.filter_subnets.join(", "),
+            first_pc_ip: cfg.default_pc_ip(1),
             ..SettingsText::default()
         };
+        cfg.pc_addresses.insert("7".into(), "192.168.10.200".into());
         cfg.server_ip = "10.20.30.10".into();
         rebase_network(&mut cfg, &mut text);
         assert_eq!(cfg.network_prefix, "10.20.30.");
+        assert_eq!(cfg.pc_ip(7), "10.20.30.200");
+        assert_eq!(text.first_pc_ip, "10.20.30.101");
         assert_eq!(cfg.gateway, "10.20.30.1");
         assert_eq!(cfg.adguard_ip, "10.20.30.11");
         assert_eq!(cfg.pc_ip(1), "10.20.30.101");
