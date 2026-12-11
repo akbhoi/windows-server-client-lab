@@ -164,6 +164,10 @@ pub const SCRIPTS: &[(&str, &str)] = &[
         include_str!("../scripts/Get-LabStatus.ps1"),
     ),
     (
+        "Get-LabSetupState.ps1",
+        include_str!("../scripts/Get-LabSetupState.ps1"),
+    ),
+    (
         "Restart-LabPCs.ps1",
         include_str!("../scripts/Restart-LabPCs.ps1"),
     ),
@@ -259,6 +263,11 @@ impl LabConfig {
     pub fn rapid_typing_dir(&self) -> String {
         let drive = self.software_root.get(..2).unwrap_or("D:");
         format!(r"{drive}\RapidTyping")
+    }
+    /// RapidTyping.exe in the classroom install; Invoke-LabSetup.ps1 -Step RapidTyping and the
+    /// allowed-programs rules look for this file.
+    pub fn rapid_typing_exe(&self) -> PathBuf {
+        Path::new(&self.rapid_typing_dir()).join("RapidTyping.exe")
     }
     /// The folder with everything a student PC needs to join the lab (see Join-LabPC.ps1).
     pub fn join_kit_dir(&self) -> PathBuf {

@@ -21,10 +21,12 @@ pub enum TaskKind {
     Detect,
     /// Output contains a `LABINSTALLER:` JSON line (Import-LabInstaller.ps1).
     Installer,
+    /// Output contains a `LABCHECK:` JSON line (Get-LabSetupState.ps1).
+    Check,
 }
 
 /// Lines starting with these carry JSON for the app, not text for people.
-const MACHINE_PREFIXES: [&str; 3] = ["LABSTATUS:", "LABDETECT:", "LABINSTALLER:"];
+const MACHINE_PREFIXES: [&str; 4] = ["LABSTATUS:", "LABDETECT:", "LABINSTALLER:", "LABCHECK:"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LineKind {
