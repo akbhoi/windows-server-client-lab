@@ -807,7 +807,20 @@ pub(crate) enum RapidTypingStage {
     Ready,
 }
 
-pub(crate) fn rapid_typing_stage(app: &LabApp) -> RapidTypingStage {
+/// The stage, looked up at most every 2 seconds (and after each task): the page is drawn
+/// many times a second, and these are file checks on the server's disk.
+pub(crate) fn rapid_typing_stage(app: &mut LabApp) -> RapidTypingStage {
+    if let Some((when, stage)) = app.rapid_typing_cache {
+        if when.elapsed() < std::time::Duration::from_secs(2) {
+            return stage;
+        }
+    }
+    let stage = read_rapid_typing_stage(app);
+    app.rapid_typing_cache = Some((std::time::Instant::now(), stage));
+    stage
+}
+
+fn read_rapid_typing_stage(app: &LabApp) -> RapidTypingStage {
     let exe = app.cfg.rapid_typing_exe();
     if !Path::new(&app.cfg.rapid_typing_dir()).is_dir() {
         RapidTypingStage::NoFolder

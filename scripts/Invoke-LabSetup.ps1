@@ -779,7 +779,7 @@ function Invoke-LabComputers {
         throw 'The Lab-Computers OU does not exist yet. Run setup step 4 (Accounts) first.'
     }
     $names = Get-LabPcNames -Lab $Lab
-    $outside = @(Get-ADComputer -Filter * | Where-Object {
+    $outside = @(Get-ADComputer -Filter ('Name -like "{0}*"' -f $Lab.PcPrefix) | Where-Object {
             $names -contains $_.Name -and -not $_.DistinguishedName.EndsWith(',' + $target, [StringComparison]::OrdinalIgnoreCase)
         })
     if ($outside.Count -eq 0) { Write-Host 'Every lab PC in the domain is already in Lab-Computers.'; return }

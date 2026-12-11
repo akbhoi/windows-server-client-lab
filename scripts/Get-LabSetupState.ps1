@@ -135,7 +135,7 @@ Test-Step 8 {
 Test-Step 9 {
     if (-not $labComputers) { return @($false, 'no domain yet') }
     $names = Get-LabPcNames -Lab $Lab
-    $computers = @(Get-ADComputer -Filter * | Where-Object { $names -contains $_.Name })
+    $computers = @(Get-ADComputer -Filter ('Name -like "{0}*"' -f $Lab.PcPrefix) | Where-Object { $names -contains $_.Name })
     $inside = @($computers | Where-Object { $_.DistinguishedName.EndsWith(',' + $labComputers, [StringComparison]::OrdinalIgnoreCase) } |
             ForEach-Object { [string]$_.Name })
     $script:outsideOu = @($computers | ForEach-Object { [string]$_.Name } | Where-Object { $inside -notcontains $_ } | Sort-Object)
@@ -167,9 +167,12 @@ Test-Step 11 {
     $enforced = $false
     if ($gpo) {
         $ldap = 'LDAP://{0}/CN={{{1}}},CN=Policies,CN=System,{2}' -f (Get-ADDomainController).HostName, $gpo.Id, $domainDn
-        $policy = [xml][string](Get-AppLockerPolicy -Domain -Ldap $ldap -Xml)
-        $exe = @($policy.AppLockerPolicy.RuleCollection | Where-Object { $_.Type -eq 'Exe' }) | Select-Object -First 1
-        $enforced = ($null -ne $exe) -and ([string]$exe.EnforcementMode -eq 'Enabled')
+        $policyXml = [string](Get-AppLockerPolicy -Domain -Ldap $ldap -Xml)
+        if ($policyXml.Trim()) {
+            $policy = [xml]$policyXml
+            $exe = @($policy.AppLockerPolicy.RuleCollection | Where-Object { $_.Type -eq 'Exe' }) | Select-Object -First 1
+            $enforced = ($null -ne $exe) -and ([string]$exe.EnforcementMode -eq 'Enabled')
+        }
     }
     $detail = 'web filter {0}, allowed programs {1}' -f $(if ($filter) { 'on' } else { 'off' }), $(if ($enforced) { 'enforced' } else { 'not enforced (test mode or not set)' })
     return @(($filter -and $enforced), $detail)

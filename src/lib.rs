@@ -201,6 +201,8 @@ pub struct LabApp {
     pub mysql_seat: u32,
     pub restart_targets: String,
     pub wallpaper: wallpaper::WallpaperPage,
+    /// Last RapidTyping stage read from the disk, and when (see `tabs::rapid_typing_stage`).
+    pub(crate) rapid_typing_cache: Option<(std::time::Instant, tabs::RapidTypingStage)>,
 }
 
 impl LabApp {
@@ -273,6 +275,7 @@ impl LabApp {
             mysql_seat: 1,
             restart_targets: String::new(),
             wallpaper: wallpaper::WallpaperPage::default(),
+            rapid_typing_cache: None,
         };
         app.refresh_settings_text();
         app.mysql_installer = format!("{}\\MySQL\\", app.cfg.software_root);
@@ -505,6 +508,8 @@ impl LabApp {
         };
         let after = self.after.take();
         let step = self.running_step.take();
+        // A task may have installed, protected or allowed RapidTyping: read it again.
+        self.rapid_typing_cache = None;
         if done.kind == TaskKind::Detect {
             match wizard::parse_detect(&done.output) {
                 Ok(detected) => wizard::apply_detected(self, detected),
