@@ -1,6 +1,6 @@
 [package]
 name = "lab-manager"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2021"
 description = "Manage the school computer lab (Windows Server 2025 domain) without the terminal"
 publish = false
