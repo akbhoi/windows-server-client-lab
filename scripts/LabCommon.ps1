@@ -41,6 +41,13 @@ function Test-LabServerSeat {
     return [bool]$setting.Value
 }
 
+function Get-LabRapidTypingFolder {
+    # Folder on the server for the RapidTyping classroom install (shared as RapidTyping): on the
+    # same drive as SoftwareRoot, e.g. D:\RapidTyping. Same rule as LabConfig::rapid_typing_dir.
+    param([Parameter(Mandatory)]$Lab)
+    return (Join-Path (Split-Path -Qualifier ([string]$Lab.SoftwareRoot)) '\RapidTyping')
+}
+
 function Write-LabRemoteError {
     # Prints the errors collected by Invoke-Command -ErrorVariable, one line per PC.
     param($ErrorList)

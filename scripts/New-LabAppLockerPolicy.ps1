@@ -7,7 +7,9 @@
       - the programs in the folders listed in $AllowedProgramFolders (Edge, Office,
         LibreOffice, NetBeans, Java, MySQL Workbench, Veyon), and
       - the parts of Windows itself that Windows needs to work (Explorer, Start menu ...),
-        minus the Windows tools listed in $BlockedWindowsTools.
+        minus the Windows tools listed in $BlockedWindowsTools, and
+      - RapidTyping from \\<server>\RapidTyping, once it is installed there
+        (Invoke-LabSetup.ps1 -Step RapidTyping).
     Everything else is blocked for students: other programs in Program Files, Windows
     accessories (Notepad, Paint, Calculator ...), command prompt and PowerShell, programs on
     the Desktop, in Documents, in Downloads or on a pen drive, and Microsoft Store apps.
@@ -82,6 +84,19 @@ $exeRules = @(
 )
 foreach ($tool in $BlockedWindowsTools) {
     $exeRules += New-PathRule -Name ('Lab Students: block {0}' -f $tool) -Sid $students -Action Deny -Path $tool
+}
+
+# RapidTyping classroom install on the server: students may start RapidTyping.exe from the share
+# (by the server's short and full name). Only once it is installed: Invoke-LabSetup.ps1
+# -Step RapidTyping lets students write there only after that, and never to the program files.
+$rapidTyping = Join-Path (Get-LabRapidTypingFolder -Lab $Lab) 'RapidTyping.exe'
+if (Test-Path -LiteralPath $rapidTyping) {
+    $serverNames = @([string]$Lab.ServerName, ('{0}.{1}' -f $Lab.ServerName, (Get-ADDomain).DNSRoot))
+    foreach ($server in $serverNames) {
+        $exeRules += New-PathRule -Name ('Lab Students: RapidTyping on \\{0}' -f $server) -Sid $students -Action Allow `
+            -Path ('\\{0}\RapidTyping\RapidTyping.exe' -f $server)
+    }
+    Write-Host ('RapidTyping found in {0}: students may start it from the share.' -f (Split-Path -Parent $rapidTyping))
 }
 
 $scriptRules = @(

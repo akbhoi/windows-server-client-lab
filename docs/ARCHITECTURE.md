@@ -81,7 +81,7 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 | Script | Runs on | Purpose |
 |---|---|---|
 | `LabCommon.ps1` | — | `Get-LabConfig`, `Get-LabPcNames`, `Write-LabRemoteError` |
-| `Invoke-LabSetup.ps1 -Step …` | server | ListAdapters, ServerBasics, Domain, Network, Accounts, Shares, GroupPolicy, EdgeAllowList, EdgeOpen, Veyon, VeyonComputers, Office |
+| `Invoke-LabSetup.ps1 -Step …` | server | ListAdapters, ServerBasics, Domain, Network, Accounts, Shares, GroupPolicy, EdgeAllowList, EdgeOpen, Veyon, VeyonComputers, Office, RapidTyping |
 | `Invoke-LabStartup.ps1` | each PC (GPO startup, SYSTEM) | profile reset, AppIDSvc, student files + desktop shortcuts, wallpaper copy, Wi-Fi allow filters (saved networks + deny-all, marker `C:\ProgramData\Lab\wifi-allowed.txt`), Bluetooth off, software |
 | `New-LabAppLockerPolicy.ps1 -Mode Audit\|Enforce` | server | builds AppLocker XML, `Set-AppLockerPolicy -Ldap` into "Lab - AppLocker" |
 | `Set-LabWebFilter.ps1 -Mode AllowList\|BlockList\|Off\|Show` | server | DNS query resolution policy for the lab client subnets |

@@ -7,7 +7,8 @@
        browser history, app settings). Windows creates a fresh one at the next sign-in.
     2. Makes sure the student files folder (C:\StudentFiles) exists and students may save
        there, and puts "Student Files" and "Student Work" shortcuts on the public desktop.
-       Files in the student files folder are NOT deleted at restart.
+       Files in the student files folder are NOT deleted at restart. Adds a RapidTyping shortcut
+       when RapidTyping is installed in \\<server>\RapidTyping.
     3. Removes every app listed under "Remove" in Config\software.json.
     4. Installs every enabled app listed under "Apps" that is missing or too old.
     Writes a log to \\<server>\Logs$\<PC name>.log and C:\Windows\Temp\LabStartup.log.
@@ -80,12 +81,13 @@ function Reset-StudentProfile {
 }
 
 function New-DesktopShortcut {
-    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Target)
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Target, [string]$WorkingDirectory)
     $path = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) ($Name + '.lnk')
     if (Test-Path -LiteralPath $path) { return }
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($path)
     $shortcut.TargetPath = $Target
+    if ($WorkingDirectory) { $shortcut.WorkingDirectory = $WorkingDirectory }
     $shortcut.Save()
     Write-Log ('FILES    desktop shortcut created: {0}' -f $Name)
 }
@@ -104,6 +106,13 @@ function Initialize-StudentFiles {
     if ($code -ne 0) { throw ('icacls failed on {0}: {1}' -f $folder, $output.Trim()) }
     New-DesktopShortcut -Name 'Student Files' -Target $folder
     New-DesktopShortcut -Name 'Student Work' -Target ('\\{0}\StudentWork' -f $Lab.ServerName)
+}
+
+function Add-RapidTypingShortcut {
+    # RapidTyping classroom install on the server (Invoke-LabSetup.ps1 -Step RapidTyping).
+    $folder = '\\{0}\RapidTyping' -f $Lab.ServerName
+    $exe = Join-Path $folder 'RapidTyping.exe'
+    if (Test-Path -LiteralPath $exe) { New-DesktopShortcut -Name 'RapidTyping' -Target $exe -WorkingDirectory $folder }
 }
 
 function Start-AppLockerService {
@@ -339,6 +348,8 @@ try {
     catch { $failed++; Write-Log ('ERROR    Application Identity service: {0}' -f $_.Exception.Message) }
     try { Initialize-StudentFiles }
     catch { $failed++; Write-Log ('ERROR    student files folder: {0}' -f $_.Exception.Message) }
+    try { Add-RapidTypingShortcut }
+    catch { $failed++; Write-Log ('ERROR    RapidTyping shortcut: {0}' -f $_.Exception.Message) }
     try { Update-Wallpaper }
     catch { $failed++; Write-Log ('ERROR    wallpaper: {0}' -f $_.Exception.Message) }
     try { Lock-WifiNetwork }

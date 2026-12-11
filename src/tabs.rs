@@ -100,6 +100,7 @@ pub fn setup(app: &mut LabApp, ui: &mut Ui) {
         step(app, ui, number);
     }
     office(app, ui);
+    rapid_typing(app, ui);
 }
 
 /// Number of setup steps (cards "1" to "11").
@@ -745,6 +746,53 @@ fn office(app: &mut LabApp, ui: &mut Ui) {
                 ui,
                 "Then switch Office on in the Software page, turn the web filter off, restart the PCs, \
                  check Office is activated, and turn the filter on again.",
+            );
+        },
+    );
+}
+
+fn rapid_typing(app: &mut LabApp, ui: &mut Ui) {
+    let busy = app.runner.is_busy();
+    let folder = app.cfg.rapid_typing_dir();
+    let share = format!(r"\\{}\RapidTyping", app.cfg.server_name);
+    theme::card(
+        ui,
+        None,
+        "Optional: RapidTyping for the whole class",
+        &format!(
+            "One copy of RapidTyping on this server, in {folder} (shared as {share}). Students \
+             start it from a desktop shortcut and their results stay on the server, so the \
+             teacher sees every student's progress in RapidTyping's administrator account."
+        ),
+        |ui| {
+            theme::hint(
+                ui,
+                &format!(
+                    "1. Click the button below: it makes the folder and the share.\n\
+                     2. Install RapidTyping on this server into {folder} and tick \"Multi-user \
+                     installation\".\n\
+                     3. Open RapidTyping once, signed in as {}. The first account it creates is \
+                     the teacher's administrator account: give it a password before any student \
+                     opens RapidTyping.\n\
+                     4. Click the button again: students get access and the program files are \
+                     protected.\n\
+                     5. On the Programs page, apply the rules again (audit or enforce) so students \
+                     may start it. The PCs get the shortcut at their next restart.",
+                    app.cfg.admin_user
+                ),
+            );
+            if theme::primary_button(ui, !busy, "Set up the RapidTyping folder") {
+                let task = app.script_task(
+                    "RapidTyping: folder and share",
+                    "Invoke-LabSetup.ps1",
+                    "-Step RapidTyping",
+                );
+                app.start(task);
+            }
+            theme::hint(
+                ui,
+                "After updating RapidTyping, click the button again so the new program files are \
+                 protected too.",
             );
         },
     );
