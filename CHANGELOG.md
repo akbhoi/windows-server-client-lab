@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 — 2026-12-11
 
 - Fixed: setup step 8 (Group Policy) stopped with "Windows PowerShell is in NonInteractive
   mode. Read and Prompt functionality is not available." Removing Authenticated Users from
