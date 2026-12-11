@@ -496,7 +496,10 @@ function Invoke-GroupPolicy {
     $null = Set-GPPermission -Guid $r.Id -TargetName ([string]$Lab.StudentGroup) -TargetType Group -PermissionLevel GpoApply
     $null = Set-GPPermission -Guid $r.Id -TargetName 'Domain Computers' -TargetType Group -PermissionLevel GpoRead
     $null = Set-GPPermission -Guid $r.Id -TargetName 'Domain Controllers' -TargetType Group -PermissionLevel GpoRead
-    $null = Set-GPPermission -Guid $r.Id -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel None -Replace
+    # Authenticated Users keep Read and lose only Apply. Removing them completely (None) makes
+    # Set-GPPermission ask "Do you want to continue?" itself (not through -Confirm), which fails
+    # in Lab Manager's non-interactive PowerShell.
+    $null = Set-GPPermission -Guid $r.Id -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel GpoRead -Replace
     Write-Host 'Lab - Student Restrictions: done (applies to the student group only).'
 
     # --- Lab - AppLocker -------------------------------------------------------------

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: setup step 8 (Group Policy) stopped with "Windows PowerShell is in NonInteractive
+  mode. Read and Prompt functionality is not available." Removing Authenticated Users from
+  "Lab - Student Restrictions" makes Set-GPPermission ask for confirmation by itself. They now
+  keep Read and only lose Apply, which is the usual security filtering and asks nothing.
 - New: **RapidTyping for the whole class** (Setup page, below the Office card). One copy of
   RapidTyping on the server in `<data drive>\RapidTyping`, shared as `\\<server>\RapidTyping`
   (`Invoke-LabSetup.ps1 -Step RapidTyping`). Run once before installing RapidTyping there (folder
