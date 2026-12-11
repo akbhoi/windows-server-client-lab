@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- New: **RapidTyping for the whole class** (Setup page, below the Office card). One copy of
+  RapidTyping on the server in `<data drive>\RapidTyping`, shared as `\\<server>\RapidTyping`
+  (`Invoke-LabSetup.ps1 -Step RapidTyping`). Run once before installing RapidTyping there (folder
+  and share, administrators only) and once after (students may change the files and work in the
+  subfolders but add no file next to `RapidTyping.exe`; every `.exe` and `.dll` is protected
+  against changes by students). The AppLocker rules then let students start
+  `\\<server>\RapidTyping\RapidTyping.exe` (short and full server name), and the startup script
+  puts a RapidTyping shortcut on each PC's desktop; the server seat gets one too. Student results
+  stay in the shared folder, so the teacher sees everyone's progress in RapidTyping's own
+  administrator account.
+
 ## 1.5.0 — 2026-12-10
 
 - New: **dedicated server**. "Students can also use this server" (Settings and the wizard's

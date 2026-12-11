@@ -22,6 +22,9 @@
       VeyonComputers- adds every lab PC (name and fixed address from lab.json) to Veyon Master.
       Office        - writes Office\configuration.xml and downloads Office to the share.
                       Uses $env:LAB_OFFICE_KEY (MAK key; empty = KMS activation).
+      RapidTyping   - folder <data drive>\RapidTyping, shared as RapidTyping, for the RapidTyping
+                      classroom install. Run it before installing RapidTyping there and again
+                      afterwards: the second run gives students access and protects the program files.
     Every step can be run again; it only adds or corrects what is missing.
 
 .EXAMPLE
@@ -33,7 +36,7 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('ListAdapters', 'ServerBasics', 'Domain', 'Network', 'Accounts', 'Shares', 'GroupPolicy',
-        'EdgeAllowList', 'EdgeOpen', 'Veyon', 'VeyonComputers', 'Office')]
+        'EdgeAllowList', 'EdgeOpen', 'Veyon', 'VeyonComputers', 'Office', 'RapidTyping')]
     [string]$Step,
     [string]$AdapterName
 )
@@ -669,6 +672,77 @@ function Invoke-Office {
     Write-Host 'Office downloaded. Now switch it on in the Software tab (Enabled) and restart the PCs with the web filter off.'
 }
 
+# ---------------------------------------------------------------------- RapidTyping
+function Invoke-Icacls {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    $ErrorActionPreference = 'Continue'   # read stderr as text; the exit code decides
+    $output = & icacls.exe @Arguments 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($code -ne 0) { throw ('icacls failed on {0}: {1}' -f $Arguments[0], $output.Trim()) }
+}
+
+function Invoke-RapidTyping {
+    # RapidTyping classroom install: one copy on the server, shared as \\<server>\RapidTyping.
+    # Students start it from the share and their results are kept in that folder, so the teacher
+    # sees every student's progress. The first account RapidTyping creates is its administrator.
+    $netbios = [string]$Lab.NetBios
+    $students = '{0}\{1}' -f $netbios, $Lab.StudentGroup
+    $folder = Get-LabRapidTypingFolder -Lab $Lab
+    $exe = Join-Path $folder 'RapidTyping.exe'
+    if (-not (Test-Path -LiteralPath $folder)) { $null = New-Item -ItemType Directory -Path $folder; Write-Host ('Created {0}' -f $folder) }
+    $installed = Test-Path -LiteralPath $exe
+
+    # Own permissions instead of the drive's: the root of a data drive lets every user add files,
+    # and nobody but an administrator may put a program into this folder.
+    Invoke-Icacls -Arguments @($folder, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F',
+        ('{0}\Domain Admins:(OI)(CI)F' -f $netbios), ('{0}\Domain Computers:(OI)(CI)RX' -f $netbios))
+    Invoke-Icacls -Arguments @($folder, '/remove:g', $students)
+    if ($installed) {
+        # Students may open the folder, change the files in it and work in its subfolders, but may
+        # not add a file next to RapidTyping.exe (a program file put there would be loaded by it).
+        Invoke-Icacls -Arguments @($folder, '/grant', ('{0}:RX' -f $students))
+        Invoke-Icacls -Arguments @($folder, '/grant', ('{0}:(OI)(IO)M' -f $students))
+        Invoke-Icacls -Arguments @($folder, '/grant', ('{0}:(CI)(IO)M' -f $students))
+        $programFiles = @(Get-ChildItem -LiteralPath $folder -Recurse -File |
+                Where-Object { @('.exe', '.dll') -contains $_.Extension.ToLowerInvariant() })
+        foreach ($file in $programFiles) {
+            Invoke-Icacls -Arguments @($file.FullName, '/deny', ('{0}:(WD,AD,WEA,WA,DE)' -f $students))
+        }
+        Write-Host ('Students may use the folder; {0} program file(s) are protected against changes.' -f $programFiles.Count)
+    }
+
+    $share = @(Get-SmbShare | Where-Object Name -eq 'RapidTyping') | Select-Object -First 1
+    if (-not $share) {
+        $null = New-SmbShare -Name 'RapidTyping' -Path $folder -FullAccess "$netbios\Domain Admins" `
+            -ChangeAccess $students -ReadAccess "$netbios\Domain Computers"
+        Write-Host ('Share RapidTyping created ({0}).' -f $folder)
+    }
+    elseif ($share.Path.TrimEnd('\') -ne $folder.TrimEnd('\')) {
+        throw ('A share named RapidTyping already exists for {0}. Remove it or point it to {1}, then run this step again.' -f $share.Path, $folder)
+    }
+
+    if (-not $installed) {
+        Write-Host ('Next: install RapidTyping on this server into {0} and tick "Multi-user installation".' -f $folder)
+        Write-Host 'Open RapidTyping once, signed in as the admin account: the first account it creates is the'
+        Write-Host 'teacher''s administrator account - give it a password. Then run this step again.'
+        return
+    }
+    if (Test-LabServerSeat -Lab $Lab) {
+        $link = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'RapidTyping.lnk'
+        if (-not (Test-Path -LiteralPath $link)) {
+            $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+            $shortcut.TargetPath = $exe
+            $shortcut.WorkingDirectory = $folder
+            $shortcut.Save()
+            Write-Host 'RapidTyping shortcut put on the server desktop (student seat).'
+        }
+    }
+    Write-Host 'Next: on the Programs page, apply the rules again (audit or enforce) so students may start RapidTyping.'
+    Write-Host 'The PCs get a RapidTyping shortcut on the desktop at their next restart.'
+    Write-Host 'After updating RapidTyping, run this step again so the new program files are protected too.'
+}
+
 switch ($Step) {
     'ListAdapters' { Invoke-ListAdapters }
     'ServerBasics' { Invoke-ServerBasics }
@@ -696,4 +770,5 @@ switch ($Step) {
     'Veyon' { Invoke-Veyon }
     'VeyonComputers' { Invoke-VeyonComputers }
     'Office' { Invoke-Office }
+    'RapidTyping' { Invoke-RapidTyping }
 }

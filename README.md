@@ -6,7 +6,7 @@ Management console**.
 
 | Tab | What you do there |
 |---|---|
-| **1 · First-time setup** | Steps 1–11 from the setup guide as buttons: server name and IP, domain, DNS, accounts, shares, MySQL, Veyon, all Group Policy, joining PCs (with a fixed address each), Office later. |
+| **1 · First-time setup** | Steps 1–11 from the setup guide as buttons: server name and IP, domain, DNS, accounts, shares, MySQL, Veyon, all Group Policy, joining PCs (with a fixed address each), Office later, optional RapidTyping classroom install. |
 | **PCs** | See which PCs are on, their IP and the last line of their startup log; restart selected PCs; read a PC's startup log. |
 | **Software** | Add, update, pause or remove programs on all PCs: choose a downloaded installer and Lab Manager copies it into the server share and sets its version. |
 | **Allowed programs** | The folders students may run programs from and the Windows tools they may not open; apply in Audit or Enforce mode. |

@@ -254,6 +254,12 @@ impl LabConfig {
                 .is_some_and(|default| default != address)
         });
     }
+    /// Folder on the server for the RapidTyping classroom install, shared as RapidTyping: on the
+    /// drive of the software share. Same rule as Get-LabRapidTypingFolder in LabCommon.ps1.
+    pub fn rapid_typing_dir(&self) -> String {
+        let drive = self.software_root.get(..2).unwrap_or("D:");
+        format!(r"{drive}\RapidTyping")
+    }
     /// The folder with everything a student PC needs to join the lab (see Join-LabPC.ps1).
     pub fn join_kit_dir(&self) -> PathBuf {
         Path::new(&self.software_root).join("JoinPC")
@@ -412,6 +418,14 @@ mod tests {
             .allowed_program_folders
             .iter()
             .any(|f| f.contains("LibreOffice")));
+    }
+
+    #[test]
+    fn rapid_typing_folder_is_on_the_software_drive() {
+        let mut cfg = LabConfig::default();
+        assert_eq!(cfg.rapid_typing_dir(), r"D:\RapidTyping");
+        cfg.software_root = r"E:\Lab\Software".into();
+        assert_eq!(cfg.rapid_typing_dir(), r"E:\RapidTyping");
     }
 
     #[test]
