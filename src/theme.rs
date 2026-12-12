@@ -401,10 +401,13 @@ pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
         .corner_radius(CornerRadius::same(255))
         .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 3.5, fg);
-            ui.label(RichText::new(text).font(semibold(text::SMALL)).color(fg));
+            // Dot and text side by side, also when the pill sits in a vertical layout.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                ui.painter().circle_filled(rect.center(), 3.5, fg);
+                ui.label(RichText::new(text).font(semibold(text::SMALL)).color(fg));
+            });
         });
 }
 
