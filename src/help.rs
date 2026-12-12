@@ -125,12 +125,12 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             }
         },
     );
-    ui.add_space(10.0);
+    ui.add_space(theme::space::S);
 
     theme::card(ui, None, "How do I...", "", |ui| {
         let mut go = None;
         for (question, answer, tab) in how_to(&app.cfg.software_root) {
-            ui.add_space(6.0);
+            ui.add_space(theme::space::S);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(question).strong());
                 if let Some(tab) = tab {
@@ -145,7 +145,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             app.show_tab(tab);
         }
     });
-    ui.add_space(10.0);
+    ui.add_space(theme::space::S);
 
     theme::card(
         ui,
@@ -179,7 +179,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             );
         },
     );
-    ui.add_space(10.0);
+    ui.add_space(theme::space::S);
 
     theme::card(
         ui,

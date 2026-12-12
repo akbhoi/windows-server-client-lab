@@ -361,10 +361,10 @@ pub fn share_box(app: &mut LabApp, ui: &mut Ui, index: usize) {
         )
     };
     let mut clicked = None;
-    ui.add_space(8.0);
+    ui.add_space(theme::space::S);
     theme::card(ui, None, "Installer on the share", "", |ui| {
         theme::status_line(ui, present, &text);
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         ui.horizontal_wrapped(|ui| {
             if theme::primary_button(ui, !busy, one) {
                 clicked = Some(false);

@@ -257,7 +257,7 @@ fn step_3(app: &mut LabApp, ui: &mut Ui) {
         &explanation,
         |ui| {
             theme::callout(ui, Tone::Warning, &warning);
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             if theme::primary_button(ui, !busy, "Run step 3") {
                 let task = step_task(
                     app,
@@ -353,7 +353,7 @@ fn step_5(app: &mut LabApp, ui: &mut Ui) {
                 task.after = Some(After::DeployToShare);
                 app.start(task);
             }
-            ui.add_space(6.0);
+            ui.add_space(theme::space::S);
             theme::hint(
                 ui,
                 &format!(
@@ -548,13 +548,13 @@ fn step_9(app: &mut LabApp, ui: &mut Ui) {
             {
                 ui.label(format!("{}. {line}", number + 1));
             }
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             if theme::button(ui, true, "Open the JoinPC folder") {
                 open_join_kit(app);
             }
-            ui.add_space(8.0);
+            ui.add_space(theme::space::S);
             join_command_box(app, ui);
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             egui::CollapsingHeader::new("Name and address of every PC")
                 .id_salt("step9-addresses")
                 .show(ui, |ui| pc_address_grid(app, ui));
@@ -581,7 +581,7 @@ fn outside_ou_box(app: &mut LabApp, ui: &mut Ui) {
     if outside.is_empty() {
         return;
     }
-    ui.add_space(6.0);
+    ui.add_space(theme::space::S);
     theme::callout(
         ui,
         Tone::Warning,
@@ -591,7 +591,7 @@ fn outside_ou_box(app: &mut LabApp, ui: &mut Ui) {
             outside.join(", ")
         ),
     );
-    ui.add_space(4.0);
+    ui.add_space(theme::space::XS);
     if theme::primary_button(ui, !app.runner.is_busy(), "Move them to Lab-Computers") {
         let task = app.script_task(
             "Move lab PCs to Lab-Computers",
@@ -894,7 +894,7 @@ pub(crate) fn rapid_typing(app: &mut LabApp, ui: &mut Ui) {
                     app.cfg.admin_user
                 ),
             );
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             let stage = rapid_typing_stage(app);
             theme::status_line(
                 ui,
@@ -922,7 +922,7 @@ pub(crate) fn rapid_typing(app: &mut LabApp, ui: &mut Ui) {
                 stage == RapidTypingStage::Ready,
                 "Allowed programs applied again, so students may start it",
             );
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             let next = match stage {
                 RapidTypingStage::NoFolder => Some("Next: click \"Set up the RapidTyping folder\"."),
                 RapidTypingStage::NotInstalled => Some(
@@ -941,7 +941,7 @@ pub(crate) fn rapid_typing(app: &mut LabApp, ui: &mut Ui) {
             };
             if let Some(next) = next {
                 theme::callout(ui, Tone::Warning, next);
-                ui.add_space(4.0);
+                ui.add_space(theme::space::XS);
             }
             ui.horizontal_wrapped(|ui| {
                 let first = matches!(
@@ -1040,13 +1040,18 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Lab PCs",
-        "The seating plan of the lab. Click PCs to select them, then restart them or open their startup log.",
+        "The seating plan of the lab. Click PCs to select them; click one PC to see its details.",
     );
     auto_refresh_pcs(app, ui);
     pcs_toolbar(app, ui, busy, &names);
-    ui.add_space(8.0);
+    ui.add_space(theme::space::S);
     pcs_summary(app, ui, &names);
-    ui.add_space(10.0);
+    ui.add_space(theme::space::S);
+    if app.pc_selected.len() == 1 {
+        if let Some(name) = app.pc_selected.first().cloned() {
+            pc_details(app, ui, &name);
+        }
+    }
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
@@ -1062,7 +1067,7 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
             }
         }
     });
-    ui.add_space(16.0);
+    ui.add_space(theme::space::M);
     pcs_problems(app, ui);
 }
 
@@ -1122,7 +1127,11 @@ fn delete_files(app: &mut LabApp, selected: &[String], all: bool) {
 
 fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
     ui.horizontal(|ui| {
-        if theme::primary_button(ui, !app.runner.query_busy(), "Refresh status") {
+        if theme::primary_button(
+            ui,
+            !app.runner.query_busy(),
+            &format!("{}  Refresh status", theme::icon::REFRESH),
+        ) {
             app.start(status_task(app));
         }
         if theme::button(ui, true, "Select all") {
@@ -1132,19 +1141,6 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
             app.pc_selected.clear();
         }
         let selected: Vec<String> = app.pc_selected.iter().cloned().collect();
-        if theme::button(ui, selected.len() == 1, "Show startup log") {
-            if let Some(name) = selected.first() {
-                let path = Path::new(&app.cfg.log_root).join(format!("{name}.log"));
-                let text = match config::read_text(&path) {
-                    Ok(t) => {
-                        let lines: Vec<&str> = t.lines().collect();
-                        lines[lines.len().saturating_sub(400)..].join("\n")
-                    }
-                    Err(e) => e,
-                };
-                app.log_view = Some((format!("Startup log of {name}"), text));
-            }
-        }
         let all = selected.len() == names.len();
         let files_label = format!("Delete student files ({})", selected.len());
         if theme::danger_button(ui, !busy && !selected.is_empty(), &files_label) {
@@ -1176,7 +1172,7 @@ fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
             } else {
                 "Press Refresh status to see which PCs are switched on."
             };
-            theme::hint(ui, text);
+            theme::empty_state(ui, theme::icon::PCS, text);
             return;
         }
         let known: Vec<&PcStatus> = names
@@ -1201,6 +1197,64 @@ fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
             theme::pill(ui, &text, theme::ACCENT, theme::ACCENT_SOFT);
         }
     });
+}
+
+/// Everything known about one selected PC, with its startup log one click away.
+fn pc_details(app: &mut LabApp, ui: &mut Ui, name: &str) {
+    let status = app.pcs.iter().find(|p| p.name == name).cloned();
+    let mut open_log = false;
+    theme::card(ui, None, name, "", |ui| {
+        match &status {
+            None => theme::hint(ui, "Not checked yet: press Refresh status."),
+            Some(pc) => {
+                egui::Grid::new("pc-details")
+                    .num_columns(2)
+                    .spacing([16.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Status").color(theme::MUTED));
+                        ui.label(if pc.online {
+                            "On"
+                        } else {
+                            "Off or not reachable"
+                        });
+                        ui.end_row();
+                        ui.label(RichText::new("Address").color(theme::MUTED));
+                        ui.label(&pc.ip);
+                        ui.end_row();
+                        if !pc.last_log.is_empty() {
+                            ui.label(RichText::new("Last startup line").color(theme::MUTED));
+                            ui.label(&pc.last_log);
+                            ui.end_row();
+                        }
+                        if !pc.update_log.is_empty() {
+                            ui.label(RichText::new("Windows updates").color(theme::MUTED));
+                            ui.label(&pc.update_log);
+                            ui.end_row();
+                        }
+                    });
+                for problem in &pc.problems {
+                    ui.label(
+                        RichText::new(problem)
+                            .color(theme::RED)
+                            .size(theme::text::SMALL),
+                    );
+                }
+            }
+        }
+        ui.add_space(theme::space::XS);
+        open_log = theme::button(ui, true, "Open the startup log");
+    });
+    if open_log {
+        let path = Path::new(&app.cfg.log_root).join(format!("{name}.log"));
+        let text = match config::read_text(&path) {
+            Ok(t) => {
+                let lines: Vec<&str> = t.lines().collect();
+                lines[lines.len().saturating_sub(400)..].join("\n")
+            }
+            Err(e) => e,
+        };
+        app.log_view = Some((format!("Startup log of {name}"), text));
+    }
 }
 
 /// One seat of the seating plan: name, on/off, fixed address. Click to select.
@@ -1233,7 +1287,7 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
         egui::pos2(left, rect.top() + 18.0),
         egui::Align2::LEFT_CENTER,
         name,
-        theme::semibold(15.0),
+        theme::semibold(theme::text::BODY),
         theme::INK,
     );
     painter.circle_filled(egui::pos2(left + 4.0, rect.top() + 41.0), 4.5, dot);
@@ -1241,7 +1295,7 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
         egui::pos2(left + 14.0, rect.top() + 41.0),
         egui::Align2::LEFT_CENTER,
         state,
-        egui::FontId::proportional(13.0),
+        egui::FontId::proportional(theme::text::SMALL),
         theme::INK,
     );
     if let Some(ip) = status.map(|p| p.ip.as_str()).filter(|ip| !ip.is_empty()) {
@@ -1249,7 +1303,7 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
             egui::pos2(left, rect.top() + 60.0),
             egui::Align2::LEFT_CENTER,
             ip,
-            egui::FontId::proportional(12.0),
+            egui::FontId::proportional(theme::text::SMALL),
             theme::MUTED,
         );
     }
@@ -1304,7 +1358,7 @@ fn pcs_problems(app: &LabApp, ui: &mut Ui) {
                     .spacing([16.0, 6.0])
                     .show(ui, |ui| {
                         for pc in &problems {
-                            ui.label(RichText::new(&pc.name).font(theme::semibold(14.0)));
+                            ui.label(RichText::new(&pc.name).font(theme::semibold(theme::text::BODY)));
                             ui.vertical(|ui| {
                                 let lines: Vec<&String> = if pc.problems.is_empty() {
                                     vec![&pc.last_log]
@@ -1368,7 +1422,7 @@ pub(crate) fn lists_problem(app: &mut LabApp, ui: &mut Ui) {
                 dir.display()
             ),
         );
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         if theme::button(ui, true, "Open the setup wizard") {
             app.open_wizard();
         }
@@ -1376,11 +1430,11 @@ pub(crate) fn lists_problem(app: &mut LabApp, ui: &mut Ui) {
     }
     if let Some(err) = app.lists_error.clone() {
         theme::callout(ui, Tone::Error, &err);
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         if theme::button(ui, true, "Read the lists again") {
             app.reload_lists();
         }
-        ui.add_space(8.0);
+        ui.add_space(theme::space::S);
     }
 }
 
@@ -1388,25 +1442,27 @@ pub fn software(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Software on the lab PCs",
-        "Each PC checks this list at every start: it installs what is missing, updates what is too \
-         old, and removes what is in the Remove list. Installers come from the Software share, so no \
-         internet is needed.",
+        "Each PC checks this list at every start and installs, updates or removes programs from \
+         the Software share.",
     );
     lists_problem(app, ui);
     if app.software.is_none() {
         return;
     }
     let mut save = false;
-    ui.columns(2, |cols| {
-        software_lists(app, &mut cols[0]);
-        save = software_details(app, &mut cols[1]);
-        let selected = app.software_selected;
-        installers::share_box(app, &mut cols[1], selected);
+    theme::two_columns(ui, |ui, column| {
+        if column == 0 {
+            software_lists(app, ui);
+        } else {
+            save = software_details(app, ui);
+            let selected = app.software_selected;
+            installers::share_box(app, ui, selected);
+        }
     });
     if save {
         save_software(app);
     }
-    ui.add_space(4.0);
+    ui.add_space(theme::space::XS);
     ui.horizontal(|ui| {
         theme::hint(
             ui,
@@ -1416,7 +1472,7 @@ pub fn software(app: &mut LabApp, ui: &mut Ui) {
             app.switch_tab(Tab::Pcs);
         }
     });
-    ui.add_space(16.0);
+    ui.add_space(theme::space::M);
     office(app, ui);
     rapid_typing(app, ui);
 }
@@ -1442,7 +1498,7 @@ fn software_lists(app: &mut LabApp, ui: &mut Ui) {
                 }
             });
         }
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         ui.horizontal_wrapped(|ui| {
             if theme::button(ui, true, "Add program") {
                 list.apps.push(AppEntry {
@@ -1463,7 +1519,7 @@ fn software_lists(app: &mut LabApp, ui: &mut Ui) {
                 list.apps.swap(i, i + 1);
                 app.software_selected += 1;
             }
-            if theme::button(ui, has, "Delete from list") {
+            if theme::button(ui, has, "Delete (PCs uninstall it)") {
                 let removed = list.apps.remove(i);
                 // Only a usable name pattern can be uninstalled; a new, never-saved entry has none.
                 let pattern = removed.match_pattern.trim();
@@ -1538,26 +1594,21 @@ fn software_details(app: &mut LabApp, ui: &mut Ui) -> bool {
                 &mut entry.enabled,
                 "Install this program (untick to pause it)",
             );
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
+            let row = |ui: &mut Ui, label: &str, value: &mut String, tip: &str| {
+                ui.label(label);
+                let response = ui.add(egui::TextEdit::singleline(value).desired_width(260.0));
+                if !tip.is_empty() {
+                    response.on_hover_text(tip);
+                }
+                ui.end_row();
+            };
             egui::Grid::new("app-edit")
                 .num_columns(2)
                 .spacing([10.0, 7.0])
+                .min_col_width(170.0)
                 .show(ui, |ui| {
-                    let row = |ui: &mut Ui, label: &str, value: &mut String, tip: &str| {
-                        ui.label(label);
-                        let response = ui.add(egui::TextEdit::singleline(value).desired_width(260.0));
-                        if !tip.is_empty() {
-                            response.on_hover_text(tip);
-                        }
-                        ui.end_row();
-                    };
                     row(ui, "Name", &mut entry.name, "");
-                    row(
-                        ui,
-                        "Name in Installed apps",
-                        &mut entry.match_pattern,
-                        "Pattern for the name in Settings > Apps > Installed apps. * = anything.",
-                    );
                     row(
                         ui,
                         "Lowest version",
@@ -1570,25 +1621,42 @@ fn software_details(app: &mut LabApp, ui: &mut Ui) -> bool {
                         &mut entry.file,
                         "Path inside the Software share, e.g. Java\\temurin-jdk21.msi",
                     );
-                    row(ui, "Silent install options", &mut entry.args, "");
-                    row(ui, "Run afterwards", &mut entry.after_file, "");
-                    row(ui, "with options", &mut entry.after_args, "");
                 });
-            theme::hint(
-                ui,
-                "{SHARE} = the Software share, {JAVA_HOME} = the Java folder; %ProgramFiles% and \
-                 similar are filled in on each PC.",
-            );
+            // What only matters when adding a new kind of installer.
+            egui::CollapsingHeader::new("Advanced: how it is installed and recognised")
+                .id_salt("app-edit-advanced")
+                .show(ui, |ui| {
+                    egui::Grid::new("app-edit-advanced-grid")
+                        .num_columns(2)
+                        .spacing([10.0, 7.0])
+                        .min_col_width(170.0)
+                        .show(ui, |ui| {
+                            row(
+                                ui,
+                                "Name in Installed apps",
+                                &mut entry.match_pattern,
+                                "Pattern for the name in Settings > Apps > Installed apps. * = anything.",
+                            );
+                            row(ui, "Silent install options", &mut entry.args, "");
+                            row(ui, "Run afterwards", &mut entry.after_file, "");
+                            row(ui, "with options", &mut entry.after_args, "");
+                        });
+                    theme::hint(
+                        ui,
+                        "{SHARE} = the Software share, {JAVA_HOME} = the Java folder; \
+                         %ProgramFiles% and similar are filled in on each PC.",
+                    );
+                });
         } else {
             theme::hint(ui, "Select a program on the left to edit it.");
         }
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S);
         theme::callout(
             ui,
             Tone::Info,
             "New program? Also allow its folder on the Allowed programs page, or students cannot open it.",
         );
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S);
         save = theme::primary_button(ui, true, "Save the software list");
     });
     save
@@ -1693,7 +1761,7 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
         ),
     };
     theme::callout(ui, tone, mode);
-    ui.add_space(8.0);
+    ui.add_space(theme::space::S);
     if rapid_typing_stage(app) == RapidTypingStage::RulesMissing {
         theme::callout(
             ui,
@@ -1701,7 +1769,7 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
             "RapidTyping was installed after the rules were last applied: apply them again so \
              students may start it.",
         );
-        ui.add_space(8.0);
+        ui.add_space(theme::space::S);
     }
     ui.horizontal_wrapped(|ui| {
         ui.label("Apply as:");
@@ -1710,7 +1778,7 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
         if let Some(i) = theme::segmented(ui, true, &modes, chosen) {
             app.programs_mode = if i == 1 { "Enforce" } else { "Audit" };
         }
-        ui.add_space(8.0);
+        ui.add_space(theme::space::S);
         let label = if programs_unsaved(app) {
             "Save and apply to the lab"
         } else {
@@ -1727,41 +1795,35 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
             }
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(theme::space::XS);
     theme::hint(
         ui,
         "Test first: on a lab PC signed in as admin, Event Viewer > Applications and Services \
          Logs > Microsoft > Windows > AppLocker shows what would be blocked (events 8003 and \
          8022). PCs use new rules after their next restart.",
     );
-    ui.add_space(12.0);
-    let wide = ui.available_width() > 900.0;
-    let mut folders = |ui: &mut Ui| {
-        theme::card(
-            ui,
-            None,
-            "Allowed program folders",
-            "One per line. Start with %PROGRAMFILES%\\, which means both Program Files folders. \
-             * = anything.",
-            |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut app.programs_allowed_text)
-                        .code_editor()
-                        .desired_rows(14)
-                        .desired_width(f32::INFINITY),
-                );
-            },
-        );
-    };
-    if wide {
-        ui.columns(2, |cols| {
-            folders(&mut cols[0]);
-            blocked_tools_card(&mut cols[1], &mut app.programs_blocked_text);
-        });
-    } else {
-        folders(ui);
-        blocked_tools_card(ui, &mut app.programs_blocked_text);
-    }
+    ui.add_space(theme::space::M);
+    theme::two_columns(ui, |ui, column| {
+        if column == 0 {
+            theme::card(
+                ui,
+                None,
+                "Allowed program folders",
+                "One per line. Start with %PROGRAMFILES%\\, which means both Program Files \
+                 folders. * = anything.",
+                |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut app.programs_allowed_text)
+                            .code_editor()
+                            .desired_rows(14)
+                            .desired_width(f32::INFINITY),
+                    );
+                },
+            );
+        } else {
+            blocked_tools_card(ui, &mut app.programs_blocked_text);
+        }
+    });
     if let Some(p) = app.programs.as_mut() {
         ui.checkbox(
             &mut p.block_store_apps,
@@ -1899,7 +1961,7 @@ pub(crate) fn adguard_card(app: &mut LabApp, ui: &mut Ui) {
                     app.cfg.admin_user
                 ),
             );
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             ui.horizontal_wrapped(|ui| {
                 if theme::primary_button(ui, !busy, "Install or update AdGuard") {
                     adguard_install(app);
@@ -2167,15 +2229,25 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Settings",
-        "These names and addresses are used by every step and script. Set them before the \
-         first-time setup. Changing them later does not rename anything that already exists.",
+        "Names and addresses every setup step and script uses. Changing them later renames \
+         nothing that already exists.",
     );
     theme::callout(
         ui,
         Tone::Warning,
         "After setup, change these only if you know what the change affects.",
     );
-    ui.add_space(12.0);
+    // Checked as you type, not only when saving.
+    let problems = settings_problems(app);
+    if app.settings_unsaved() && !problems.is_empty() {
+        ui.add_space(theme::space::S);
+        theme::callout(
+            ui,
+            Tone::Error,
+            &format!("Fix before saving:\n  - {}", problems.join("\n  - ")),
+        );
+    }
+    ui.add_space(theme::space::M);
     theme::card(ui, None, "Server and network", "", |ui| {
         let c = &mut app.cfg;
         let t = &mut app.settings_text;
@@ -2210,7 +2282,7 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
         let c = &mut app.cfg;
         let t = &mut app.settings_text;
         pc_address_fields(ui, c, t);
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S);
         settings_grid(ui, "settings-pcs", |ui| {
             settings_row(ui, "PC name prefix", &mut c.pc_prefix);
             settings_row(ui, "Filtered PC address ranges", &mut t.filter_subnets);
@@ -2243,13 +2315,13 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     if theme::primary_button(ui, true, "Save settings") {
         save_settings(app);
     }
-    ui.add_space(20.0);
+    ui.add_space(theme::space::M);
     ui.label(
         RichText::new("Web filter extras")
-            .font(theme::semibold(17.0))
+            .font(theme::semibold(theme::text::SECTION))
             .color(theme::INK),
     );
-    ui.add_space(6.0);
+    ui.add_space(theme::space::S);
     adguard_card(app, ui);
 }
 
@@ -2309,7 +2381,7 @@ pub(crate) fn pc_address_problems(c: &LabConfig) -> Vec<String> {
 
 /// The tick box that makes the server a student seat or a dedicated server.
 pub fn server_seat_field(ui: &mut Ui, c: &mut LabConfig) {
-    ui.add_space(6.0);
+    ui.add_space(theme::space::S);
     ui.checkbox(
         &mut c.server_is_student_seat,
         format!(

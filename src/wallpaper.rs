@@ -266,7 +266,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
                     load_preview(app);
                 }
             });
-            ui.add_space(8.0);
+            ui.add_space(theme::space::S);
             if let Some(job) = &app.wallpaper.job {
                 ui.horizontal(|ui| {
                     theme::busy_mark(ui, theme::ACCENT);
@@ -287,7 +287,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
                 }
                 None => theme::hint(ui, "No picture chosen yet."),
             }
-            ui.add_space(8.0);
+            ui.add_space(theme::space::S);
             ui.horizontal_wrapped(|ui| {
                 crate::tabs::field_label(ui, "How it fits the screen:");
                 for style in Style::ALL {
@@ -299,7 +299,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
 
     let shared = shared_file(&app.cfg);
     let is_set = shared.is_file();
-    ui.add_space(4.0);
+    ui.add_space(theme::space::XS);
     ui.horizontal_wrapped(|ui| {
         let ready = app.wallpaper.preview.is_some() && app.wallpaper.job.is_none();
         if theme::primary_button(ui, !busy && ready, "Use this picture on every PC") {
@@ -321,7 +321,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             );
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(theme::space::S);
     let status = if is_set {
         format!("A lab wallpaper is set: {}", shared.display())
     } else {

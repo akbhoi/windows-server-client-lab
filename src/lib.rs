@@ -54,6 +54,18 @@ impl Tab {
         ),
         ("Setting up", &[Tab::Settings, Tab::Help]),
     ];
+    fn icon(self) -> &'static str {
+        match self {
+            Tab::Pcs => theme::icon::PCS,
+            Tab::Software => theme::icon::SOFTWARE,
+            Tab::Programs => theme::icon::PROGRAMS,
+            Tab::Websites => theme::icon::WEBSITES,
+            Tab::Wallpaper => theme::icon::WALLPAPER,
+            Tab::Maintenance => theme::icon::MAINTENANCE,
+            Tab::Settings => theme::icon::SETTINGS,
+            Tab::Help => theme::icon::HELP,
+        }
+    }
     fn label(self) -> &'static str {
         match self {
             Tab::Pcs => "PCs",
@@ -865,32 +877,34 @@ impl LabApp {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(18.0);
+        ui.add_space(theme::space::M);
         ui.label(
             egui::RichText::new("Lab Manager")
-                .font(theme::semibold(21.0))
+                .font(theme::semibold(theme::text::HEADING))
                 .color(egui::Color32::WHITE),
         );
         ui.label(
             egui::RichText::new(format!("{} on {}", self.cfg.server_name, self.cfg.domain))
                 .color(theme::NAVY_MUTED)
-                .size(13.0),
+                .size(theme::text::SMALL),
         );
         for (group, tabs) in Tab::GROUPS {
-            ui.add_space(22.0);
+            ui.add_space(theme::space::L);
             ui.label(
                 egui::RichText::new(group)
                     .color(theme::NAVY_MUTED)
-                    .size(12.5),
+                    .size(theme::text::SMALL),
             );
-            ui.add_space(2.0);
-            if tabs.contains(&Tab::Settings) && nav_item(ui, "Setup wizard", false, false) {
+            ui.add_space(theme::space::XS);
+            if tabs.contains(&Tab::Settings)
+                && nav_item(ui, theme::icon::WIZARD, "Setup wizard", false, false)
+            {
                 self.open_wizard();
             }
             for &tab in tabs {
                 // A dot on Settings while changes there are not saved.
                 let dot = tab == Tab::Settings && self.settings_unsaved();
-                if nav_item(ui, tab.label(), self.tab == tab, dot) {
+                if nav_item(ui, tab.icon(), tab.label(), self.tab == tab, dot) {
                     self.switch_tab(tab);
                 }
             }
@@ -907,10 +921,10 @@ impl LabApp {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new("Activity")
-                    .font(theme::semibold(15.0))
+                    .font(theme::semibold(theme::text::BODY))
                     .color(theme::CONSOLE_TEXT),
             );
-            ui.add_space(8.0);
+            ui.add_space(theme::space::S);
             let running = self.runner.running();
             if running.is_empty() {
                 ui.label(egui::RichText::new("Ready").color(theme::CONSOLE_SUCCESS));
@@ -957,7 +971,7 @@ impl LabApp {
         if !self.console_open {
             return;
         }
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         // Only the lines in view are laid out: the log keeps up to 5,000 lines, and laying
         // them all out on every frame was noticeable on a server without a graphics driver.
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -1013,7 +1027,7 @@ impl LabApp {
                             );
                         });
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(theme::space::S);
                 }
                 if let Some(flash) = &self.flash {
                     close = theme::toast(ui, flash.tone, &flash.text);
@@ -1033,13 +1047,13 @@ impl LabApp {
             ui.set_max_width(480.0);
             ui.label(
                 egui::RichText::new(&confirm.title)
-                    .font(theme::semibold(19.0))
+                    .font(theme::semibold(theme::text::HEADING))
                     .color(theme::INK),
             );
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             ui.label(egui::RichText::new(&confirm.body).color(theme::MUTED));
             if let Some(word) = confirm.require_word {
-                ui.add_space(8.0);
+                ui.add_space(theme::space::S);
                 theme::callout(
                     ui,
                     theme::Tone::Error,
@@ -1047,7 +1061,7 @@ impl LabApp {
                 );
                 ui.add(egui::TextEdit::singleline(&mut confirm.typed).desired_width(200.0));
             }
-            ui.add_space(12.0);
+            ui.add_space(theme::space::M);
             ui.horizontal(|ui| {
                 let allowed = confirm
                     .require_word
@@ -1094,7 +1108,7 @@ impl LabApp {
             "The web filter is off: the lab PCs reach every website."
         };
         theme::callout(ui, theme::Tone::Error, text);
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         let restore = if self.progress.web_filter_mode == "BlockList" {
             "Turn the block-list back on"
         } else {
@@ -1104,7 +1118,7 @@ impl LabApp {
             let task = tabs::filter_back_on_task(self);
             self.start(task);
         }
-        ui.add_space(12.0);
+        ui.add_space(theme::space::M);
     }
 
     /// Warns that the settings on screen are not the ones the scripts use.
@@ -1119,7 +1133,7 @@ impl LabApp {
             "The settings are not saved yet. Save them before you run a setup step."
         };
         theme::callout(ui, theme::Tone::Warning, text);
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         ui.horizontal(|ui| {
             if theme::primary_button(ui, true, "Save settings") {
                 tabs::save_settings(self);
@@ -1135,7 +1149,7 @@ impl LabApp {
                 self.switch_tab(Tab::Settings);
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(theme::space::M);
     }
 
     fn log_window(&mut self, ctx: &egui::Context) {
@@ -1333,7 +1347,7 @@ pub fn file_stamp(path: &Path) -> String {
 
 /// One row of the sidebar navigation, with an optional dot (unsaved changes). Returns true
 /// when clicked.
-fn nav_item(ui: &mut egui::Ui, text: &str, selected: bool, dot: bool) -> bool {
+fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool, dot: bool) -> bool {
     let size = egui::Vec2::new(ui.available_width(), 34.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let fill = if selected {
@@ -1354,20 +1368,28 @@ fn nav_item(ui: &mut egui::Ui, text: &str, selected: bool, dot: bool) -> bool {
         );
     }
     let font = if selected {
-        theme::semibold(14.5)
+        theme::semibold(theme::text::BODY)
     } else {
-        egui::FontId::proportional(14.5)
+        egui::FontId::proportional(theme::text::BODY)
+    };
+    let color = if selected {
+        egui::Color32::WHITE
+    } else {
+        theme::NAVY_TEXT
     };
     painter.text(
         rect.left_center() + egui::Vec2::new(14.0, 0.0),
         egui::Align2::LEFT_CENTER,
+        icon,
+        egui::FontId::proportional(17.0),
+        color,
+    );
+    painter.text(
+        rect.left_center() + egui::Vec2::new(42.0, 0.0),
+        egui::Align2::LEFT_CENTER,
         text,
         font,
-        if selected {
-            egui::Color32::WHITE
-        } else {
-            theme::NAVY_TEXT
-        },
+        color,
     );
     if dot {
         painter.circle_filled(

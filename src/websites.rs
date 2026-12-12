@@ -196,7 +196,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         return;
     }
     mode_strip(app, ui);
-    ui.add_space(12.0);
+    ui.add_space(theme::space::M);
     apply_bar(app, ui);
     let mode = current_mode(app);
     let (main, other) = if mode == "BlockList" {
@@ -220,7 +220,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
     let count = domains(text_of(app, other)).len();
     egui::CollapsingHeader::new(
         RichText::new(format!("{} ({count}, {other_used})", other.title()))
-            .font(theme::semibold(15.0))
+            .font(theme::semibold(theme::text::BODY))
             .color(theme::INK),
     )
     .id_salt(("other-list", other.mode()))
@@ -266,7 +266,7 @@ fn mode_strip(app: &mut LabApp, ui: &mut Ui) {
         ),
     };
     theme::callout(ui, tone, &text);
-    ui.add_space(6.0);
+    ui.add_space(theme::space::S);
     let busy = app.runner.is_busy();
     ui.horizontal_wrapped(|ui| {
         ui.label("Mode:");
@@ -280,7 +280,7 @@ fn mode_strip(app: &mut LabApp, ui: &mut Ui) {
         if let Some(i) = theme::segmented(ui, !busy, &labels, chosen) {
             switch_mode(app, MODES[i].1);
         }
-        ui.add_space(12.0);
+        ui.add_space(theme::space::M);
         if theme::button(ui, !app.runner.query_busy(), "Check") {
             let task = status_task(app);
             app.start(task);
@@ -349,7 +349,10 @@ fn list_editor(app: &mut LabApp, ui: &mut Ui, list: List) {
         );
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let can_add = check.is_ok();
-        if (theme::primary_button(ui, can_add, "Add") || (enter && can_add)) && can_add {
+        if (theme::primary_button(ui, can_add, &format!("{} Add", theme::icon::ADD))
+            || (enter && can_add))
+            && can_add
+        {
             if let Ok(name) = &check {
                 add_site(text_of(app, list), name);
                 input.clear();
@@ -363,22 +366,26 @@ fn list_editor(app: &mut LabApp, ui: &mut Ui, list: List) {
             &format!("Adds {name}, which also covers its sub-sites (www.{name} and others)."),
         ),
         Err(problem) if !problem.is_empty() => {
-            ui.label(RichText::new(problem).color(theme::RED).size(13.0));
+            ui.label(
+                RichText::new(problem)
+                    .color(theme::RED)
+                    .size(theme::text::SMALL),
+            );
         }
         Err(_) => {}
     }
-    ui.add_space(6.0);
+    ui.add_space(theme::space::S);
     ui.horizontal(|ui| {
         if !as_text {
             ui.add(
                 egui::TextEdit::singleline(&mut search)
-                    .hint_text("Search this list")
+                    .hint_text(format!("{}  Search this list", theme::icon::SEARCH))
                     .desired_width(240.0),
             );
         }
         ui.checkbox(&mut as_text, "Edit as text");
     });
-    ui.add_space(4.0);
+    ui.add_space(theme::space::XS);
     if as_text {
         theme::hint(
             ui,
@@ -433,10 +440,10 @@ fn site_rows(app: &mut LabApp, ui: &mut Ui, list: List, search: &str) {
                     continue;
                 }
                 if let Some(text) = heading.take() {
-                    ui.add_space(6.0);
+                    ui.add_space(theme::space::S);
                     ui.label(
                         RichText::new(text)
-                            .font(theme::semibold(13.5))
+                            .font(theme::semibold(theme::text::BODY))
                             .color(theme::MUTED),
                     );
                 }
@@ -448,28 +455,32 @@ fn site_rows(app: &mut LabApp, ui: &mut Ui, list: List, search: &str) {
                         ui.label(
                             RichText::new("not a website address")
                                 .color(theme::RED)
-                                .size(12.5),
+                                .size(theme::text::SMALL),
                         );
                     }
                     if !note.is_empty() {
-                        ui.label(RichText::new(note).color(theme::MUTED).size(12.5));
+                        ui.label(
+                            RichText::new(note)
+                                .color(theme::MUTED)
+                                .size(theme::text::SMALL),
+                        );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if locked(app, list, name) {
                             ui.label(
                                 RichText::new("needed by the lab")
                                     .color(theme::MUTED)
-                                    .size(12.5),
+                                    .size(theme::text::SMALL),
                             )
                             .on_hover_text(
                                 "The lab network itself: removing it stops sign-in, \
                                      policies and shares on the PCs.",
                             );
-                        } else if ui
-                            .small_button("Remove")
-                            .on_hover_text(format!("Remove {name} from this list"))
-                            .clicked()
-                        {
+                        } else if theme::icon_button(
+                            ui,
+                            theme::icon::REMOVE,
+                            &format!("Remove {name} from this list"),
+                        ) {
                             remove = Some(*line);
                         }
                     });
@@ -478,10 +489,11 @@ fn site_rows(app: &mut LabApp, ui: &mut Ui, list: List, search: &str) {
         }
     }
     if shown == 0 {
-        theme::hint(
+        theme::empty_state(
             ui,
+            theme::icon::WEBSITES,
             if search.is_empty() {
-                "This list is empty."
+                "This list is empty. Add a website above."
             } else {
                 "No site in this list matches the search."
             },
@@ -524,7 +536,7 @@ fn apply_bar(app: &mut LabApp, ui: &mut Ui) {
             theme::hint(ui, "No changes to apply.");
         }
     });
-    ui.add_space(12.0);
+    ui.add_space(theme::space::M);
 }
 
 /// Saves the lists, then updates the filter only when the list in use changed.
