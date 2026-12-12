@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.7.2 — 2026-12-12
 
 - Fixed: LibreOffice never installed on the PCs ("Installer finished but "LibreOffice*" is not in
   Installed apps"). With `REMOVE=gm_o_Onlineupdate` and no `ADDLOCAL`, Windows Installer selects no
