@@ -178,7 +178,7 @@ function Disable-Bluetooth {
     # on afterwards is a WARNING, not an error: with the Bluetooth service disabled below, nothing
     # new can be paired.
     $devices = @(Get-PnpDevice -PresentOnly | Where-Object { $_.Class -eq 'Bluetooth' -and $_.Status -eq 'OK' } |
-        Sort-Object -Property @{ Expression = { -not ([string]$_.InstanceId).StartsWith('BTH', [StringComparison]::OrdinalIgnoreCase) } })
+        Sort-Object -Property @{ Expression = { [string]$_.InstanceId -notlike 'BTH*' } })
     foreach ($device in $devices) {
         try {
             Disable-PnpDevice -InstanceId $device.InstanceId -Confirm:$false
@@ -258,7 +258,12 @@ function Get-InstalledApp {
             if (-not $root) { continue }
             try {
                 foreach ($name in $root.GetSubKeyNames()) {
-                    $key = $root.OpenSubKey($name)
+                    $key = $null
+                    try { $key = $root.OpenSubKey($name) }
+                    catch {
+                        # Expected for a key locked down by security software; it is skipped like a missing key.
+                        continue
+                    }
                     if (-not $key) { continue }
                     try {
                         $displayName = [string](Get-RegistryValue -Key $key -Name 'DisplayName')
