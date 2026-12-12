@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: LibreOffice never installed on the PCs ("Installer finished but "LibreOffice*" is not in
+  Installed apps"). With `REMOVE=gm_o_Onlineupdate` and no `ADDLOCAL`, Windows Installer selects no
+  features on a first install, reports success and keeps nothing. The default LibreOffice line now
+  has `ADDLOCAL=ALL`, and `Invoke-LabStartup.ps1` adds `ADDLOCAL=ALL` to any .msi whose arguments
+  have `REMOVE=` without a list of features to add, so an existing `software.json` works unchanged.
+- Fixed: MySQL Workbench was installed for the SYSTEM account only (files in its own profile,
+  nothing in Program Files or the Start menu), because its .msi installs per-user unless
+  `ALLUSERS=1` is given. The startup script now adds `ALLUSERS=1` to every .msi that does not set
+  it (the default Workbench line has it too), and removes a per-user copy left by an earlier start
+  so the app is installed again for all users.
+- New: the PCs get desktop shortcuts for LibreOffice and MySQL Workbench once they are installed
+  (their installers make none). A desktop shortcut whose program moved, e.g. to a new Workbench
+  version folder, is updated.
+
 ## 1.7.1 — 2026-12-12
 
 - Fixed: on a PC with Apache NetBeans, every software check at startup failed with

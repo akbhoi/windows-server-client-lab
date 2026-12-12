@@ -36,7 +36,7 @@
       "Match": "MySQL Workbench*",
       "Version": "0",
       "File": "MySQL\\mysql-workbench.msi",
-      "Args": "/qn /norestart",
+      "Args": "/qn /norestart ALLUSERS=1",
       "AfterFile": "",
       "AfterArgs": ""
     },
@@ -46,7 +46,7 @@
       "Match": "LibreOffice*",
       "Version": "0",
       "File": "LibreOffice\\libreoffice.msi",
-      "Args": "/qn /norestart ALLUSERS=1 CREATEDESKTOPLINK=0 REGISTER_ALL_MSO_TYPES=0 REGISTER_NO_MSO_TYPES=1 ISCHECKFORPRODUCTUPDATES=0 REMOVE=gm_o_Onlineupdate QUIETINSTALL=1 RebootYesNo=No",
+      "Args": "/qn /norestart ALLUSERS=1 ADDLOCAL=ALL CREATEDESKTOPLINK=0 REGISTER_ALL_MSO_TYPES=0 REGISTER_NO_MSO_TYPES=1 ISCHECKFORPRODUCTUPDATES=0 REMOVE=gm_o_Onlineupdate QUIETINSTALL=1 RebootYesNo=No",
       "AfterFile": "",
       "AfterArgs": ""
     },

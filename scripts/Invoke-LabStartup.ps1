@@ -83,9 +83,11 @@ function Reset-StudentProfile {
 function New-DesktopShortcut {
     param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Target, [string]$WorkingDirectory)
     $path = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) ($Name + '.lnk')
-    if (Test-Path -LiteralPath $path) { return }
+    $exists = Test-Path -LiteralPath $path
     $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut($path)
+    $shortcut = $shell.CreateShortcut($path)   # loads the existing shortcut, if there is one
+    # An existing shortcut is kept unless its target changed (e.g. a new version folder after an update).
+    if ($exists -and $shortcut.TargetPath -eq $Target) { return }
     $shortcut.TargetPath = $Target
     if ($WorkingDirectory) { $shortcut.WorkingDirectory = $WorkingDirectory }
     $shortcut.Save()
@@ -113,6 +115,25 @@ function Add-RapidTypingShortcut {
     $folder = '\\{0}\RapidTyping' -f $Lab.ServerName
     $exe = Join-Path $folder 'RapidTyping.exe'
     if (Test-Path -LiteralPath $exe) { New-DesktopShortcut -Name 'RapidTyping' -Target $exe -WorkingDirectory $folder }
+}
+
+function Add-AppShortcuts {
+    # Desktop shortcuts for installed apps whose installers make none (LibreOffice is installed with
+    # CREATEDESKTOPLINK=0, MySQL Workbench only adds a Start menu entry). Run after the installs.
+    $office = Join-Path $env:ProgramFiles 'LibreOffice\program\soffice.exe'
+    if (Test-Path -LiteralPath $office) {
+        New-DesktopShortcut -Name 'LibreOffice' -Target $office -WorkingDirectory (Split-Path -Parent $office)
+    }
+    $mysql = Join-Path $env:ProgramFiles 'MySQL'
+    if (Test-Path -LiteralPath $mysql) {
+        # The folder name carries the version (MySQL Workbench 8.0 CE ...); the newest one wins.
+        $workbench = @(Get-ChildItem -LiteralPath $mysql -Directory | Where-Object { $_.Name -like 'MySQL Workbench*' } |
+            ForEach-Object { Join-Path $_.FullName 'MySQLWorkbench.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } | Sort-Object) | Select-Object -Last 1
+        if ($workbench) {
+            New-DesktopShortcut -Name 'MySQL Workbench' -Target $workbench -WorkingDirectory (Split-Path -Parent $workbench)
+        }
+    }
 }
 
 function Start-AppLockerService {
@@ -329,9 +350,40 @@ function Get-BestVersion {
         Sort-Object -Descending | Select-Object -First 1
 }
 
+function Test-PerUserProduct {
+    # True when Windows Installer product $Code is installed per-user (here: for the SYSTEM account
+    # that runs this script) instead of per-machine. AssignmentType 0 = per-user, 1 = per-machine.
+    param([Parameter(Mandatory)][string]$Code)
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    try {
+        $type = $installer.GetType().InvokeMember('ProductInfo', [Reflection.BindingFlags]::GetProperty,
+            $null, $installer, @($Code, 'AssignmentType'))
+    }
+    catch {
+        # Expected when the uninstall key name is not a product code Windows Installer knows.
+        return $false
+    }
+    return ([string]$type -eq '0')
+}
+
+function Remove-PerUserCopy {
+    # An .msi installed without ALLUSERS=1 may install for the SYSTEM account only: registered, but
+    # its files sit in SYSTEM's own profile and no one else sees it (seen with MySQL Workbench).
+    # Such a copy is removed so the app is installed again for everyone.
+    param([Parameter(Mandatory)]$App)
+    foreach ($entry in @(Get-InstalledApp -Match $App.Match)) {
+        if ($entry.WindowsInstaller -ne 1 -or $entry.PSChildName -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { continue }
+        if (-not (Test-PerUserProduct -Code $entry.PSChildName)) { continue }
+        Write-Log ('REMOVE   {0}: installed for the SYSTEM account only; installing it again for all users' -f $entry.DisplayName)
+        $null = Invoke-Checked -FilePath (Join-Path $env:WINDIR 'System32\msiexec.exe') `
+            -Arguments ('/x {0} /qn /norestart' -f $entry.PSChildName)
+    }
+}
+
 function Install-App {
     param([Parameter(Mandatory)]$App)
     if (-not $App.Enabled) { Write-Log ('SKIP     {0} (switched off in the software list)' -f $App.Name); return }
+    if ($App.File -like '*.msi') { Remove-PerUserCopy -App $App }
     $wanted = ConvertTo-Version $App.Version
     $have = Get-BestVersion -Match $App.Match
     if ($have) {
@@ -347,6 +399,17 @@ function Install-App {
     $arguments = Expand-LabText $App.Args
 
     if ($installer -like '*.msi') {
+        # Windows Installer rule: once REMOVE= (or another feature list) is given, no other feature is
+        # chosen by default, so a first install with only REMOVE=... installs nothing and still reports
+        # success (seen with LibreOffice). Ask for all features unless the list already says what to add.
+        if ($arguments -match '(^|\s)REMOVE=' -and $arguments -notmatch '(^|\s)(ADDLOCAL|ADDDEFAULT|ADDSOURCE|ADVERTISE)=') {
+            $arguments = 'ADDLOCAL=ALL ' + $arguments
+        }
+        # Lab software is for every user: without ALLUSERS=1 a dual-mode .msi installs for the
+        # SYSTEM account only (into its own profile), which no student can see.
+        if ($arguments -notmatch '(^|\s)ALLUSERS=') {
+            $arguments = 'ALLUSERS=1 ' + $arguments
+        }
         $code = Invoke-Checked -FilePath (Join-Path $env:WINDIR 'System32\msiexec.exe') `
             -Arguments ('/i "{0}" {1}' -f $installer, $arguments)
     }
@@ -359,7 +422,7 @@ function Install-App {
 
     $now = Get-BestVersion -Match $App.Match
     if (-not $now) {
-        throw ('Installer finished but "{0}" is not in Installed apps. Check the Match pattern.' -f $App.Match)
+        throw ('Installer finished but "{0}" is not in Installed apps. Check the Match pattern, and that the installer arguments do not leave everything out.' -f $App.Match)
     }
     if ($now -lt $wanted) {
         Write-Log ('WARNING  {0}: installed {1} but the wanted version is {2}. Correct the version, or it reinstalls at every start.' -f $App.Name, $now, $wanted)
@@ -428,6 +491,8 @@ try {
         try { Install-App -App $app }
         catch { $failed++; Write-Log ('ERROR    {0}: {1}' -f $app.Name, $_.Exception.Message) }
     }
+    try { Add-AppShortcuts }
+    catch { $failed++; Write-Log ('ERROR    app shortcuts: {0}' -f $_.Exception.Message) }
     Write-Log ('--- Finished with {0} error(s) ---' -f $failed)
     if ($failed -gt 0) { exit 1 }
     exit 0
