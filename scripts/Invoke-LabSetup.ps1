@@ -423,10 +423,9 @@ function Get-LabVeyonPort {
     $path = Join-Path (Join-Path ([string]$Lab.SoftwareRoot) 'Veyon') 'veyon-config.json'
     if (Test-Path -LiteralPath $path) {
         $config = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
-        $network = $config.PSObject.Properties['Network']
-        if ($network -and $network.Value) {
-            $port = $network.Value.PSObject.Properties['VeyonServerPort']
-            if ($port -and [int]$port.Value -gt 0) { return [int]$port.Value }
+        # An empty file gives $null; a missing key reads as $null too.
+        if ($config -and $config.Network -and $config.Network.VeyonServerPort -and [int]$config.Network.VeyonServerPort -gt 0) {
+            return [int]$config.Network.VeyonServerPort
         }
     }
     return 11100

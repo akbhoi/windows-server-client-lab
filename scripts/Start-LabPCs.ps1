@@ -82,7 +82,11 @@ try {
     foreach ($round in 1..3) {
         foreach ($pc in $targets) {
             $packet = New-MagicPacket -MacBytes (ConvertTo-MacBytes -Mac $macs[$pc])
-            foreach ($destination in $destinations) { $null = $client.Send($packet, $packet.Length, $destination) }
+            foreach ($destination in $destinations) {
+                # One failed destination (e.g. no route to 255.255.255.255) must not stop the others.
+                try { $null = $client.Send($packet, $packet.Length, $destination) }
+                catch { Write-Warning ('{0}: could not send to {1}: {2}' -f $pc, $destination, $_.Exception.Message) }
+            }
         }
         Start-Sleep -Milliseconds 300
     }

@@ -231,7 +231,8 @@ function Enable-WakeOnLan {
     # (Lab Manager: Power on). Changes a setting only when it differs, because a change restarts
     # the network card for a moment. Setting names differ between card makers: the common ones
     # are tried, and a wired card without any of them is a WARNING.
-    $wired = @(Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' -and $_.Status -eq 'Up' })
+    # Every enabled wired card, also one without a cable right now or still starting up.
+    $wired = @(Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' -and $_.Status -ne 'Disabled' })
     foreach ($adapter in $wired) {
         $known = $false
         $properties = @(Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties)
