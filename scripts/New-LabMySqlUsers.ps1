@@ -71,15 +71,23 @@ if ($Mode -eq 'Create' -and $serverSeat -and ($Seat -eq 0 -or $Seat -eq $count) 
     # The startup script does not run on the server, and the server's student profile is not reset:
     # the connection goes into the Default profile (for a new student profile) and into a student
     # profile that has no Workbench connections yet. Saved connections are never overwritten there.
-    $profiles = @(Get-LabDefaultProfilePath)
-    $pattern = '^{0}(\..+)?$' -f [regex]::Escape([string]$Lab.StudentUser)
-    $profiles += @(Get-ChildItem -LiteralPath (Split-Path -Parent $env:PUBLIC) -Directory -Force |
-            Where-Object { $_.Name -match $pattern } | ForEach-Object { $_.FullName })
-    foreach ($path in $profiles) {
-        $isDefault = ($path -eq $profiles[0])
-        if (Set-LabWorkbenchConnection -Lab $Lab -Seat $count -ProfilePath $path -OnlyIfMissing:(-not $isDefault)) {
-            Write-Host ('Workbench connection lab{0:D2} saved in {1}.' -f $count, $path)
+    # A failure here is reported but does not stop the logins from being created below.
+    try {
+        $profiles = @(Get-LabDefaultProfilePath)
+        $pattern = '^{0}(\..+)?$' -f [regex]::Escape([string]$Lab.StudentUser)
+        # Registered profiles only (same lookup as the startup script's profile reset).
+        $profiles += @(Get-CimInstance -ClassName Win32_UserProfile |
+                Where-Object { $_.LocalPath -and ((Split-Path -Leaf $_.LocalPath) -match $pattern) } |
+                ForEach-Object { $_.LocalPath })
+        foreach ($path in $profiles) {
+            $isDefault = ($path -eq $profiles[0])
+            if (Set-LabWorkbenchConnection -Lab $Lab -Seat $count -ProfilePath $path -OnlyIfMissing:(-not $isDefault)) {
+                Write-Host ('Workbench connection lab{0:D2} saved in {1}.' -f $count, $path)
+            }
         }
+    }
+    catch {
+        Write-Warning ('The server seat''s Workbench connection was not saved: {0}' -f $_.Exception.Message)
     }
 }
 
