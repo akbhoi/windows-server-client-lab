@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.1 — 2026-12-12
+
+- Fixed: on a PC with Apache NetBeans, every software check at startup failed with
+  `Specified cast is not valid.` (and the Remove list too). The NetBeans installer writes a broken
+  `NoModify` value in its uninstall key; `Get-InstalledApp` in `Invoke-LabStartup.ps1` now reads
+  the uninstall keys with .NET and only the values it needs.
+- Fixed: Bluetooth devices that refuse to turn off no longer count as a startup error. Child
+  devices are turned off before the radio; one that is still on afterwards is a WARNING.
+
 ## 1.7.0 — 2026-12-12
 
 - Fixed: the PCs page never showed startup errors. The last log line
