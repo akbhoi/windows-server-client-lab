@@ -58,5 +58,5 @@ Redistributable, no graphics driver).
   the wallpaper (8.1, 8.2) and the Wi-Fi/Bluetooth lock (8.4, 9.2, A.1); the phases themselves
   describe the manual method.
 - Editing the Edge home page and Office settings from the app UI (currently lab.json / step).
-- Progress per PC for Windows updates: done after 1.6.0 (PCs page, "Last log lines of every PC" and
+- Progress per PC for Windows updates: done in 1.7.0 (PCs page, "Last log lines of every PC" and
   each PC's tooltip, after "Refresh status").
