@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.7.0 — 2026-12-12
+
+- Fixed: the PCs page never showed startup errors. The last log line
+  `--- Finished with 2 error(s) ---` was not recognised, so a PC with failed installs looked fine.
+  `Get-LabStatus.ps1` now reads the count and returns the error and warning lines of the last
+  start ("Startup problems" and the tile tooltip).
+- Fixed: running step 8 again re-locked Edge to the allowed sites even with the web filter in
+  block-list mode or off. Step 8 now rewrites the Edge allow-list only for a new policy or when
+  Edge is already locked.
+- Fixed: Maintenance step 3 (after Windows updates) always switched to the allow-list. It now
+  restores the web filter mode the app last set.
+- Fixed: steps silently used the saved settings while the page showed unsaved edits, and copying
+  to the share saved unchecked edits. A banner (Save / Undo) now shows unsaved settings, and
+  deploy uses the saved ones.
+- Fixed: the Accounts step printed a fixed `LAB\labadmin`; step 1 clears saved addresses and
+  default routes before setting the gateway.
+- New: **Check what is already set up** (wizard and First-time setup). The read-only
+  `Get-LabSetupState.ps1` ticks the steps it finds done on the server; each step can also be
+  marked done or not done by hand. A progress card lists the 11 steps.
+- New: wizard page **Office and RapidTyping**; the RapidTyping card shows its stage, notices an
+  updated RapidTyping.exe and offers to apply the allowed programs again.
+- New: PCs that joined outside Lab-Computers are listed, with a button to move them
+  (`Invoke-LabSetup.ps1 -Step LabComputers`).
+- New: Windows Update progress per PC on the PCs page; changing the server IP in Settings moves the
+  router and PC addresses too.
+
 ## 1.6.0 — 2026-12-11
 
 - Fixed: setup step 8 (Group Policy) stopped with "Windows PowerShell is in NonInteractive

@@ -117,8 +117,7 @@ matching `Invoke-LabSetup.ps1 -Step EdgeAllowList|EdgeOpen` in one task (`filter
 
 ## Testing reality
 
-- Rust side: compiled, clippy-clean, 54 unit tests, UI clicked through on Windows 11 (the changes after
-  1.6.0 not yet).
+- Rust side: compiled, clippy-clean, 54 unit tests, UI clicked through on Windows 11.
   All code and tests live in the library: the executable carries the requireAdministrator
   manifest, so a test program built from it could not start without elevation.
 - PowerShell side: reviewed line by line but **never executed** — see `docs/KNOWN-ISSUES.md`.
