@@ -1,7 +1,28 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 — 2026-12-12
 
+- Changed: a new, lighter look (white sidebar and wizard rail, slate and blue colours with
+  readable contrast, status dots on PC tiles and pills, outlined red buttons for risky actions,
+  a "With N selected" action row on the PCs page, a page counter and progress bar in the wizard).
+- Changed: the app no longer waits on PowerShell. One changing task and one read-only task can
+  run at the same time, so a status refresh never blocks other work; the PCs page refreshes
+  itself every 60 seconds while open. Results show at the top of the page that started them or
+  as a toast; the console is a collapsible Activity bar that opens on a failure.
+- Changed: the **Websites** page has an add box that accepts any pasted address (duplicates and
+  sites already covered are refused as you type), a mode switch, search, and one **Apply to the
+  lab** button. It shows the web filter mode the server really has
+  (`Set-LabWebFilter.ps1 -Mode Show` ends with a `LABFILTER:` line). A red bar shows on every page
+  while the web filter is off.
+- Changed: fewer duplicated pages and buttons. The First-time setup page is gone (the Setup
+  wizard is the one place for setup); the Office and RapidTyping cards are on the Software page;
+  Restart and Delete student files act on the PCs page selection; AdGuard is under Settings, "Web
+  filter extras"; "copy scripts again" and the logs folder are under Help, Troubleshooting.
+  Selecting one PC shows its status, address, last log lines and problems.
+- Fixed: Veyon Master reported that no key files exist, because Veyon gives a new private key to
+  Administrators only and Master runs without elevation. Step 7 (and the Accounts step) now
+  create the domain group **Lab Teachers**, add the lab admin account, and give that group read
+  access to the teacher key.
 - New: **Power on** (Wake-on-LAN, `Start-LabPCs.ps1`), **Power off**, **Sign out** and **Lock**
   on the PCs page, next to Restart. The MAC address of every PC is recorded in
   `Config\pc-mac.json` each time Refresh status sees it online; a PC must have been seen once
