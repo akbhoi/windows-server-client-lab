@@ -125,12 +125,12 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             }
         },
     );
-    ui.add_space(10.0);
+    ui.add_space(theme::space::S);
 
     theme::card(ui, None, "How do I...", "", |ui| {
         let mut go = None;
         for (question, answer, tab) in how_to(&app.cfg.software_root) {
-            ui.add_space(6.0);
+            ui.add_space(theme::space::S);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(question).strong());
                 if let Some(tab) = tab {
@@ -145,7 +145,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             app.show_tab(tab);
         }
     });
-    ui.add_space(10.0);
+    ui.add_space(theme::space::S);
 
     theme::card(
         ui,
@@ -177,6 +177,27 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
                     dir.display()
                 ),
             );
+        },
+    );
+    ui.add_space(theme::space::S);
+
+    theme::card(
+        ui,
+        None,
+        "Troubleshooting",
+        "Lab Manager copies its scripts and settings to the share at every start. Do it again \
+         here if a file on the share was deleted or changed by hand.",
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if theme::button(ui, true, "Copy scripts and settings to the share again") {
+                    app.deploy_to_share();
+                    app.reload_lists();
+                }
+                if theme::button(ui, true, "Open the logs folder") {
+                    let path = app.cfg.log_root.clone();
+                    crate::tabs::open_in_explorer(app, &path);
+                }
+            });
         },
     );
 }

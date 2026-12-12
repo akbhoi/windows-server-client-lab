@@ -80,30 +80,18 @@ pub(crate) fn plain_task(title: &str, body: String) -> PendingTask {
     }
 }
 
+/// "Restart 5 PCs": the confirm button of a restart.
+fn restart_label(count: usize) -> String {
+    match count {
+        1 => "Restart 1 PC".to_string(),
+        n => format!("Restart {n} PCs"),
+    }
+}
+
 const RESTART_WARNING: &str =
     "Students see a 30-second warning. Anything not saved in Documents is lost.";
 
 // =============================================================================== Setup
-pub fn setup(app: &mut LabApp, ui: &mut Ui) {
-    theme::page_header(
-        ui,
-        "First-time setup",
-        "Run Lab Manager on the server, signed in as an administrator, and work from top to \
-         bottom. Every step can be run again safely: it only adds or corrects what is missing. \
-         The names and addresses come from the Settings page, so check them before step 1.",
-    );
-    if theme::button(ui, true, "Open the setup wizard instead") {
-        app.open_wizard();
-    }
-    ui.add_space(10.0);
-    crate::wizard::progress_card(app, ui);
-    for number in 1..=STEP_COUNT {
-        step(app, ui, number);
-    }
-    office(app, ui);
-    rapid_typing(app, ui);
-}
-
 /// Number of setup steps (cards "1" to "11").
 pub const STEP_COUNT: u8 = 11;
 
@@ -191,6 +179,7 @@ fn step_1(app: &mut LabApp, ui: &mut Ui) {
                     let task = plain_task("Restart the server", "Restart-Computer -Force".into());
                     app.ask(
                         "Restart the server?",
+                        "Restart the server",
                         "Save your work in other programs first. Start Lab Manager again after the restart.",
                         None,
                         task,
@@ -235,6 +224,7 @@ fn step_2(app: &mut LabApp, ui: &mut Ui) {
                     app.secrets.dsrm_again.clear();
                     app.ask(
                         "Create the domain now?",
+                        "Create the domain",
                         "The server restarts automatically when this finishes. Afterwards sign in \
                          as the domain Administrator and start Lab Manager again.",
                         None,
@@ -267,7 +257,7 @@ fn step_3(app: &mut LabApp, ui: &mut Ui) {
         &explanation,
         |ui| {
             theme::callout(ui, Tone::Warning, &warning);
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             if theme::primary_button(ui, !busy, "Run step 3") {
                 let task = step_task(
                     app,
@@ -363,7 +353,7 @@ fn step_5(app: &mut LabApp, ui: &mut Ui) {
                 task.after = Some(After::DeployToShare);
                 app.start(task);
             }
-            ui.add_space(6.0);
+            ui.add_space(theme::space::S);
             theme::hint(
                 ui,
                 &format!(
@@ -512,6 +502,7 @@ fn step_8(app: &mut LabApp, ui: &mut Ui) {
                 app.secrets.student.clear();
                 app.ask(
                     "Create or update the lab policies?",
+                    "Write the policies",
                     "All existing Group Policy objects are backed up to GPO-Backups on the data drive \
                      first. Run this again whenever you change the student password.",
                     None,
@@ -557,13 +548,13 @@ fn step_9(app: &mut LabApp, ui: &mut Ui) {
             {
                 ui.label(format!("{}. {line}", number + 1));
             }
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             if theme::button(ui, true, "Open the JoinPC folder") {
                 open_join_kit(app);
             }
-            ui.add_space(8.0);
+            ui.add_space(theme::space::S);
             join_command_box(app, ui);
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             egui::CollapsingHeader::new("Name and address of every PC")
                 .id_salt("step9-addresses")
                 .show(ui, |ui| pc_address_grid(app, ui));
@@ -590,7 +581,7 @@ fn outside_ou_box(app: &mut LabApp, ui: &mut Ui) {
     if outside.is_empty() {
         return;
     }
-    ui.add_space(6.0);
+    ui.add_space(theme::space::S);
     theme::callout(
         ui,
         Tone::Warning,
@@ -600,7 +591,7 @@ fn outside_ou_box(app: &mut LabApp, ui: &mut Ui) {
             outside.join(", ")
         ),
     );
-    ui.add_space(4.0);
+    ui.add_space(theme::space::XS);
     if theme::primary_button(ui, !app.runner.is_busy(), "Move them to Lab-Computers") {
         let task = app.script_task(
             "Move lab PCs to Lab-Computers",
@@ -612,7 +603,13 @@ fn outside_ou_box(app: &mut LabApp, ui: &mut Ui) {
              they pick up the lab policies. Then press \"Check what is already set up\" again.",
             outside.join(", ")
         );
-        app.ask("Move these PCs to Lab-Computers?", &body, None, task);
+        app.ask(
+            "Move these PCs to Lab-Computers?",
+            "Move the PCs",
+            &body,
+            None,
+            task,
+        );
     }
 }
 
@@ -841,6 +838,7 @@ fn start_app_locker(app: &mut LabApp, task: PendingTask) {
     if task.after == Some(After::AppLocker("Enforce")) {
         app.ask(
             "Write the rules in enforce mode?",
+            "Block other programs",
             "Students can then start only the allowed programs. PCs apply the rules at their next \
              restart.",
             None,
@@ -896,7 +894,7 @@ pub(crate) fn rapid_typing(app: &mut LabApp, ui: &mut Ui) {
                     app.cfg.admin_user
                 ),
             );
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             let stage = rapid_typing_stage(app);
             theme::status_line(
                 ui,
@@ -924,7 +922,7 @@ pub(crate) fn rapid_typing(app: &mut LabApp, ui: &mut Ui) {
                 stage == RapidTypingStage::Ready,
                 "Allowed programs applied again, so students may start it",
             );
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             let next = match stage {
                 RapidTypingStage::NoFolder => Some("Next: click \"Set up the RapidTyping folder\"."),
                 RapidTypingStage::NotInstalled => Some(
@@ -943,7 +941,7 @@ pub(crate) fn rapid_typing(app: &mut LabApp, ui: &mut Ui) {
             };
             if let Some(next) = next {
                 theme::callout(ui, Tone::Warning, next);
-                ui.add_space(4.0);
+                ui.add_space(theme::space::XS);
             }
             ui.horizontal_wrapped(|ui| {
                 let first = matches!(
@@ -1042,12 +1040,18 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Lab PCs",
-        "The seating plan of the lab. Click PCs to select them, then restart them or open their startup log.",
+        "The seating plan of the lab. Click PCs to select them; click one PC to see its details.",
     );
-    pcs_toolbar(app, ui, busy);
-    ui.add_space(8.0);
+    auto_refresh_pcs(app, ui);
+    pcs_toolbar(app, ui, busy, &names);
+    ui.add_space(theme::space::S);
     pcs_summary(app, ui, &names);
-    ui.add_space(10.0);
+    ui.add_space(theme::space::S);
+    if app.pc_selected.len() == 1 {
+        if let Some(name) = app.pc_selected.first().cloned() {
+            pc_details(app, ui, &name);
+        }
+    }
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
@@ -1063,16 +1067,72 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
             }
         }
     });
-    ui.add_space(16.0);
+    ui.add_space(theme::space::M);
     pcs_problems(app, ui);
 }
 
-fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool) {
+/// Reads which PCs are on, their addresses and their last startup problems. Only reads.
+fn status_task(app: &LabApp) -> PendingTask {
+    let mut task = app.script_task("PC status", "Get-LabStatus.ps1", "");
+    task.kind = TaskKind::Status;
+    task
+}
+
+/// While the PCs page is open, the status is read again every minute in the background.
+fn auto_refresh_pcs(app: &mut LabApp, ui: &Ui) {
+    // Not before the settings exist, and not while the user is in the setup wizard.
+    if app.saved_cfg.is_none() || app.pcs_auto_paused || app.runner.query_busy() {
+        return;
+    }
+    let due = app
+        .pcs_refreshed
+        .is_none_or(|when| when.elapsed() >= crate::PCS_REFRESH);
+    if due {
+        let task = status_task(app);
+        app.start_quiet(task);
+    } else if let Some(when) = app.pcs_refreshed {
+        ui.ctx()
+            .request_repaint_after(crate::PCS_REFRESH.saturating_sub(when.elapsed()));
+    }
+}
+
+/// Empties the student files folder on the selected PCs (typing DELETE confirms).
+fn delete_files(app: &mut LabApp, selected: &[String], all: bool) {
+    // All PCs: no names, which the script reads as every lab PC (also ones added later).
+    let names: &[String] = if all { &[] } else { selected };
+    let args = format!("{} -Confirm:$false", names_arg(names));
+    let task = app.script_task("Delete student files", "Clear-LabStudentFiles.ps1", &args);
+    let who = if all {
+        "ALL lab PCs".to_string()
+    } else {
+        selected.join(", ")
+    };
+    let action = if all {
+        format!("Delete files on all {} PCs", selected.len())
+    } else {
+        format!("Delete files on {} PC(s)", selected.len())
+    };
+    app.ask(
+        "Permanently delete student files?",
+        &action,
+        &format!(
+            "Everything in {} on {who} is deleted and cannot be recovered. Ask students to copy \
+             what they need to Student Work first.",
+            app.cfg.student_files
+        ),
+        Some("DELETE"),
+        task,
+    );
+}
+
+fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
     ui.horizontal(|ui| {
-        if theme::primary_button(ui, !busy, "Refresh status") {
-            let mut task = app.script_task("PC status", "Get-LabStatus.ps1", "");
-            task.kind = TaskKind::Status;
-            app.start(task);
+        if theme::primary_button(
+            ui,
+            !app.runner.query_busy(),
+            &format!("{}  Refresh status", theme::icon::REFRESH),
+        ) {
+            app.start(status_task(app));
         }
         if theme::button(ui, true, "Select all") {
             app.pc_selected = app.cfg.pc_names().into_iter().collect();
@@ -1081,18 +1141,10 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool) {
             app.pc_selected.clear();
         }
         let selected: Vec<String> = app.pc_selected.iter().cloned().collect();
-        if theme::button(ui, selected.len() == 1, "Show startup log") {
-            if let Some(name) = selected.first() {
-                let path = Path::new(&app.cfg.log_root).join(format!("{name}.log"));
-                let text = match config::read_text(&path) {
-                    Ok(t) => {
-                        let lines: Vec<&str> = t.lines().collect();
-                        lines[lines.len().saturating_sub(400)..].join("\n")
-                    }
-                    Err(e) => e,
-                };
-                app.log_view = Some((format!("Startup log of {name}"), text));
-            }
+        let all = selected.len() == names.len();
+        let files_label = format!("Delete student files ({})", selected.len());
+        if theme::danger_button(ui, !busy && !selected.is_empty(), &files_label) {
+            delete_files(app, &selected, all);
         }
         let label = format!("Restart selected ({})", selected.len());
         if theme::danger_button(ui, !busy && !selected.is_empty(), &label) {
@@ -1101,7 +1153,13 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool) {
                 "Restart-LabPCs.ps1",
                 &names_arg(&selected),
             );
-            app.ask("Restart the selected PCs?", RESTART_WARNING, None, task);
+            app.ask(
+                "Restart the selected PCs?",
+                &restart_label(selected.len()),
+                RESTART_WARNING,
+                None,
+                task,
+            );
         }
     });
 }
@@ -1109,7 +1167,12 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool) {
 fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
     ui.horizontal(|ui| {
         if app.pcs.is_empty() {
-            theme::hint(ui, "Press Refresh status to see which PCs are switched on.");
+            let text = if app.runner.query_kind_is(TaskKind::Status) {
+                "Reading which PCs are switched on…"
+            } else {
+                "Press Refresh status to see which PCs are switched on."
+            };
+            theme::empty_state(ui, theme::icon::PCS, text);
             return;
         }
         let known: Vec<&PcStatus> = names
@@ -1134,6 +1197,64 @@ fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
             theme::pill(ui, &text, theme::ACCENT, theme::ACCENT_SOFT);
         }
     });
+}
+
+/// Everything known about one selected PC, with its startup log one click away.
+fn pc_details(app: &mut LabApp, ui: &mut Ui, name: &str) {
+    let status = app.pcs.iter().find(|p| p.name == name).cloned();
+    let mut open_log = false;
+    theme::card(ui, None, name, "", |ui| {
+        match &status {
+            None => theme::hint(ui, "Not checked yet: press Refresh status."),
+            Some(pc) => {
+                egui::Grid::new("pc-details")
+                    .num_columns(2)
+                    .spacing([16.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Status").color(theme::MUTED));
+                        ui.label(if pc.online {
+                            "On"
+                        } else {
+                            "Off or not reachable"
+                        });
+                        ui.end_row();
+                        ui.label(RichText::new("Address").color(theme::MUTED));
+                        ui.label(&pc.ip);
+                        ui.end_row();
+                        if !pc.last_log.is_empty() {
+                            ui.label(RichText::new("Last startup line").color(theme::MUTED));
+                            ui.label(&pc.last_log);
+                            ui.end_row();
+                        }
+                        if !pc.update_log.is_empty() {
+                            ui.label(RichText::new("Windows updates").color(theme::MUTED));
+                            ui.label(&pc.update_log);
+                            ui.end_row();
+                        }
+                    });
+                for problem in &pc.problems {
+                    ui.label(
+                        RichText::new(problem)
+                            .color(theme::RED)
+                            .size(theme::text::SMALL),
+                    );
+                }
+            }
+        }
+        ui.add_space(theme::space::XS);
+        open_log = theme::button(ui, true, "Open the startup log");
+    });
+    if open_log {
+        let path = Path::new(&app.cfg.log_root).join(format!("{name}.log"));
+        let text = match config::read_text(&path) {
+            Ok(t) => {
+                let lines: Vec<&str> = t.lines().collect();
+                lines[lines.len().saturating_sub(400)..].join("\n")
+            }
+            Err(e) => e,
+        };
+        app.log_view = Some((format!("Startup log of {name}"), text));
+    }
 }
 
 /// One seat of the seating plan: name, on/off, fixed address. Click to select.
@@ -1166,7 +1287,7 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
         egui::pos2(left, rect.top() + 18.0),
         egui::Align2::LEFT_CENTER,
         name,
-        theme::semibold(15.0),
+        theme::semibold(theme::text::BODY),
         theme::INK,
     );
     painter.circle_filled(egui::pos2(left + 4.0, rect.top() + 41.0), 4.5, dot);
@@ -1174,7 +1295,7 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
         egui::pos2(left + 14.0, rect.top() + 41.0),
         egui::Align2::LEFT_CENTER,
         state,
-        egui::FontId::proportional(13.0),
+        egui::FontId::proportional(theme::text::SMALL),
         theme::INK,
     );
     if let Some(ip) = status.map(|p| p.ip.as_str()).filter(|ip| !ip.is_empty()) {
@@ -1182,7 +1303,7 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
             egui::pos2(left, rect.top() + 60.0),
             egui::Align2::LEFT_CENTER,
             ip,
-            egui::FontId::proportional(12.0),
+            egui::FontId::proportional(theme::text::SMALL),
             theme::MUTED,
         );
     }
@@ -1237,7 +1358,7 @@ fn pcs_problems(app: &LabApp, ui: &mut Ui) {
                     .spacing([16.0, 6.0])
                     .show(ui, |ui| {
                         for pc in &problems {
-                            ui.label(RichText::new(&pc.name).font(theme::semibold(14.0)));
+                            ui.label(RichText::new(&pc.name).font(theme::semibold(theme::text::BODY)));
                             ui.vertical(|ui| {
                                 let lines: Vec<&String> = if pc.problems.is_empty() {
                                     vec![&pc.last_log]
@@ -1290,7 +1411,7 @@ fn pcs_problems(app: &LabApp, ui: &mut Ui) {
 
 // ============================================================================ Software
 /// Shows why the lists could not be read, with a way to try again.
-fn lists_problem(app: &mut LabApp, ui: &mut Ui) {
+pub(crate) fn lists_problem(app: &mut LabApp, ui: &mut Ui) {
     let dir = app.cfg.config_dir();
     if !dir.is_dir() {
         theme::callout(
@@ -1301,19 +1422,19 @@ fn lists_problem(app: &mut LabApp, ui: &mut Ui) {
                 dir.display()
             ),
         );
-        ui.add_space(4.0);
-        if theme::button(ui, true, "Go to first-time setup") {
-            app.tab = Tab::Setup;
+        ui.add_space(theme::space::XS);
+        if theme::button(ui, true, "Open the setup wizard") {
+            app.open_wizard();
         }
         return;
     }
     if let Some(err) = app.lists_error.clone() {
         theme::callout(ui, Tone::Error, &err);
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         if theme::button(ui, true, "Read the lists again") {
             app.reload_lists();
         }
-        ui.add_space(8.0);
+        ui.add_space(theme::space::S);
     }
 }
 
@@ -1321,35 +1442,39 @@ pub fn software(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Software on the lab PCs",
-        "Each PC checks this list at every start: it installs what is missing, updates what is too \
-         old, and removes what is in the Remove list. Installers come from the Software share, so no \
-         internet is needed.",
+        "Each PC checks this list at every start and installs, updates or removes programs from \
+         the Software share.",
     );
     lists_problem(app, ui);
     if app.software.is_none() {
         return;
     }
     let mut save = false;
-    ui.columns(2, |cols| {
-        software_lists(app, &mut cols[0]);
-        save = software_details(app, &mut cols[1]);
-        let selected = app.software_selected;
-        installers::share_box(app, &mut cols[1], selected);
+    theme::two_columns(ui, |ui, column| {
+        if column == 0 {
+            software_lists(app, ui);
+        } else {
+            save = software_details(app, ui);
+            let selected = app.software_selected;
+            installers::share_box(app, ui, selected);
+        }
     });
     if save {
         save_software(app);
     }
-    ui.add_space(8.0);
-    let busy = app.runner.is_busy();
+    ui.add_space(theme::space::XS);
     ui.horizontal(|ui| {
-        if theme::danger_button(ui, !busy, "Restart all PCs now to apply") {
-            let task = app.script_task("Restart all PCs", "Restart-LabPCs.ps1", "");
-            app.ask("Restart all lab PCs?", RESTART_WARNING, None, task);
-        }
-        if theme::button(ui, true, "Reload from share") {
-            app.reload_lists();
+        theme::hint(
+            ui,
+            "Each PC installs, updates and removes programs at its next restart.",
+        );
+        if ui.small_button("Restart PCs on the PCs page").clicked() {
+            app.switch_tab(Tab::Pcs);
         }
     });
+    ui.add_space(theme::space::M);
+    office(app, ui);
+    rapid_typing(app, ui);
 }
 
 fn software_lists(app: &mut LabApp, ui: &mut Ui) {
@@ -1373,7 +1498,7 @@ fn software_lists(app: &mut LabApp, ui: &mut Ui) {
                 }
             });
         }
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         ui.horizontal_wrapped(|ui| {
             if theme::button(ui, true, "Add program") {
                 list.apps.push(AppEntry {
@@ -1394,7 +1519,7 @@ fn software_lists(app: &mut LabApp, ui: &mut Ui) {
                 list.apps.swap(i, i + 1);
                 app.software_selected += 1;
             }
-            if theme::button(ui, has, "Delete from list") {
+            if theme::button(ui, has, "Delete (PCs uninstall it)") {
                 let removed = list.apps.remove(i);
                 // Only a usable name pattern can be uninstalled; a new, never-saved entry has none.
                 let pattern = removed.match_pattern.trim();
@@ -1469,26 +1594,21 @@ fn software_details(app: &mut LabApp, ui: &mut Ui) -> bool {
                 &mut entry.enabled,
                 "Install this program (untick to pause it)",
             );
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
+            let row = |ui: &mut Ui, label: &str, value: &mut String, tip: &str| {
+                ui.label(label);
+                let response = ui.add(egui::TextEdit::singleline(value).desired_width(260.0));
+                if !tip.is_empty() {
+                    response.on_hover_text(tip);
+                }
+                ui.end_row();
+            };
             egui::Grid::new("app-edit")
                 .num_columns(2)
                 .spacing([10.0, 7.0])
+                .min_col_width(170.0)
                 .show(ui, |ui| {
-                    let row = |ui: &mut Ui, label: &str, value: &mut String, tip: &str| {
-                        ui.label(label);
-                        let response = ui.add(egui::TextEdit::singleline(value).desired_width(260.0));
-                        if !tip.is_empty() {
-                            response.on_hover_text(tip);
-                        }
-                        ui.end_row();
-                    };
                     row(ui, "Name", &mut entry.name, "");
-                    row(
-                        ui,
-                        "Name in Installed apps",
-                        &mut entry.match_pattern,
-                        "Pattern for the name in Settings > Apps > Installed apps. * = anything.",
-                    );
                     row(
                         ui,
                         "Lowest version",
@@ -1501,25 +1621,42 @@ fn software_details(app: &mut LabApp, ui: &mut Ui) -> bool {
                         &mut entry.file,
                         "Path inside the Software share, e.g. Java\\temurin-jdk21.msi",
                     );
-                    row(ui, "Silent install options", &mut entry.args, "");
-                    row(ui, "Run afterwards", &mut entry.after_file, "");
-                    row(ui, "with options", &mut entry.after_args, "");
                 });
-            theme::hint(
-                ui,
-                "{SHARE} = the Software share, {JAVA_HOME} = the Java folder; %ProgramFiles% and \
-                 similar are filled in on each PC.",
-            );
+            // What only matters when adding a new kind of installer.
+            egui::CollapsingHeader::new("Advanced: how it is installed and recognised")
+                .id_salt("app-edit-advanced")
+                .show(ui, |ui| {
+                    egui::Grid::new("app-edit-advanced-grid")
+                        .num_columns(2)
+                        .spacing([10.0, 7.0])
+                        .min_col_width(170.0)
+                        .show(ui, |ui| {
+                            row(
+                                ui,
+                                "Name in Installed apps",
+                                &mut entry.match_pattern,
+                                "Pattern for the name in Settings > Apps > Installed apps. * = anything.",
+                            );
+                            row(ui, "Silent install options", &mut entry.args, "");
+                            row(ui, "Run afterwards", &mut entry.after_file, "");
+                            row(ui, "with options", &mut entry.after_args, "");
+                        });
+                    theme::hint(
+                        ui,
+                        "{SHARE} = the Software share, {JAVA_HOME} = the Java folder; \
+                         %ProgramFiles% and similar are filled in on each PC.",
+                    );
+                });
         } else {
             theme::hint(ui, "Select a program on the left to edit it.");
         }
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S);
         theme::callout(
             ui,
             Tone::Info,
             "New program? Also allow its folder on the Allowed programs page, or students cannot open it.",
         );
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S);
         save = theme::primary_button(ui, true, "Save the software list");
     });
     save
@@ -1573,69 +1710,119 @@ pub(crate) fn save_software(app: &mut LabApp) {
     }
     let path = app.cfg.config_dir().join("software.json");
     match config::save_json(&path, list) {
-        Ok(()) => app.note(
-            LineKind::Success,
-            format!(
-                "Software list saved to {}. PCs apply it at their next restart.",
-                path.display()
-            ),
-        ),
+        Ok(()) => {
+            app.software_saved = Some(list.clone());
+            app.note(
+                LineKind::Success,
+                format!(
+                    "Software list saved to {}. PCs apply it at their next restart.",
+                    path.display()
+                ),
+            );
+        }
         Err(e) => app.note(LineKind::Error, e),
     }
 }
 
 // ============================================================================ Programs
+/// True when the allowed-programs lists on screen differ from the saved ones.
+pub(crate) fn programs_unsaved(app: &LabApp) -> bool {
+    let store = app.programs.as_ref().is_some_and(|p| p.block_store_apps);
+    app.programs.is_some()
+        && (app.programs_allowed_text != app.programs_saved.0
+            || app.programs_blocked_text != app.programs_saved.1
+            || store != app.programs_saved.2)
+}
+
 pub fn programs(app: &mut LabApp, ui: &mut Ui) {
     let busy = app.runner.is_busy();
     theme::page_header(
         ui,
         "Programs students may open",
-        "Students can open only programs inside the allowed folders, plus the parts of Windows that \
-         Windows itself needs. Everything else is blocked for them: other programs, the Windows tools \
-         listed below, Store apps, and anything on the Desktop, in Documents or on a pen drive. \
+        "Students can open only programs in the allowed folders, plus what Windows itself needs. \
          Administrators are never restricted.",
     );
     lists_problem(app, ui);
     if app.programs.is_none() {
         return;
     }
-    let mode = match app.progress.app_locker_mode.as_str() {
-        "Enforce" => {
-            "Rules last applied by Lab Manager: enforce mode (other programs are blocked)."
-        }
-        "Audit" => {
-            "Rules last applied by Lab Manager: audit mode (nothing is blocked, only logged)."
-        }
-        _ => "Lab Manager has not applied these rules yet on this server.",
+    let (tone, mode) = match app.progress.app_locker_mode.as_str() {
+        "Enforce" => (
+            Tone::Success,
+            "Rules on the PCs: block. Students cannot open other programs.",
+        ),
+        "Audit" => (
+            Tone::Warning,
+            "Rules on the PCs: test only. Nothing is blocked; what would be blocked is logged.",
+        ),
+        _ => (
+            Tone::Info,
+            "Lab Manager has not applied these rules on this server yet.",
+        ),
     };
-    theme::hint(ui, mode);
-    ui.add_space(6.0);
+    theme::callout(ui, tone, mode);
+    ui.add_space(theme::space::S);
     if rapid_typing_stage(app) == RapidTypingStage::RulesMissing {
         theme::callout(
             ui,
             Tone::Warning,
-            "RapidTyping was installed after the rules were last applied: apply them again (audit \
-             or enforce) so students may start it.",
+            "RapidTyping was installed after the rules were last applied: apply them again so \
+             students may start it.",
         );
-        ui.add_space(8.0);
+        ui.add_space(theme::space::S);
     }
-    ui.columns(2, |cols| {
-        theme::card(&mut cols[0], None, "Allowed program folders", "One per line. Start with %PROGRAMFILES%\\, which means both Program Files folders. * = anything.", |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut app.programs_allowed_text)
-                    .code_editor()
-                    .desired_rows(14)
-                    .desired_width(f32::INFINITY),
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Apply as:");
+        let modes = ["Test (only log)", "Block"];
+        let chosen = Some(usize::from(app.programs_mode == "Enforce"));
+        if let Some(i) = theme::segmented(ui, true, &modes, chosen) {
+            app.programs_mode = if i == 1 { "Enforce" } else { "Audit" };
+        }
+        ui.add_space(theme::space::S);
+        let label = if programs_unsaved(app) {
+            "Save and apply to the lab"
+        } else {
+            "Apply to the lab"
+        };
+        if theme::primary_button(ui, !busy, label) && save_programs(app) {
+            apply_programs(app);
+        }
+        if programs_unsaved(app) && theme::button(ui, true, "Undo the changes") {
+            app.programs_allowed_text = app.programs_saved.0.clone();
+            app.programs_blocked_text = app.programs_saved.1.clone();
+            if let Some(p) = app.programs.as_mut() {
+                p.block_store_apps = app.programs_saved.2;
+            }
+        }
+    });
+    ui.add_space(theme::space::XS);
+    theme::hint(
+        ui,
+        "Test first: on a lab PC signed in as admin, Event Viewer > Applications and Services \
+         Logs > Microsoft > Windows > AppLocker shows what would be blocked (events 8003 and \
+         8022). PCs use new rules after their next restart.",
+    );
+    ui.add_space(theme::space::M);
+    theme::two_columns(ui, |ui, column| {
+        if column == 0 {
+            theme::card(
+                ui,
+                None,
+                "Allowed program folders",
+                "One per line. Start with %PROGRAMFILES%\\, which means both Program Files \
+                 folders. * = anything.",
+                |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut app.programs_allowed_text)
+                            .code_editor()
+                            .desired_rows(14)
+                            .desired_width(f32::INFINITY),
+                    );
+                },
             );
-        });
-        theme::card(&mut cols[1], None, "Windows tools students may not open", "One per line, e.g. %SYSTEM32%\\notepad.exe", |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut app.programs_blocked_text)
-                    .code_editor()
-                    .desired_rows(14)
-                    .desired_width(f32::INFINITY),
-            );
-        });
+        } else {
+            blocked_tools_card(ui, &mut app.programs_blocked_text);
+        }
     });
     if let Some(p) = app.programs.as_mut() {
         ui.checkbox(
@@ -1643,44 +1830,50 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
             "Block Microsoft Store apps (Calculator, Photos, Paint, Notepad, Terminal and others)",
         );
     }
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if theme::button(ui, true, "Save") {
-            save_programs(app);
-        }
-        if theme::primary_button(ui, !busy, "Save and apply in audit mode (only log)")
-            && save_programs(app)
-        {
-            let mut task = app.script_task(
-                "Allowed programs: audit mode",
-                "New-LabAppLockerPolicy.ps1",
-                "-Mode Audit",
-            );
-            task.after = Some(After::AppLocker("Audit"));
-            app.start(task);
-        }
-        if theme::primary_button(ui, !busy, "Save and enforce (really block)") && save_programs(app)
-        {
-            let mut task = app.script_task(
-                "Allowed programs: enforce",
-                "New-LabAppLockerPolicy.ps1",
-                "-Mode Enforce",
-            );
-            task.after = Some(After::AppLocker("Enforce"));
-            app.ask(
-                "Really block everything else?",
-                "Test in audit mode first (guide 13.1). PCs apply the rules at their next restart.",
-                None,
-                task,
-            );
-        }
-    });
-    ui.add_space(8.0);
-    theme::hint(
+}
+
+fn blocked_tools_card(ui: &mut Ui, text: &mut String) {
+    theme::card(
         ui,
-        "To see what audit mode would block: on a lab PC signed in as admin, open Event Viewer > \
-         Applications and Services Logs > Microsoft > Windows > AppLocker (events 8003 and 8022).",
+        None,
+        "Windows tools students may not open",
+        "One per line, e.g. %SYSTEM32%\\notepad.exe",
+        |ui| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .code_editor()
+                    .desired_rows(14)
+                    .desired_width(f32::INFINITY),
+            );
+        },
     );
+}
+
+/// Writes the rules in the mode chosen on the page; blocking is confirmed first.
+fn apply_programs(app: &mut LabApp) {
+    let mode = app.programs_mode;
+    let title = if mode == "Enforce" {
+        "Allowed programs: block"
+    } else {
+        "Allowed programs: test mode"
+    };
+    let mut task = app.script_task(
+        title,
+        "New-LabAppLockerPolicy.ps1",
+        &format!("-Mode {mode}"),
+    );
+    task.after = Some(After::AppLocker(mode));
+    if mode == "Enforce" {
+        app.ask(
+            "Really block everything else?",
+            "Block other programs",
+            "Test first (guide 13.1). PCs apply the rules at their next restart.",
+            None,
+            task,
+        );
+    } else {
+        app.start(task);
+    }
 }
 
 fn save_programs(app: &mut LabApp) -> bool {
@@ -1721,7 +1914,15 @@ fn save_programs(app: &mut LabApp) -> bool {
     let path = app.cfg.config_dir().join("allowed-programs.json");
     match config::save_json(&path, &programs) {
         Ok(()) => {
-            app.note(LineKind::Success, format!("Saved {}.", path.display()));
+            app.runner
+                .note(LineKind::Info, format!("Saved {}.", path.display()));
+            app.programs_allowed_text = programs.allowed_program_folders.join("\n");
+            app.programs_blocked_text = programs.blocked_windows_tools.join("\n");
+            app.programs_saved = (
+                app.programs_allowed_text.clone(),
+                app.programs_blocked_text.clone(),
+                programs.block_store_apps,
+            );
             app.programs = Some(programs);
             true
         }
@@ -1733,98 +1934,10 @@ fn save_programs(app: &mut LabApp) -> bool {
 }
 
 // ============================================================================ Websites
-pub fn websites(app: &mut LabApp, ui: &mut Ui) {
-    let busy = app.runner.is_busy();
-    theme::page_header(
-        ui,
-        "Websites",
-        "The web filter works in the server's DNS, so it covers every program on the lab PCs, not \
-         only the browser. One domain per line; each line also covers its sub-sites (example.com \
-         also covers www.example.com). Text after # is a comment. You can paste full addresses: they \
-         are cleaned up when saving.",
-    );
-    lists_problem(app, ui);
-    // Before step 5 there is no Config folder: saving here would create a stray folder tree.
-    if !app.cfg.config_dir().is_dir() {
-        return;
-    }
-    ui.columns(2, |cols| {
-        theme::card(
-            &mut cols[0],
-            None,
-            "Allowed sites",
-            "Used in allow-list mode: only these sites open.",
-            |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut app.allowed_sites)
-                        .code_editor()
-                        .desired_rows(18)
-                        .desired_width(f32::INFINITY),
-                );
-            },
-        );
-        theme::card(
-            &mut cols[1],
-            None,
-            "Blocked sites",
-            "Used in block-list mode: everything except these opens.",
-            |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut app.blocked_sites)
-                        .code_editor()
-                        .desired_rows(18)
-                        .desired_width(f32::INFINITY),
-                );
-            },
-        );
-    });
-    ui.horizontal_wrapped(|ui| {
-        if theme::button(ui, true, "Save lists") {
-            save_sites(app);
-        }
-        if theme::primary_button(ui, !busy, "Save and turn on the allow-list") && save_sites(app) {
-            let task = filter_task(app, "Web filter: allow-list", "AllowList", "EdgeAllowList");
-            app.start(task);
-        }
-        if theme::button(ui, !busy, "Save and turn on the block-list") && save_sites(app) {
-            let task = filter_task(app, "Web filter: block-list", "BlockList", "EdgeOpen");
-            app.ask(
-                "Switch to block-list mode?",
-                "The lab PCs can then reach every website except the blocked ones. Adult and malware \
-                 sites stay blocked by the family-safe DNS.",
-                None,
-                task,
-            );
-        }
-        if theme::danger_button(ui, !busy, "Turn the filter off") {
-            let task = filter_task(app, "Web filter: off", "Off", "EdgeOpen");
-            app.ask(
-                "Turn the web filter off?",
-                "The lab PCs, and Edge, can then reach every website. Use only when needed and turn it \
-                 back on afterwards.",
-                None,
-                task,
-            );
-        }
-        if theme::button(ui, !busy, "Show filter status") {
-            let task = app.script_task("Web filter: status", "Set-LabWebFilter.ps1", "-Mode Show");
-            app.start(task);
-        }
-    });
-    ui.add_space(8.0);
-    theme::hint(
-        ui,
-        "Turning on the allow-list also updates Edge's allow-list policy, which also covers the \
-         server when it is a student seat. Lab PCs notice changes within a few minutes; Edge policy changes after the next sign-in.",
-    );
-    ui.add_space(12.0);
-    adguard_card(app, ui);
-}
-
 /// The AdGuard Home web page; it listens on the server only.
 const ADGUARD_URL: &str = "http://127.0.0.1:3000";
 
-fn adguard_card(app: &mut LabApp, ui: &mut Ui) {
+pub(crate) fn adguard_card(app: &mut LabApp, ui: &mut Ui) {
     let busy = app.runner.is_busy();
     let description = format!(
         "Blocks ads, trackers and harmful sites for every lab PC. It runs on this server behind \
@@ -1848,7 +1961,7 @@ fn adguard_card(app: &mut LabApp, ui: &mut Ui) {
                     app.cfg.admin_user
                 ),
             );
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             ui.horizontal_wrapped(|ui| {
                 if theme::primary_button(ui, !busy, "Install or update AdGuard") {
                     adguard_install(app);
@@ -1856,12 +1969,13 @@ fn adguard_card(app: &mut LabApp, ui: &mut Ui) {
                 if theme::button(ui, true, "Open AdGuard") {
                     open_url(app, ADGUARD_URL);
                 }
-                if theme::button(ui, !busy, "Show AdGuard status") {
-                    let task = app.script_task(
+                if theme::button(ui, !app.runner.query_busy(), "Show AdGuard status") {
+                    let mut task = app.script_task(
                         "AdGuard: status",
                         "Install-LabAdGuard.ps1",
                         "-Step Status",
                     );
+                    task.kind = TaskKind::Query;
                     app.start(task);
                 }
                 if theme::danger_button(ui, !busy, "Remove AdGuard") {
@@ -1872,6 +1986,7 @@ fn adguard_card(app: &mut LabApp, ui: &mut Ui) {
                     );
                     app.ask(
                         "Remove AdGuard Home?",
+                        "Remove AdGuard",
                         "The ad blocker and its settings and rules are deleted, and the server's DNS \
                          sends look-ups straight to the internet DNS servers again. The lab web \
                          filter keeps working.",
@@ -1903,7 +2018,13 @@ fn adguard_install(app: &mut LabApp) {
          stop for a few seconds while the server's DNS restarts.",
         app.cfg.adguard_ip, app.cfg.software_root
     );
-    app.ask("Install AdGuard Home now?", &body, None, task);
+    app.ask(
+        "Install AdGuard Home now?",
+        "Install AdGuard",
+        &body,
+        None,
+        task,
+    );
 }
 
 /// Opens a web address in the default browser.
@@ -1913,63 +2034,13 @@ fn open_url(app: &mut LabApp, url: &str) {
     }
 }
 
-fn save_sites(app: &mut LabApp) -> bool {
-    let (allowed, bad_allowed) = validate::parse_site_list(&app.allowed_sites);
-    let (blocked, bad_blocked) = validate::parse_site_list(&app.blocked_sites);
-    if !bad_allowed.is_empty() || !bad_blocked.is_empty() {
-        let bad: Vec<String> = bad_allowed.into_iter().chain(bad_blocked).collect();
-        app.note(
-            LineKind::Error,
-            format!(
-                "Not saved: these lines are not domain names: {}",
-                bad.join(", ")
-            ),
-        );
-        return false;
-    }
-    let domain = app.cfg.domain.to_ascii_lowercase();
-    if !allowed.contains(&domain) {
-        app.note(
-            LineKind::Error,
-            format!("Not saved: the allowed list must keep \"{domain}\" (the lab network itself), or the PCs stop working."),
-        );
-        return false;
-    }
-    if blocked.contains(&domain) {
-        app.note(
-            LineKind::Error,
-            format!("Not saved: \"{domain}\" (the lab network) must not be blocked."),
-        );
-        return false;
-    }
-    let dir = app.cfg.config_dir();
-    let allowed_text = clean_list_text(&app.allowed_sites);
-    let blocked_text = clean_list_text(&app.blocked_sites);
-    let result = config::write_text(&dir.join("AllowedSites.txt"), &allowed_text)
-        .and_then(|_| config::write_text(&dir.join("BlockedSites.txt"), &blocked_text));
-    match result {
-        Ok(()) => {
-            app.note(
-                LineKind::Success,
-                format!(
-                    "Lists saved ({} allowed, {} blocked).",
-                    allowed.len(),
-                    blocked.len()
-                ),
-            );
-            app.allowed_sites = allowed_text;
-            app.blocked_sites = blocked_text;
-            true
-        }
-        Err(e) => {
-            app.note(LineKind::Error, e);
-            false
-        }
-    }
-}
-
 /// Sets the DNS filter mode and the matching Edge policy in one task, so they never disagree.
-fn filter_task(app: &LabApp, title: &str, mode: &'static str, edge_step: &str) -> PendingTask {
+pub(crate) fn filter_task(
+    app: &LabApp,
+    title: &str,
+    mode: &'static str,
+    edge_step: &str,
+) -> PendingTask {
     let body = format!(
         "& {} -Mode {mode}\n& {} -Step {edge_step}",
         ps_quote(&app.script_path("Set-LabWebFilter.ps1")),
@@ -1980,24 +2051,26 @@ fn filter_task(app: &LabApp, title: &str, mode: &'static str, edge_step: &str) -
     task
 }
 
-/// Keeps comments and blank lines, turns pasted addresses into plain domain names.
-fn clean_list_text(text: &str) -> String {
-    let mut out = String::new();
-    for raw in text.lines() {
-        let (content, comment) = match raw.find('#') {
-            Some(i) => (&raw[..i], &raw[i..]),
-            None => (raw, ""),
-        };
-        let (names, _) = validate::parse_site_list(content);
-        let line = match (names.first(), comment.is_empty()) {
-            (Some(name), true) => name.clone(),
-            (Some(name), false) => format!("{name}  {comment}"),
-            (None, _) => comment.to_string(),
-        };
-        out.push_str(&line);
-        out.push('\n');
+/// Turns the web filter back on in the mode the lab used before it was switched off: the
+/// allow-list, unless the block-list was turned on last.
+pub(crate) fn filter_back_on_task(app: &LabApp) -> PendingTask {
+    if app.progress.web_filter_mode == "BlockList" {
+        filter_task(app, "Web filter: block-list", "BlockList", "EdgeOpen")
+    } else {
+        filter_task(app, "Web filter: allow-list", "AllowList", "EdgeAllowList")
     }
-    out
+}
+
+/// Lists the last line of every PC's Windows Update log. Only reads.
+pub(crate) fn update_progress_body(cfg: &LabConfig) -> String {
+    let logs = Path::new(&cfg.log_root)
+        .join("*-WindowsUpdate.log")
+        .to_string_lossy()
+        .into_owned();
+    format!(
+        "Get-ChildItem -Path {} | Sort-Object Name | ForEach-Object {{ '{{0}}: {{1}}' -f $_.BaseName, (Get-Content -LiteralPath $_.FullName -Tail 1) }}",
+        ps_quote(&logs)
+    )
 }
 
 // ========================================================================= Maintenance
@@ -2008,7 +2081,6 @@ pub fn maintenance(app: &mut LabApp, ui: &mut Ui) {
         "Monthly updates and the occasional clean-up.",
     );
     maintenance_updates(app, ui);
-    maintenance_pcs(app, ui);
     maintenance_mysql(app, ui);
     maintenance_other(app, ui);
 }
@@ -2028,33 +2100,23 @@ fn maintenance_updates(app: &mut LabApp, ui: &mut Ui) {
                         ps_quote(&app.script_path("Set-LabWebFilter.ps1")),
                         ps_quote(&app.script_path("Start-LabWindowsUpdate.ps1"))
                     );
+                    let mut task = plain_task("Windows updates", body);
+                    task.after = Some(After::FilterOffForUpdates);
                     app.ask(
                         "Start Windows updates on all PCs?",
+                        "Turn the filter off and update",
                         "The web filter stays off until you press step 3. PCs restart by themselves when an update needs it.",
                         None,
-                        plain_task("Windows updates", body),
+                        task,
                     );
                 }
-                if theme::button(ui, !busy, "2. Show update progress") {
-                    let logs = Path::new(&app.cfg.log_root)
-                        .join("*-WindowsUpdate.log")
-                        .to_string_lossy()
-                        .into_owned();
-                    let body = format!(
-                        "Get-ChildItem -Path {} | Sort-Object Name | ForEach-Object {{ '{{0}}: {{1}}' -f $_.BaseName, (Get-Content -LiteralPath $_.FullName -Tail 1) }}",
-                        ps_quote(&logs)
-                    );
-                    app.start(plain_task("Update progress", body));
+                if theme::button(ui, !app.runner.query_busy(), "2. Show update progress") {
+                    let mut task = plain_task("Update progress", update_progress_body(&app.cfg));
+                    task.kind = TaskKind::Query;
+                    app.start(task);
                 }
-                // Back to the mode the lab used before the updates (the allow-list unless the
-                // block-list was turned on last).
-                let block_list = app.progress.web_filter_mode == "BlockList";
                 if theme::primary_button(ui, !busy, "3. Turn the filter back on") {
-                    let task = if block_list {
-                        filter_task(app, "Web filter: block-list", "BlockList", "EdgeOpen")
-                    } else {
-                        filter_task(app, "Web filter: allow-list", "AllowList", "EdgeAllowList")
-                    };
+                    let task = filter_back_on_task(app);
                     app.start(task);
                 }
             });
@@ -2066,88 +2128,6 @@ fn maintenance_updates(app: &mut LabApp, ui: &mut Ui) {
             );
         },
     );
-}
-
-fn maintenance_pcs(app: &mut LabApp, ui: &mut Ui) {
-    let busy = app.runner.is_busy();
-    theme::card(
-        ui,
-        None,
-        "Restart PCs",
-        "Leave empty for all lab PCs, or type names like LAB-03, LAB-07.",
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.restart_targets)
-                        .hint_text("all PCs")
-                        .desired_width(280.0),
-                );
-                if theme::danger_button(ui, !busy, "Restart") {
-                    match validate::parse_pc_names(
-                        &app.restart_targets,
-                        &app.cfg.pc_prefix,
-                        app.cfg.pc_count,
-                    ) {
-                        Ok(names) => {
-                            let task = app.script_task(
-                                "Restart PCs",
-                                "Restart-LabPCs.ps1",
-                                &names_arg(&names),
-                            );
-                            app.ask("Restart these PCs?", RESTART_WARNING, None, task);
-                        }
-                        Err(e) => app.note(LineKind::Error, e),
-                    }
-                }
-            });
-        },
-    );
-
-    let explanation = format!(
-        "Empties {} (Documents, shown as Student Files) on the PCs. Leave empty for all PCs.",
-        app.cfg.student_files
-    );
-    theme::card(ui, None, "Delete student files", &explanation, |ui| {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut app.clear_targets)
-                    .hint_text("all PCs")
-                    .desired_width(280.0),
-            );
-            if theme::danger_button(ui, !busy, "Delete student files") {
-                match validate::parse_pc_names(
-                    &app.clear_targets,
-                    &app.cfg.pc_prefix,
-                    app.cfg.pc_count,
-                ) {
-                    Ok(names) => {
-                        let args = format!("{} -Confirm:$false", names_arg(&names));
-                        let task = app.script_task(
-                            "Delete student files",
-                            "Clear-LabStudentFiles.ps1",
-                            &args,
-                        );
-                        let who = if names.is_empty() {
-                            "ALL lab PCs".to_string()
-                        } else {
-                            names.join(", ")
-                        };
-                        app.ask(
-                            "Permanently delete student files?",
-                            &format!(
-                                "Everything in {} on {who} is deleted and cannot be recovered. Ask \
-                                 students to copy what they need to Student Work first.",
-                                app.cfg.student_files
-                            ),
-                            Some("DELETE"),
-                            task,
-                        );
-                    }
-                    Err(e) => app.note(LineKind::Error, e),
-                }
-            }
-        });
-    });
 }
 
 fn maintenance_mysql(app: &mut LabApp, ui: &mut Ui) {
@@ -2184,6 +2164,7 @@ fn maintenance_mysql(app: &mut LabApp, ui: &mut Ui) {
                     task.env = env(&[("LAB_MYSQL_ROOT_PASSWORD", &root)]);
                     app.ask(
                         "Empty every student database?",
+                        "Empty all databases",
                         "All tables in every labNN database are deleted. Logins stay.",
                         Some("DELETE"),
                         task,
@@ -2203,6 +2184,7 @@ fn maintenance_mysql(app: &mut LabApp, ui: &mut Ui) {
                     task.env = env(&[("LAB_MYSQL_ROOT_PASSWORD", &root)]);
                     app.ask(
                         &format!("Empty database lab{seat:02}?"),
+                        &format!("Empty lab{seat:02}"),
                         "All its tables are deleted. The login stays.",
                         None,
                         task,
@@ -2230,26 +2212,9 @@ fn maintenance_other(app: &mut LabApp, ui: &mut Ui) {
             }
         });
     });
-
-    theme::card(ui, None, "Scripts and logs", "", |ui| {
-        ui.horizontal(|ui| {
-            if theme::button(ui, true, "Copy scripts and settings to the share again") {
-                app.deploy_to_share();
-                app.reload_lists();
-            }
-            if theme::button(ui, true, "Open the logs folder") {
-                let path = app.cfg.log_root.clone();
-                open_in_explorer(app, &path);
-            }
-            if theme::button(ui, true, "Open the Software folder") {
-                let path = app.cfg.software_root.clone();
-                open_in_explorer(app, &path);
-            }
-        });
-    });
 }
 
-fn open_in_explorer(app: &mut LabApp, path: &str) {
+pub(crate) fn open_in_explorer(app: &mut LabApp, path: &str) {
     if !Path::new(path).is_dir() {
         app.note(LineKind::Error, format!("{path} does not exist yet."));
         return;
@@ -2264,15 +2229,25 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Settings",
-        "These names and addresses are used by every step and script. Set them before the \
-         first-time setup. Changing them later does not rename anything that already exists.",
+        "Names and addresses every setup step and script uses. Changing them later renames \
+         nothing that already exists.",
     );
     theme::callout(
         ui,
         Tone::Warning,
         "After setup, change these only if you know what the change affects.",
     );
-    ui.add_space(12.0);
+    // Checked as you type, not only when saving.
+    let problems = settings_problems(app);
+    if app.settings_unsaved() && !problems.is_empty() {
+        ui.add_space(theme::space::S);
+        theme::callout(
+            ui,
+            Tone::Error,
+            &format!("Fix before saving:\n  - {}", problems.join("\n  - ")),
+        );
+    }
+    ui.add_space(theme::space::M);
     theme::card(ui, None, "Server and network", "", |ui| {
         let c = &mut app.cfg;
         let t = &mut app.settings_text;
@@ -2307,7 +2282,7 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
         let c = &mut app.cfg;
         let t = &mut app.settings_text;
         pc_address_fields(ui, c, t);
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S);
         settings_grid(ui, "settings-pcs", |ui| {
             settings_row(ui, "PC name prefix", &mut c.pc_prefix);
             settings_row(ui, "Filtered PC address ranges", &mut t.filter_subnets);
@@ -2340,6 +2315,14 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     if theme::primary_button(ui, true, "Save settings") {
         save_settings(app);
     }
+    ui.add_space(theme::space::M);
+    ui.label(
+        RichText::new("Web filter extras")
+            .font(theme::semibold(theme::text::SECTION))
+            .color(theme::INK),
+    );
+    ui.add_space(theme::space::S);
+    adguard_card(app, ui);
 }
 
 pub(crate) fn settings_grid(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
@@ -2398,7 +2381,7 @@ pub(crate) fn pc_address_problems(c: &LabConfig) -> Vec<String> {
 
 /// The tick box that makes the server a student seat or a dedicated server.
 pub fn server_seat_field(ui: &mut Ui, c: &mut LabConfig) {
-    ui.add_space(6.0);
+    ui.add_space(theme::space::S);
     ui.checkbox(
         &mut c.server_is_student_seat,
         format!(
@@ -2716,16 +2699,6 @@ mod tests {
         assert!(is_product_key("ABCDE-12345-FGHIJ-67890-KLMNO"));
         assert!(!is_product_key("ABCDE-12345"));
         assert!(!is_product_key("XXXXX-XXXXX-XXXXX-XXXXX-XXXX!"));
-    }
-
-    #[test]
-    fn list_text_cleanup_keeps_comments() {
-        let cleaned =
-            clean_list_text("# Khan\nhttps://www.KhanAcademy.org/math # main\n\nkastatic.org\n");
-        assert_eq!(
-            cleaned,
-            "# Khan\nwww.khanacademy.org  # main\n\nkastatic.org\n"
-        );
     }
 
     #[test]

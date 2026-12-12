@@ -14,19 +14,20 @@ mod tabs;
 mod theme;
 pub mod validate;
 mod wallpaper;
+mod websites;
 mod wizard;
 
 use config::{AllowedPrograms, LabConfig, SoftwareList};
 use eframe::egui;
-use runner::{ps_quote, LineKind, Runner, TaskKind};
+use runner::{ps_quote, LineKind, Runner, Slot, TaskKind};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use wizard::{SetupProgress, Wizard};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
-    Setup,
     Pcs,
     Software,
     Programs,
@@ -51,11 +52,22 @@ impl Tab {
                 Tab::Maintenance,
             ],
         ),
-        ("Setting up", &[Tab::Setup, Tab::Settings, Tab::Help]),
+        ("Setting up", &[Tab::Settings, Tab::Help]),
     ];
+    fn icon(self) -> &'static str {
+        match self {
+            Tab::Pcs => theme::icon::PCS,
+            Tab::Software => theme::icon::SOFTWARE,
+            Tab::Programs => theme::icon::PROGRAMS,
+            Tab::Websites => theme::icon::WEBSITES,
+            Tab::Wallpaper => theme::icon::WALLPAPER,
+            Tab::Maintenance => theme::icon::MAINTENANCE,
+            Tab::Settings => theme::icon::SETTINGS,
+            Tab::Help => theme::icon::HELP,
+        }
+    }
     fn label(self) -> &'static str {
         match self {
-            Tab::Setup => "First-time setup",
             Tab::Pcs => "PCs",
             Tab::Software => "Software",
             Tab::Programs => "Allowed programs",
@@ -92,10 +104,59 @@ pub enum After {
     WebFilter(&'static str),
     /// The RapidTyping step ran (Invoke-LabSetup.ps1 -Step RapidTyping).
     RapidTyping,
+    /// Maintenance turned the web filter off for Windows updates (recorded even when the
+    /// task failed afterwards, since the filter may be off by then).
+    FilterOffForUpdates,
 }
+
+/// A short result shown in the corner of the window: errors until closed, other results
+/// for `FLASH_SECONDS`.
+pub struct Flash {
+    pub tone: theme::Tone,
+    pub text: String,
+    pub at: Instant,
+}
+
+const FLASH_SECONDS: u64 = 12;
+
+/// Scripts, with their exact arguments, that only read. Only these may run while a task
+/// that changes something is running (`Slot::ReadOnly`); everything else waits its turn.
+const READ_ONLY_SCRIPTS: [(&str, &str); 4] = [
+    ("Get-LabStatus.ps1", ""),
+    ("Set-LabWebFilter.ps1", "-Mode Show"),
+    ("Install-LabAdGuard.ps1", "-Step Status"),
+    ("Get-LabSetupState.ps1", ""),
+];
+
+/// The body of a task that runs one script.
+fn script_body(path: &str, args: &str) -> String {
+    format!("& {} {}", ps_quote(path), args)
+}
+
+/// True when a task only reads: a read-only kind, no secrets, nothing to do afterwards, and
+/// a body that is exactly one of the read-only scripts or one of `inline_bodies`.
+pub(crate) fn is_read_only_task(
+    task: &PendingTask,
+    script_path: impl Fn(&str) -> String,
+    inline_bodies: &[String],
+) -> bool {
+    task.kind.may_be_read_only()
+        && task.env.is_empty()
+        && task.after.is_none()
+        && task.setup_step.is_none()
+        && (READ_ONLY_SCRIPTS
+            .iter()
+            .any(|(script, args)| task.body == script_body(&script_path(script), args))
+            || inline_bodies.contains(&task.body))
+}
+
+/// How often the PCs page refreshes the status by itself while it is open.
+pub(crate) const PCS_REFRESH: Duration = Duration::from_secs(60);
 
 pub struct Confirm {
     pub title: String,
+    /// The confirm button names the action ("Restart 5 PCs"), not just "Yes".
+    pub action: String,
     pub body: String,
     /// If set, the user must type this word before the button is enabled.
     pub require_word: Option<&'static str>,
@@ -178,6 +239,12 @@ pub struct LabApp {
     pub wizard: Wizard,
 
     pub software: Option<SoftwareList>,
+    /// The software list as last read or saved.
+    pub software_saved: Option<SoftwareList>,
+    /// The allowed-programs lists as last read or saved: folders, tools, Store apps.
+    pub programs_saved: (String, String, bool),
+    /// The allowed-programs mode chosen on the page ("Audit" or "Enforce").
+    pub programs_mode: &'static str,
     pub software_selected: usize,
     pub software_remove_selected: usize,
     pub programs: Option<AllowedPrograms>,
@@ -185,6 +252,9 @@ pub struct LabApp {
     pub programs_blocked_text: String,
     pub allowed_sites: String,
     pub blocked_sites: String,
+    pub websites: websites::WebsitesPage,
+    /// The web filter mode the server reported (`LABFILTER:`), once it was read.
+    pub filter_live: Option<String>,
     pub lists_error: Option<String>,
 
     pub pcs: Vec<PcStatus>,
@@ -197,12 +267,24 @@ pub struct LabApp {
     /// The software-list entry whose installer is being copied to the share.
     pub importing: Option<installers::ImportTarget>,
     pub veyon_installer: String,
-    pub clear_targets: String,
     pub mysql_seat: u32,
-    pub restart_targets: String,
     pub wallpaper: wallpaper::WallpaperPage,
     /// Last RapidTyping stage read from the disk, and when (see `tabs::rapid_typing_stage`).
     pub(crate) rapid_typing_cache: Option<(std::time::Instant, tabs::RapidTypingStage)>,
+
+    /// The latest result, shown on the page it belongs to.
+    pub flash: Option<Flash>,
+    /// The activity console is open (it opens by itself when a task fails).
+    pub console_open: bool,
+    /// Copying the scripts and reading the lists waits until the window has been drawn once.
+    startup_pending: bool,
+    frames: u64,
+    /// When the PC status was last asked for (by hand or by the PCs page itself).
+    pub pcs_refreshed: Option<Instant>,
+    /// A background refresh failed: no more until the user presses Refresh status.
+    pub pcs_auto_paused: bool,
+    /// LAB_MANAGER_DEBUG=1: frame time and graphics adapter in the corner of the window.
+    debug: Option<String>,
 }
 
 impl LabApp {
@@ -241,7 +323,7 @@ impl LabApp {
             progress.steps_done.insert(2);
         }
         let mut app = LabApp {
-            tab: if existed { Tab::Pcs } else { Tab::Setup },
+            tab: Tab::Pcs,
             settings_text: SettingsText::default(),
             saved_cfg: existed.then(|| cfg.clone()),
             cfg,
@@ -256,6 +338,9 @@ impl LabApp {
             adapter: progress.adapter.clone(),
             progress,
             software: None,
+            software_saved: None,
+            programs_saved: (String::new(), String::new(), false),
+            programs_mode: "Audit",
             software_selected: 0,
             software_remove_selected: 0,
             programs: None,
@@ -263,6 +348,8 @@ impl LabApp {
             programs_blocked_text: String::new(),
             allowed_sites: String::new(),
             blocked_sites: String::new(),
+            websites: websites::WebsitesPage::default(),
+            filter_live: None,
             lists_error: None,
             pcs: Vec::new(),
             pc_selected: BTreeSet::new(),
@@ -271,12 +358,20 @@ impl LabApp {
             mysql_installer: String::new(),
             veyon_installer: String::new(),
             importing: None,
-            clear_targets: String::new(),
             mysql_seat: 1,
-            restart_targets: String::new(),
             wallpaper: wallpaper::WallpaperPage::default(),
             rapid_typing_cache: None,
+            flash: None,
+            console_open: false,
+            startup_pending: true,
+            frames: 0,
+            pcs_refreshed: None,
+            pcs_auto_paused: false,
+            debug: None,
         };
+        if app.progress.app_locker_mode == "Enforce" {
+            app.programs_mode = "Enforce";
+        }
         app.refresh_settings_text();
         app.mysql_installer = format!("{}\\MySQL\\", app.cfg.software_root);
         app.veyon_installer = format!("{}\\Veyon\\veyon-setup.exe", app.cfg.software_root);
@@ -286,21 +381,37 @@ impl LabApp {
         );
         if let Some(render) = &cc.wgpu_render_state {
             let info = render.adapter.get_info();
-            app.runner.note(
-                LineKind::Info,
-                format!("Graphics: {} ({:?})", info.name, info.backend),
-            );
-        }
-        app.sync_local_scripts();
-        if Path::new(&app.cfg.software_root).is_dir() {
-            app.deploy_to_share();
-            app.reload_lists();
-        }
-        // Each admin who opens the installed app gets the desktop shortcut.
-        if install::desktop_shortcut_missing() {
-            app.start(install::shortcut_task(false));
+            let graphics = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
+            app.runner
+                .note(LineKind::Info, format!("Graphics: {graphics}"));
+            if std::env::var("LAB_MANAGER_DEBUG").is_ok_and(|v| v == "1") {
+                app.debug = Some(graphics);
+            }
         }
         app
+    }
+
+    /// Work that used to delay the first window: copying the scripts, reading the lists.
+    /// Runs once the window has been drawn; unchanged files are not written again.
+    fn finish_startup(&mut self) {
+        self.startup_pending = false;
+        let started = Instant::now();
+        self.sync_local_scripts();
+        if Path::new(&self.cfg.software_root).is_dir() {
+            self.deploy_to_share();
+            self.reload_lists();
+        }
+        self.note(
+            LineKind::Info,
+            format!(
+                "Scripts and lists checked in {} ms.",
+                started.elapsed().as_millis()
+            ),
+        );
+        // Each admin who opens the installed app gets the desktop shortcut.
+        if install::desktop_shortcut_missing() {
+            self.start(install::shortcut_task(false));
+        }
     }
 
     /// Keeps the wizard's progress so it continues after a restart. Holds no secrets.
@@ -327,8 +438,26 @@ impl LabApp {
 
     /// Shows a page of the app (and leaves the wizard if it is open).
     pub fn show_tab(&mut self, tab: Tab) {
-        self.tab = tab;
+        self.switch_tab(tab);
         self.wizard.open = false;
+    }
+
+    /// Opens a page. The list pages read their files again when nothing on them is
+    /// unsaved, so a change made on the share (or by another admin) shows up.
+    pub fn switch_tab(&mut self, tab: Tab) {
+        let list_page = matches!(tab, Tab::Software | Tab::Programs | Tab::Websites);
+        if list_page && tab != self.tab && !self.lists_unsaved() {
+            self.reload_lists();
+        }
+        self.tab = tab;
+    }
+
+    /// True when a list page has changes that are not saved yet.
+    pub fn lists_unsaved(&self) -> bool {
+        self.software != self.software_saved
+            || self.allowed_sites != self.websites.saved.0
+            || self.blocked_sites != self.websites.saved.1
+            || tabs::programs_unsaved(self)
     }
 
     /// True when the settings on screen differ from the saved ones, which the scripts use.
@@ -436,23 +565,37 @@ impl LabApp {
         }
         let mut errors = Vec::new();
         match config::load_json::<SoftwareList>(&dir.join("software.json")) {
-            Ok(list) => self.software = Some(list),
+            Ok(list) => {
+                self.software_saved = Some(list.clone());
+                self.software = Some(list);
+            }
             Err(e) => errors.push(e),
         }
         match config::load_json::<AllowedPrograms>(&dir.join("allowed-programs.json")) {
             Ok(p) => {
                 self.programs_allowed_text = p.allowed_program_folders.join("\n");
                 self.programs_blocked_text = p.blocked_windows_tools.join("\n");
+                self.programs_saved = (
+                    self.programs_allowed_text.clone(),
+                    self.programs_blocked_text.clone(),
+                    p.block_store_apps,
+                );
                 self.programs = Some(p);
             }
             Err(e) => errors.push(e),
         }
         match config::read_text(&dir.join("AllowedSites.txt")) {
-            Ok(t) => self.allowed_sites = t,
+            Ok(t) => {
+                self.websites.saved.0 = t.clone();
+                self.allowed_sites = t;
+            }
             Err(e) => errors.push(e),
         }
         match config::read_text(&dir.join("BlockedSites.txt")) {
-            Ok(t) => self.blocked_sites = t,
+            Ok(t) => {
+                self.websites.saved.1 = t.clone();
+                self.blocked_sites = t;
+            }
             Err(e) => errors.push(e),
         }
         if !errors.is_empty() {
@@ -460,7 +603,23 @@ impl LabApp {
         }
     }
 
+    /// Writes a line to the activity console. Errors, warnings and successes also show in
+    /// the corner of the window, so a mistake is seen right away.
     pub fn note(&mut self, kind: LineKind, text: impl Into<String>) {
+        let text = text.into();
+        let tone = match kind {
+            LineKind::Error => Some(theme::Tone::Error),
+            LineKind::Warning => Some(theme::Tone::Warning),
+            LineKind::Success => Some(theme::Tone::Success),
+            LineKind::Info => None,
+        };
+        if let Some(tone) = tone {
+            self.flash = Some(Flash {
+                tone,
+                text: text.clone(),
+                at: Instant::now(),
+            });
+        }
         self.runner.note(kind, text);
     }
 
@@ -469,32 +628,79 @@ impl LabApp {
         PendingTask {
             kind: TaskKind::Generic,
             title: title.to_string(),
-            body: format!("& {} {}", ps_quote(&self.script_path(script)), args),
+            body: script_body(&self.script_path(script), args),
             env: Vec::new(),
             after: None,
             setup_step: None,
         }
     }
 
+    /// True when the task may run next to a task that changes something.
+    fn read_only(&self, task: &PendingTask) -> bool {
+        let inline = [
+            wizard::DETECT_SCRIPT.to_string(),
+            tabs::update_progress_body(&self.cfg),
+        ];
+        is_read_only_task(task, |s| self.script_path(s), &inline)
+    }
+
+    /// True when a task like this one could start now (its slot is free).
+    pub fn can_start(&self, task: &PendingTask) -> bool {
+        if self.read_only(task) {
+            !self.runner.query_busy()
+        } else {
+            !self.runner.is_busy()
+        }
+    }
+
     pub fn start(&mut self, task: PendingTask) {
-        if self
+        self.start_task(task, false);
+    }
+
+    /// Starts a read-only refresh the user did not ask for: only its errors are logged.
+    /// A task that is not read-only is never started this way.
+    pub fn start_quiet(&mut self, task: PendingTask) -> bool {
+        self.start_task(task, true)
+    }
+
+    fn start_task(&mut self, task: PendingTask, quiet: bool) -> bool {
+        let slot = if self.read_only(&task) {
+            Slot::ReadOnly { quiet }
+        } else if quiet {
+            return false;
+        } else {
+            Slot::Exclusive
+        };
+        if !self
             .runner
-            .start(task.kind, &task.title, &task.body, &task.env)
+            .start(task.kind, &task.title, &task.body, &task.env, slot)
         {
+            return false;
+        }
+        if task.kind == TaskKind::Status {
+            self.pcs_refreshed = Some(Instant::now());
+            if !quiet {
+                self.pcs_auto_paused = false;
+            }
+        }
+        if slot == Slot::Exclusive {
             self.after = task.after;
             self.running_step = task.setup_step;
         }
+        true
     }
 
     pub fn ask(
         &mut self,
         title: &str,
+        action: &str,
         body: &str,
         require_word: Option<&'static str>,
         task: PendingTask,
     ) {
         self.confirm = Some(Confirm {
             title: title.to_string(),
+            action: action.to_string(),
             body: body.to_string(),
             require_word,
             typed: String::new(),
@@ -503,13 +709,26 @@ impl LabApp {
     }
 
     fn handle_finished(&mut self) {
-        let Some(done) = self.runner.poll() else {
-            return;
+        for done in self.runner.poll() {
+            self.finished(done);
+        }
+    }
+
+    fn finished(&mut self, done: runner::FinishedTask) {
+        let (after, step) = if done.read_only {
+            (None, None)
+        } else {
+            (self.after.take(), self.running_step.take())
         };
-        let after = self.after.take();
-        let step = self.running_step.take();
         // A task may have installed, protected or allowed RapidTyping: read it again.
         self.rapid_typing_cache = None;
+        if done.kind == TaskKind::Status && done.quiet && !done.success {
+            self.pcs_auto_paused = true;
+            self.note(
+                LineKind::Info,
+                "The PCs page stops refreshing by itself until you press Refresh status.",
+            );
+        }
         if done.kind == TaskKind::Detect {
             match wizard::parse_detect(&done.output) {
                 Ok(detected) => wizard::apply_detected(self, detected),
@@ -525,6 +744,17 @@ impl LabApp {
                 Err(err) => self.note(
                     LineKind::Error,
                     format!("Could not read what is set up: {err}"),
+                ),
+            }
+        }
+        if done.kind == TaskKind::Filter {
+            match websites::parse_filter_mode(&done.output) {
+                Ok(mode) => self.filter_live = mode,
+                // A quiet check that failed already logged its error.
+                Err(_) if !done.success => {}
+                Err(err) => self.note(
+                    LineKind::Warning,
+                    format!("Could not read the web filter mode: {err}"),
                 ),
             }
         }
@@ -551,6 +781,11 @@ impl LabApp {
                 }
             }
         }
+        if after == Some(After::FilterOffForUpdates) {
+            self.progress.filter_off_for_updates = true;
+            self.filter_live = None;
+            self.save_progress();
+        }
         if done.success {
             if let Some(number) = step {
                 self.progress.steps_done.insert(number);
@@ -576,59 +811,119 @@ impl LabApp {
                 }
                 Some(After::WebFilter(mode)) => {
                     self.progress.web_filter_mode = mode.to_string();
+                    self.progress.filter_off_for_updates = false;
+                    // The mode just set is now the one to go by, not an older reading.
+                    self.filter_live = None;
                     self.save_progress();
                 }
                 Some(After::RapidTyping) => {
                     self.progress.rapid_typing_protected = file_stamp(&self.cfg.rapid_typing_exe());
                     self.save_progress();
                 }
-                None => {}
+                Some(After::FilterOffForUpdates) | None => {}
+            }
+        } else if step.is_some() {
+            self.wizard.failed_step = step;
+        }
+        self.result_flash(&done, after);
+    }
+
+    /// The result of a task, shown on the page that started it. A failure also opens the
+    /// activity console, where the full output is.
+    fn result_flash(&mut self, done: &runner::FinishedTask, after: Option<After>) {
+        // Detect, Check and Installer report what they found through their own handlers.
+        if done.quiet
+            || (done.success
+                && matches!(
+                    done.kind,
+                    TaskKind::Detect | TaskKind::Check | TaskKind::Installer
+                ))
+        {
+            return;
+        }
+        let (tone, text) = if done.success {
+            // A read-only task's answer is its last line for people ("Web filter is ON …").
+            let answer = done
+                .output
+                .iter()
+                .rev()
+                .find(|l| !l.starts_with("LAB") && !l.trim().is_empty())
+                .filter(|_| done.read_only);
+            match (answer, after) {
+                (Some(line), _) => (
+                    theme::Tone::Info,
+                    format!("{}: {}", done.title, line.trim()),
+                ),
+                (None, Some(After::WebFilter("Off"))) => (
+                    theme::Tone::Warning,
+                    "The web filter is off: the lab PCs reach every website.".to_string(),
+                ),
+                (None, Some(After::WebFilter(_))) => (
+                    theme::Tone::Success,
+                    format!(
+                        "{}: done. Lab PCs use it within a few minutes; Edge on a PC that is \
+                         already signed in follows after the next sign-in.",
+                        done.title
+                    ),
+                ),
+                (None, _) => (theme::Tone::Success, format!("{}: done.", done.title)),
             }
         } else {
-            if step.is_some() {
-                self.wizard.failed_step = step;
-            }
-            self.note(
-                LineKind::Warning,
-                format!(
-                    "\"{}\" did not finish successfully — read the red lines above.",
-                    done.title
-                ),
-            );
-        }
+            self.console_open = true;
+            let reason = done
+                .last_error
+                .as_deref()
+                .map(|e| e.trim().trim_start_matches("ERROR:").trim().to_string())
+                .unwrap_or_else(|| "see the activity log below".to_string());
+            (
+                theme::Tone::Error,
+                format!("{} did not finish: {reason}", done.title),
+            )
+        };
+        self.flash = Some(Flash {
+            tone,
+            text,
+            at: Instant::now(),
+        });
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(18.0);
+        ui.add_space(theme::space::M);
         ui.label(
             egui::RichText::new("Lab Manager")
-                .font(theme::semibold(21.0))
+                .font(theme::semibold(theme::text::HEADING))
                 .color(egui::Color32::WHITE),
         );
         ui.label(
             egui::RichText::new(format!("{} on {}", self.cfg.server_name, self.cfg.domain))
                 .color(theme::NAVY_MUTED)
-                .size(13.0),
+                .size(theme::text::SMALL),
         );
         for (group, tabs) in Tab::GROUPS {
-            ui.add_space(22.0);
+            ui.add_space(theme::space::L);
             ui.label(
                 egui::RichText::new(group)
                     .color(theme::NAVY_MUTED)
-                    .size(12.5),
+                    .size(theme::text::SMALL),
             );
-            ui.add_space(2.0);
+            ui.add_space(theme::space::XS);
+            if tabs.contains(&Tab::Settings)
+                && nav_item(ui, theme::icon::WIZARD, "Setup wizard", false, false)
+            {
+                self.open_wizard();
+            }
             for &tab in tabs {
-                if nav_item(ui, tab.label(), self.tab == tab) {
-                    self.tab = tab;
+                // A dot on Settings while changes there are not saved.
+                let dot = tab == Tab::Settings && self.settings_unsaved();
+                if nav_item(ui, tab.icon(), tab.label(), self.tab == tab, dot) {
+                    self.switch_tab(tab);
                 }
             }
         }
-        if nav_item(ui, "Setup wizard", false) {
-            self.open_wizard();
-        }
     }
 
+    /// The activity console: one line with what is running when closed, the whole log when
+    /// open. It opens by itself when a task fails.
     fn output_panel(&mut self, ui: &mut egui::Ui) {
         // The output reads like a console: dark background, monospace, coloured by kind.
         ui.style_mut().visuals = egui::Visuals::dark();
@@ -636,21 +931,45 @@ impl LabApp {
             egui::Color32::from_rgb(0x24, 0x31, 0x42);
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("Output")
-                    .font(theme::semibold(15.0))
+                egui::RichText::new("Activity")
+                    .font(theme::semibold(theme::text::BODY))
                     .color(theme::CONSOLE_TEXT),
             );
-            ui.add_space(8.0);
-            if let Some((title, secs)) = self.runner.current_title() {
-                ui.spinner();
-                ui.label(
-                    egui::RichText::new(format!("{title}, running for {secs} s"))
-                        .color(theme::CONSOLE_WARNING),
-                );
-            } else {
+            ui.add_space(theme::space::S);
+            let running = self.runner.running();
+            if running.is_empty() {
                 ui.label(egui::RichText::new("Ready").color(theme::CONSOLE_SUCCESS));
+            } else {
+                theme::busy_mark(ui, theme::CONSOLE_WARNING);
+                let text: Vec<String> = running
+                    .iter()
+                    .map(|(title, secs)| format!("{title}, {secs} s"))
+                    .collect();
+                ui.label(egui::RichText::new(text.join("  ·  ")).color(theme::CONSOLE_WARNING));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let toggle = if self.console_open {
+                    "Hide"
+                } else {
+                    "Show all"
+                };
+                if ui.small_button(toggle).clicked() {
+                    self.console_open = !self.console_open;
+                }
+                if !self.console_open {
+                    // The newest line, so a running task can be followed without opening.
+                    if let Some(line) = self.runner.log.last() {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&line.text)
+                                    .monospace()
+                                    .color(console_color(&line.kind)),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    return;
+                }
                 if ui.small_button("Clear").clicked() {
                     self.runner.log.clear();
                 }
@@ -660,22 +979,74 @@ impl LabApp {
                 }
             });
         });
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical()
+        if !self.console_open {
+            return;
+        }
+        ui.add_space(theme::space::XS);
+        // Only the lines in view are laid out: the log keeps up to 5,000 lines, and laying
+        // them all out on every frame was noticeable on a server without a graphics driver.
+        let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let log = &self.runner.log;
+        egui::ScrollArea::both()
             .stick_to_bottom(true)
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for line in &self.runner.log {
-                    let color = match line.kind {
-                        LineKind::Error => theme::CONSOLE_ERROR,
-                        LineKind::Warning => theme::CONSOLE_WARNING,
-                        LineKind::Success => theme::CONSOLE_SUCCESS,
-                        LineKind::Info => theme::CONSOLE_TEXT,
-                    };
-                    ui.label(egui::RichText::new(&line.text).monospace().color(color));
+            .show_rows(ui, row_height, log.len(), |ui, rows| {
+                for line in &log[rows] {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&line.text)
+                                .monospace()
+                                .color(console_color(&line.kind)),
+                        )
+                        .extend(),
+                    );
                 }
             });
+    }
+
+    /// The corner of the window above the activity bar: what is running and the latest
+    /// result. An overlay, so the page does not jump when it appears.
+    fn toasts(&mut self, ctx: &egui::Context, page: egui::Rect) {
+        if let Some(flash) = &self.flash {
+            let lasts = matches!(flash.tone, theme::Tone::Error | theme::Tone::Warning);
+            let left = Duration::from_secs(FLASH_SECONDS).saturating_sub(flash.at.elapsed());
+            if !lasts && left.is_zero() {
+                self.flash = None;
+            } else if !lasts {
+                ctx.request_repaint_after(left);
+            }
+        }
+        let running = self.runner.running();
+        if running.is_empty() && self.flash.is_none() {
+            return;
+        }
+        let mut close = false;
+        egui::Area::new(egui::Id::unique("lab-manager-toasts"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .fixed_pos(page.right_bottom() - egui::Vec2::new(28.0, 16.0))
+            .show(ctx, |ui| {
+                ui.set_max_width(page.width().min(520.0));
+                for (title, secs) in &running {
+                    theme::toast_frame(ui, theme::Tone::Info, |ui| {
+                        ui.horizontal(|ui| {
+                            theme::busy_mark(ui, theme::ACCENT);
+                            ui.label(
+                                egui::RichText::new(format!("{title}… {secs} s"))
+                                    .color(theme::ACCENT),
+                            );
+                        });
+                    });
+                    ui.add_space(theme::space::S);
+                }
+                if let Some(flash) = &self.flash {
+                    close = theme::toast(ui, flash.tone, &flash.text);
+                }
+            });
+        if close {
+            self.flash = None;
+        }
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
@@ -687,13 +1058,13 @@ impl LabApp {
             ui.set_max_width(480.0);
             ui.label(
                 egui::RichText::new(&confirm.title)
-                    .font(theme::semibold(19.0))
+                    .font(theme::semibold(theme::text::HEADING))
                     .color(theme::INK),
             );
-            ui.add_space(4.0);
+            ui.add_space(theme::space::XS);
             ui.label(egui::RichText::new(&confirm.body).color(theme::MUTED));
             if let Some(word) = confirm.require_word {
-                ui.add_space(8.0);
+                ui.add_space(theme::space::S);
                 theme::callout(
                     ui,
                     theme::Tone::Error,
@@ -701,12 +1072,12 @@ impl LabApp {
                 );
                 ui.add(egui::TextEdit::singleline(&mut confirm.typed).desired_width(200.0));
             }
-            ui.add_space(12.0);
+            ui.add_space(theme::space::M);
             ui.horizontal(|ui| {
                 let allowed = confirm
                     .require_word
                     .is_none_or(|w| confirm.typed.trim() == w);
-                if theme::danger_button(ui, allowed, "Yes, go ahead") {
+                if theme::danger_button(ui, allowed, &confirm.action) {
                     decision = Some(true);
                 }
                 if theme::button(ui, true, "Cancel") {
@@ -728,6 +1099,39 @@ impl LabApp {
         }
     }
 
+    /// True when the web filter is (or may be) off: turned off on the Websites page, for
+    /// Windows updates, or reported off by the server.
+    pub fn filter_is_off(&self) -> bool {
+        match self.filter_live.as_deref() {
+            Some(mode) => mode == "Off",
+            None => self.progress.web_filter_mode == "Off" || self.progress.filter_off_for_updates,
+        }
+    }
+
+    /// A red bar on every page while the web filter is off, so it is not forgotten.
+    fn filter_off_bar(&mut self, ui: &mut egui::Ui) {
+        if !self.filter_is_off() {
+            return;
+        }
+        let text = if self.progress.filter_off_for_updates && self.filter_live.is_none() {
+            "The web filter was turned off for Windows updates: the lab PCs reach every website."
+        } else {
+            "The web filter is off: the lab PCs reach every website."
+        };
+        theme::callout(ui, theme::Tone::Error, text);
+        ui.add_space(theme::space::XS);
+        let restore = if self.progress.web_filter_mode == "BlockList" {
+            "Turn the block-list back on"
+        } else {
+            "Turn the allow-list back on"
+        };
+        if theme::primary_button(ui, !self.runner.is_busy(), restore) {
+            let task = tabs::filter_back_on_task(self);
+            self.start(task);
+        }
+        ui.add_space(theme::space::M);
+    }
+
     /// Warns that the settings on screen are not the ones the scripts use.
     fn unsaved_banner(&mut self, ui: &mut egui::Ui) {
         if !self.settings_unsaved() {
@@ -740,7 +1144,7 @@ impl LabApp {
             "The settings are not saved yet. Save them before you run a setup step."
         };
         theme::callout(ui, theme::Tone::Warning, text);
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         ui.horizontal(|ui| {
             if theme::primary_button(ui, true, "Save settings") {
                 tabs::save_settings(self);
@@ -753,10 +1157,10 @@ impl LabApp {
                 && !self.wizard.open
                 && theme::button(ui, true, "Show the settings")
             {
-                self.tab = Tab::Settings;
+                self.switch_tab(Tab::Settings);
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(theme::space::M);
     }
 
     fn log_window(&mut self, ctx: &egui::Context) {
@@ -781,11 +1185,20 @@ impl LabApp {
 }
 
 impl eframe::App for LabApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.startup_pending {
+            if self.frames > 0 {
+                self.finish_startup();
+            } else {
+                // Draw the window first, then do the start-up work in the next frame.
+                ui.ctx().request_repaint();
+            }
+        }
+        self.frames += 1;
         self.handle_finished();
-        if self.runner.is_busy() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(250));
+        wallpaper::poll(self, ui.ctx());
+        if self.runner.is_busy() || self.runner.query_busy() {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         let wizard = self.wizard.open;
         let navy = egui::Frame::new()
@@ -805,9 +1218,9 @@ impl eframe::App for LabApp {
                 .show(ui, |ui| self.sidebar(ui));
         }
         egui::Panel::bottom("output")
-            .resizable(true)
+            .resizable(self.console_open)
             .default_size(210.0)
-            .min_size(90.0)
+            .min_size(if self.console_open { 90.0 } else { 0.0 })
             .frame(
                 egui::Frame::new()
                     .fill(theme::CONSOLE)
@@ -831,7 +1244,7 @@ impl eframe::App for LabApp {
         } else {
             usize::MAX
         };
-        egui::CentralPanel::default()
+        let page = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::PAPER))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
@@ -849,7 +1262,17 @@ impl eframe::App for LabApp {
                                 // Long lines are hard to read: keep pages to a comfortable width.
                                 ui.set_max_width(ui.available_width().min(MAX_PAGE_WIDTH));
                                 // The wizard's first pages edit the settings; Install saves them.
-                                if !wizard || wizard::page_after_install(&self.progress) {
+                                if !wizard {
+                                    self.filter_off_bar(ui);
+                                }
+                                // The unsaved-settings warning belongs where settings are
+                                // edited and used: Settings, and the wizard after Install.
+                                let settings_page = if wizard {
+                                    wizard::page_after_install(&self.progress)
+                                } else {
+                                    self.tab == Tab::Settings
+                                };
+                                if settings_page {
                                     self.unsaved_banner(ui);
                                 }
                                 if wizard {
@@ -861,8 +1284,45 @@ impl eframe::App for LabApp {
                     });
             });
         let ctx = ui.ctx().clone();
+        self.toasts(&ctx, page.response.rect);
         self.confirm_dialog(&ctx);
         self.log_window(&ctx);
+        if let Some(graphics) = &self.debug {
+            debug_overlay(&ctx, graphics, frame.info().cpu_usage);
+        }
+    }
+}
+
+/// LAB_MANAGER_DEBUG=1: how long the last frame took to build, and which adapter draws it.
+fn debug_overlay(ctx: &egui::Context, graphics: &str, cpu: Option<f32>) {
+    let text = match cpu {
+        Some(seconds) => format!("frame {:.1} ms · {graphics}", seconds * 1000.0),
+        None => format!("frame ? ms · {graphics}"),
+    };
+    egui::Area::new(egui::Id::unique("debug-overlay"))
+        .anchor(egui::Align2::RIGHT_TOP, egui::Vec2::new(-8.0, 8.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(egui::Color32::from_black_alpha(190))
+                .corner_radius(egui::CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(text)
+                            .monospace()
+                            .color(egui::Color32::WHITE),
+                    );
+                });
+        });
+}
+
+fn console_color(kind: &LineKind) -> egui::Color32 {
+    match kind {
+        LineKind::Error => theme::CONSOLE_ERROR,
+        LineKind::Warning => theme::CONSOLE_WARNING,
+        LineKind::Success => theme::CONSOLE_SUCCESS,
+        LineKind::Info => theme::CONSOLE_TEXT,
     }
 }
 
@@ -871,11 +1331,10 @@ const MAX_PAGE_WIDTH: f32 = 1040.0;
 impl LabApp {
     fn page(&mut self, ui: &mut egui::Ui) {
         match self.tab {
-            Tab::Setup => tabs::setup(self, ui),
             Tab::Pcs => tabs::pcs(self, ui),
             Tab::Software => tabs::software(self, ui),
             Tab::Programs => tabs::programs(self, ui),
-            Tab::Websites => tabs::websites(self, ui),
+            Tab::Websites => websites::page(self, ui),
             Tab::Wallpaper => wallpaper::page(self, ui),
             Tab::Maintenance => tabs::maintenance(self, ui),
             Tab::Settings => tabs::settings(self, ui),
@@ -897,8 +1356,9 @@ pub fn file_stamp(path: &Path) -> String {
     format!("{}-{modified}", meta.len())
 }
 
-/// One row of the sidebar navigation. Returns true when clicked.
-fn nav_item(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
+/// One row of the sidebar navigation, with an optional dot (unsaved changes). Returns true
+/// when clicked.
+fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool, dot: bool) -> bool {
     let size = egui::Vec2::new(ui.available_width(), 34.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let fill = if selected {
@@ -919,21 +1379,36 @@ fn nav_item(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
         );
     }
     let font = if selected {
-        theme::semibold(14.5)
+        theme::semibold(theme::text::BODY)
     } else {
-        egui::FontId::proportional(14.5)
+        egui::FontId::proportional(theme::text::BODY)
+    };
+    let color = if selected {
+        egui::Color32::WHITE
+    } else {
+        theme::NAVY_TEXT
     };
     painter.text(
         rect.left_center() + egui::Vec2::new(14.0, 0.0),
         egui::Align2::LEFT_CENTER,
+        icon,
+        egui::FontId::proportional(17.0),
+        color,
+    );
+    painter.text(
+        rect.left_center() + egui::Vec2::new(42.0, 0.0),
+        egui::Align2::LEFT_CENTER,
         text,
         font,
-        if selected {
-            egui::Color32::WHITE
-        } else {
-            theme::NAVY_TEXT
-        },
+        color,
     );
+    if dot {
+        painter.circle_filled(
+            rect.right_center() - egui::Vec2::new(14.0, 0.0),
+            4.0,
+            egui::Color32::from_rgb(0xF2, 0xC3, 0x6B),
+        );
+    }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, text));
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1054,3 +1529,80 @@ fn message_box(text: &str) {
 
 #[cfg(not(windows))]
 fn message_box(_text: &str) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path(script: &str) -> String {
+        format!("D:\\Software\\Scripts\\{script}")
+    }
+
+    fn task(kind: TaskKind, script: &str, args: &str) -> PendingTask {
+        PendingTask {
+            kind,
+            title: "t".into(),
+            body: script_body(&path(script), args),
+            env: Vec::new(),
+            after: None,
+            setup_step: None,
+        }
+    }
+
+    #[test]
+    fn only_listed_scripts_with_their_arguments_are_read_only() {
+        let read_only = |t: &PendingTask| is_read_only_task(t, path, &[]);
+        assert!(read_only(&task(TaskKind::Status, "Get-LabStatus.ps1", "")));
+        assert!(read_only(&task(
+            TaskKind::Query,
+            "Set-LabWebFilter.ps1",
+            "-Mode Show"
+        )));
+        assert!(read_only(&task(
+            TaskKind::Check,
+            "Get-LabSetupState.ps1",
+            ""
+        )));
+        // The same script with arguments that change something.
+        assert!(!read_only(&task(
+            TaskKind::Query,
+            "Set-LabWebFilter.ps1",
+            "-Mode Off"
+        )));
+        assert!(!read_only(&task(
+            TaskKind::Query,
+            "Install-LabAdGuard.ps1",
+            "-Step Remove"
+        )));
+        // A changing kind, even with a read-only script.
+        assert!(!read_only(&task(
+            TaskKind::Generic,
+            "Get-LabStatus.ps1",
+            ""
+        )));
+        // A read-only kind with any other script.
+        assert!(!read_only(&task(TaskKind::Query, "Restart-LabPCs.ps1", "")));
+        // Two commands in one body.
+        let mut two = task(TaskKind::Status, "Get-LabStatus.ps1", "");
+        two.body
+            .push_str("\n& 'D:\\Software\\Scripts\\Restart-LabPCs.ps1'");
+        assert!(!read_only(&two));
+        // Secrets or follow-up work mean it is not a plain read.
+        let mut secret = task(TaskKind::Query, "Install-LabAdGuard.ps1", "-Step Status");
+        secret.env.push(("LAB_ADGUARD_PASSWORD".into(), "x".into()));
+        assert!(!read_only(&secret));
+        let mut after = task(TaskKind::Status, "Get-LabStatus.ps1", "");
+        after.after = Some(After::ReloadLists);
+        assert!(!read_only(&after));
+    }
+
+    #[test]
+    fn inline_bodies_must_match_exactly() {
+        let mut detect = task(TaskKind::Detect, "x", "");
+        detect.body = wizard::DETECT_SCRIPT.to_string();
+        let inline = [wizard::DETECT_SCRIPT.to_string()];
+        assert!(is_read_only_task(&detect, path, &inline));
+        detect.body.push_str("\nRestart-Computer");
+        assert!(!is_read_only_task(&detect, path, &inline));
+    }
+}

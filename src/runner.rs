@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What the app should do with a task's output when it finishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,10 +23,35 @@ pub enum TaskKind {
     Installer,
     /// Output contains a `LABCHECK:` JSON line (Get-LabSetupState.ps1).
     Check,
+    /// Output contains a `LABFILTER:` JSON line (Set-LabWebFilter.ps1 -Mode Show).
+    Filter,
+    /// Another task that only reads (AdGuard status, Windows update progress).
+    Query,
+}
+
+impl TaskKind {
+    /// Kinds that may be read-only. The app still checks the task's script before it runs
+    /// one next to a task that changes something (`LabApp::start`).
+    pub fn may_be_read_only(self) -> bool {
+        matches!(
+            self,
+            TaskKind::Status
+                | TaskKind::Detect
+                | TaskKind::Check
+                | TaskKind::Filter
+                | TaskKind::Query
+        )
+    }
 }
 
 /// Lines starting with these carry JSON for the app, not text for people.
-const MACHINE_PREFIXES: [&str; 4] = ["LABSTATUS:", "LABDETECT:", "LABINSTALLER:", "LABCHECK:"];
+const MACHINE_PREFIXES: [&str; 5] = [
+    "LABSTATUS:",
+    "LABDETECT:",
+    "LABINSTALLER:",
+    "LABCHECK:",
+    "LABFILTER:",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -52,20 +77,43 @@ pub struct FinishedTask {
     pub title: String,
     pub success: bool,
     pub output: Vec<String>,
+    /// True for a task from the read-only slot (it ran next to, or instead of, a changing one).
+    pub read_only: bool,
+    /// The last error line of the task, for the message on the page that started it.
+    pub last_error: Option<String>,
+    /// A background refresh the user did not start.
+    pub quiet: bool,
 }
 
 struct RunningTask {
     kind: TaskKind,
     title: String,
     started: Instant,
+    /// Time from the start to the first line of output (PowerShell start-up + module loading).
+    first_output: Option<Duration>,
     rx: Receiver<Msg>,
     output: Vec<String>,
+    last_error: Option<String>,
+    /// A background refresh: only its errors go to the console.
+    quiet: bool,
 }
 
+/// Runs at most one task that changes something, plus at most one read-only task next to it
+/// (PC status, filter status, …), so a status refresh never blocks a restart or a save.
 #[derive(Default)]
 pub struct Runner {
     current: Option<RunningTask>,
+    query: Option<RunningTask>,
     pub log: Vec<LogLine>,
+}
+
+/// How a task is run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// Changes something: one at a time.
+    Exclusive,
+    /// Only reads: may run while a changing task runs.
+    ReadOnly { quiet: bool },
 }
 
 /// Lines run before every task: stop on the first error, UTF-8 output, no progress bars,
@@ -430,14 +478,29 @@ fn spawn_powershell(script: &str, env: &[(String, String)], tx: Sender<Msg>) {
 }
 
 impl Runner {
+    /// True while a task that changes something is running.
     pub fn is_busy(&self) -> bool {
         self.current.is_some()
     }
 
-    pub fn current_title(&self) -> Option<(String, u64)> {
-        self.current
-            .as_ref()
-            .map(|task| (task.title.clone(), task.started.elapsed().as_secs()))
+    /// True while a read-only task is running.
+    pub fn query_busy(&self) -> bool {
+        self.query.is_some()
+    }
+
+    /// True while a read-only task of this kind is running.
+    pub fn query_kind_is(&self, kind: TaskKind) -> bool {
+        self.query.as_ref().is_some_and(|t| t.kind == kind)
+    }
+
+    /// The running tasks (changing first) with their seconds so far; quiet ones are left out.
+    pub fn running(&self) -> Vec<(String, u64)> {
+        [&self.current, &self.query]
+            .into_iter()
+            .flatten()
+            .filter(|t| !t.quiet)
+            .map(|t| (t.title.clone(), t.started.elapsed().as_secs()))
+            .collect()
     }
 
     pub fn note(&mut self, kind: LineKind, text: impl Into<String>) {
@@ -452,42 +515,82 @@ impl Runner {
         }
     }
 
-    /// Starts a task. Returns false (and logs why) if another task is still running.
+    /// Starts a task. Returns false (and logs why) if that slot is taken.
     pub fn start(
         &mut self,
         kind: TaskKind,
         title: &str,
         script: &str,
         env: &[(String, String)],
+        slot: Slot,
     ) -> bool {
-        if self.is_busy() {
-            self.note(
-                LineKind::Warning,
-                "Please wait until the current task has finished.",
-            );
+        let quiet = matches!(slot, Slot::ReadOnly { quiet: true });
+        let taken = match slot {
+            Slot::Exclusive => self.current.is_some(),
+            Slot::ReadOnly { .. } => self.query.is_some(),
+        };
+        if taken {
+            if !quiet {
+                self.note(
+                    LineKind::Warning,
+                    "Please wait until the current task has finished.",
+                );
+            }
             return false;
         }
         let (tx, rx) = mpsc::channel();
-        self.note(LineKind::Success, format!(">> {title}"));
+        if !quiet {
+            self.note(LineKind::Success, format!(">> {title}"));
+        }
         spawn_powershell(script, env, tx);
-        self.current = Some(RunningTask {
+        let task = RunningTask {
             kind,
             title: title.to_string(),
             started: Instant::now(),
+            first_output: None,
             rx,
             output: Vec::new(),
-        });
+            last_error: None,
+            quiet,
+        };
+        match slot {
+            Slot::Exclusive => self.current = Some(task),
+            Slot::ReadOnly { .. } => self.query = Some(task),
+        }
         true
     }
 
-    /// Collects new output. Returns the task once it has finished.
-    pub fn poll(&mut self) -> Option<FinishedTask> {
+    /// Collects new output of both slots. Returns the tasks that have finished.
+    pub fn poll(&mut self) -> Vec<FinishedTask> {
+        let mut done = Vec::new();
+        for read_only in [false, true] {
+            if let Some(task) = self.poll_slot(read_only) {
+                done.push(task);
+            }
+        }
+        done
+    }
+
+    fn poll_slot(&mut self, read_only: bool) -> Option<FinishedTask> {
+        let slot = if read_only {
+            &mut self.query
+        } else {
+            &mut self.current
+        };
         let mut finished: Option<Result<i32, String>> = None;
         let mut lines = Vec::new();
-        if let Some(task) = self.current.as_mut() {
+        let mut quiet = false;
+        if let Some(task) = slot.as_mut() {
+            quiet = task.quiet;
             while let Ok(msg) = task.rx.try_recv() {
                 match msg {
                     Msg::Line(kind, text) => {
+                        if task.first_output.is_none() {
+                            task.first_output = Some(task.started.elapsed());
+                        }
+                        if kind == LineKind::Error {
+                            task.last_error = Some(text.clone());
+                        }
                         task.output.push(text.clone());
                         lines.push((kind, text));
                     }
@@ -496,32 +599,62 @@ impl Runner {
             }
         }
         for (kind, text) in lines {
-            // The machine-readable lines are for the app, not for people.
-            if !MACHINE_PREFIXES.iter().any(|p| text.starts_with(p)) {
-                self.note(kind, text);
+            // The machine-readable lines are for the app, not for people; a quiet task
+            // shows only its errors.
+            if MACHINE_PREFIXES.iter().any(|p| text.starts_with(p))
+                || (quiet && kind != LineKind::Error)
+            {
+                continue;
             }
+            self.note(kind, text);
         }
         let result = finished?;
-        let task = self.current.take()?;
-        let seconds = task.started.elapsed().as_secs();
+        let slot = if read_only {
+            &mut self.query
+        } else {
+            &mut self.current
+        };
+        let task = slot.take()?;
         let success = matches!(result, Ok(0));
+        let timing = timing_text(task.started.elapsed(), task.first_output);
         match &result {
+            Ok(0) if task.quiet => {}
             Ok(0) => self.note(
                 LineKind::Success,
-                format!("OK  {} — finished ({seconds} s)", task.title),
+                format!("OK  {} — finished ({timing})", task.title),
             ),
             Ok(code) => self.note(
                 LineKind::Error,
-                format!("FAILED  {} — failed (exit code {code})", task.title),
+                format!(
+                    "FAILED  {} — failed (exit code {code}; {timing})",
+                    task.title
+                ),
             ),
             Err(err) => self.note(LineKind::Error, format!("FAILED  {} — {err}", task.title)),
         }
+        let last_error = match result {
+            Err(err) => Some(err),
+            Ok(_) => task.last_error,
+        };
         Some(FinishedTask {
             kind: task.kind,
             title: task.title,
             success,
             output: task.output,
+            read_only,
+            last_error,
+            quiet: task.quiet,
         })
+    }
+}
+
+/// "12 s, first output after 2.3 s": how long a task took, and how much of that was
+/// PowerShell starting and loading modules before the script printed anything.
+fn timing_text(total: Duration, first_output: Option<Duration>) -> String {
+    let total = format!("{} s", total.as_secs());
+    match first_output {
+        Some(first) => format!("{total}, first output after {:.1} s", first.as_secs_f32()),
+        None => format!("{total}, no output"),
     }
 }
 
@@ -613,6 +746,18 @@ mod tests {
         assert_eq!(bytes.len(), 2);
         bytes.push(0xAC);
         assert_eq!(take_utf8(&mut bytes), "€");
+    }
+
+    #[test]
+    fn timing_names_the_start_up_delay() {
+        assert_eq!(
+            timing_text(
+                Duration::from_millis(12_400),
+                Some(Duration::from_millis(2_340))
+            ),
+            "12 s, first output after 2.3 s"
+        );
+        assert_eq!(timing_text(Duration::from_secs(3), None), "3 s, no output");
     }
 
     #[test]

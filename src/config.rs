@@ -331,7 +331,14 @@ pub fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
+/// Writes a file, unless it already holds exactly this text: the app rewrites every script
+/// and the JoinPC kit at each start and save, and skipping unchanged files saves the disk
+/// writes (and the virus scan of each new .ps1) that made the start slower.
 pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
+    // A missing or unreadable file is simply written below.
+    if fs::read(path).is_ok_and(|old| old == text.as_bytes()) {
+        return Ok(());
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -409,6 +416,23 @@ pub fn deploy(cfg: &LabConfig) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_text_skips_identical_files_and_replaces_changed_ones() {
+        let dir = std::env::temp_dir().join(format!("labmanager-write-{}", std::process::id()));
+        let path = dir.join("Scripts").join("a.ps1");
+        write_text(&path, "one").unwrap();
+        let first = fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_text(&path, "one").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), first);
+        write_text(&path, "one, changed").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one, changed");
+        // A shorter text is not mistaken for the same file.
+        write_text(&path, "one").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn embedded_defaults_parse() {

@@ -92,6 +92,8 @@ pub struct SetupProgress {
     pub web_filter_mode: String,
     /// `file_stamp` of RapidTyping.exe when the RapidTyping step last protected it.
     pub rapid_typing_protected: String,
+    /// Maintenance turned the web filter off for Windows updates and it is not back on yet.
+    pub filter_off_for_updates: bool,
 }
 
 impl SetupProgress {
@@ -323,7 +325,7 @@ pub struct TimeZoneEntry {
 }
 
 /// Reads this PC's network adapters, their IPv4 settings and the time zones. Changes nothing.
-const DETECT_SCRIPT: &str = r#"$ips = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '169.254.*' })
+pub(crate) const DETECT_SCRIPT: &str = r#"$ips = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '169.254.*' })
 $routes = @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
 $adapters = @(Get-NetAdapter -Physical | Sort-Object Name | ForEach-Object {
     $index = $_.ifIndex
@@ -476,7 +478,7 @@ pub fn set_step_done(app: &mut LabApp, step: u8, done: bool) {
 }
 
 /// The setup steps with their ticks, and the button that looks on the server which are done.
-/// Shown on the First-time setup page and at the end of the wizard.
+/// Shown at the end of the wizard.
 pub fn progress_card(app: &mut LabApp, ui: &mut Ui) {
     let busy = app.runner.is_busy();
     let done = (1..=STEP_COUNT)
@@ -504,7 +506,7 @@ pub fn progress_card(app: &mut LabApp, ui: &mut Ui) {
                     }
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(theme::space::S);
             if theme::button(ui, !busy, "Check what is already set up") {
                 let task = check_task(app);
                 app.start(task);
@@ -560,18 +562,18 @@ fn go_to(app: &mut LabApp, index: usize) {
 /// The left column: every page, done ones ticked, the current one highlighted.
 pub fn rail(app: &mut LabApp, ui: &mut Ui) {
     let current = app.progress.page().index();
-    ui.add_space(18.0);
+    ui.add_space(theme::space::M);
     ui.label(
         RichText::new("Lab Manager setup")
-            .font(theme::semibold(20.0))
+            .font(theme::semibold(theme::text::HEADING))
             .color(Color32::WHITE),
     );
     ui.label(
         RichText::new(format!("Page {} of {PAGE_COUNT}", current + 1))
             .color(theme::NAVY_MUTED)
-            .size(13.0),
+            .size(theme::text::SMALL),
     );
-    ui.add_space(14.0);
+    ui.add_space(theme::space::M);
     let unlocked = welcome_complete(&app.progress, &app.cfg);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -580,13 +582,13 @@ pub fn rail(app: &mut LabApp, ui: &mut Ui) {
             for index in 0..PAGE_COUNT {
                 let page = Page::from_index(index);
                 if index == FIRST_STEP_INDEX || page == Page::Finished {
-                    ui.add_space(10.0);
+                    ui.add_space(theme::space::S);
                 }
                 if index == FIRST_STEP_INDEX {
                     ui.label(
                         RichText::new("Setup steps")
                             .color(theme::NAVY_MUTED)
-                            .size(12.5),
+                            .size(theme::text::SMALL),
                     );
                 }
                 let mark = rail_mark(app, page, current);
@@ -595,7 +597,7 @@ pub fn rail(app: &mut LabApp, ui: &mut Ui) {
                     go_to(app, index);
                 }
             }
-            ui.add_space(12.0);
+            ui.add_space(theme::space::M);
         });
 }
 
@@ -662,7 +664,7 @@ fn rail_item(ui: &mut Ui, page: Page, mark: Mark, current: bool, enabled: bool) 
                 center,
                 egui::Align2::CENTER_CENTER,
                 "!",
-                theme::semibold(12.0),
+                theme::semibold(theme::text::SMALL),
                 theme::NAVY,
             );
         }
@@ -677,7 +679,7 @@ fn rail_item(ui: &mut Ui, page: Page, mark: Mark, current: bool, enabled: bool) 
                     center,
                     egui::Align2::CENTER_CENTER,
                     n.to_string(),
-                    egui::FontId::proportional(11.0),
+                    egui::FontId::proportional(theme::text::SMALL),
                     ring,
                 );
             }
@@ -691,9 +693,9 @@ fn rail_item(ui: &mut Ui, page: Page, mark: Mark, current: bool, enabled: bool) 
         theme::NAVY_MUTED
     };
     let font = if current {
-        theme::semibold(14.0)
+        theme::semibold(theme::text::BODY)
     } else {
-        egui::FontId::proportional(14.0)
+        egui::FontId::proportional(theme::text::BODY)
     };
     painter.text(
         rect.left_center() + Vec2::new(36.0, 0.0),
@@ -844,7 +846,7 @@ fn server(app: &mut LabApp, ui: &mut Ui) {
             };
             theme::hint(ui, &found);
         });
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S);
         tabs::settings_grid(ui, "wizard-server", |ui| {
             tabs::settings_row(ui, "Server name", &mut app.cfg.server_name);
             adapter_row(app, ui);
@@ -871,7 +873,7 @@ fn server(app: &mut LabApp, ui: &mut Ui) {
             ui.end_row();
         });
         tabs::server_seat_field(ui, &mut app.cfg);
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         egui::CollapsingHeader::new("Advanced settings")
             .id_salt("wizard-server-advanced")
             .default_open(false)
@@ -980,9 +982,9 @@ fn lab(app: &mut LabApp, ui: &mut Ui) {
             tabs::settings_row(ui, "Your admin account", &mut c.admin_user);
             tabs::settings_row(ui, "Student account", &mut c.student_user);
         });
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S);
         tabs::pc_address_fields(ui, c, &mut app.settings_text);
-        ui.add_space(4.0);
+        ui.add_space(theme::space::XS);
         egui::CollapsingHeader::new("Advanced settings")
             .id_salt("wizard-lab-advanced")
             .default_open(false)
@@ -1068,7 +1070,7 @@ fn install_page(app: &mut LabApp, ui: &mut Ui) {
             app.progress.shortcuts,
             "Shortcut on your desktop and in the Start menu",
         );
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S);
         if !problems.is_empty() {
             theme::callout(
                 ui,
@@ -1078,11 +1080,11 @@ fn install_page(app: &mut LabApp, ui: &mut Ui) {
                     problems.join("\n  - ")
                 ),
             );
-            ui.add_space(6.0);
+            ui.add_space(theme::space::S);
         }
         if let Some(err) = &app.wizard.install_error {
             theme::callout(ui, Tone::Error, err);
-            ui.add_space(6.0);
+            ui.add_space(theme::space::S);
         }
         let label = if install::is_installed() {
             "Install again"
@@ -1157,7 +1159,7 @@ fn step_page(app: &mut LabApp, ui: &mut Ui, step: u8) {
     {
         theme::hint(ui, &format!("Found on this server: {}", detail.detail));
     }
-    ui.add_space(10.0);
+    ui.add_space(theme::space::S);
 
     let before = before_checks(step, &app.cfg);
     if !before.is_empty() {
@@ -1211,7 +1213,7 @@ fn extras(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Office and RapidTyping",
-        "Both are optional. Do them now if you have them, or later from the First-time setup \
+        "Both are optional. Do them now if you have them, or later from the Software \
          page: Office when the school licence arrives, RapidTyping when you want the typing \
          course for the whole class.",
     );
@@ -1230,7 +1232,7 @@ fn finished(app: &mut LabApp, ui: &mut Ui) {
     } else {
         format!(
             "{} of {STEP_COUNT} steps are done. The ones without a tick can be finished later \
-             here or on the First-time setup page.",
+             here: open the setup wizard from the sidebar.",
             STEP_COUNT as usize - open.len()
         )
     };
