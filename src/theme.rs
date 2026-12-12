@@ -290,15 +290,29 @@ fn styled_button(
     fg: Color32,
     stroke: Stroke,
 ) -> bool {
-    let id = ui.next_auto_id();
-    let hovered = enabled && ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let button = egui::Button::new(RichText::new(text).color(fg))
-        .fill(if hovered { hover_fill } else { fill })
-        .stroke(stroke)
-        .min_size(Vec2::new(0.0, CONTROL_HEIGHT));
-    ui.add_enabled(enabled, button)
+    // The colours go into the style for this one button, so egui picks the hover and
+    // pressed fill in the same frame the pointer arrives. Not a `ui.scope`: in a wrapping
+    // row a scope cannot move to the next line and would squeeze the button.
+    let saved = ui.style().clone();
+    let widgets = &mut ui.style_mut().visuals.widgets;
+    for (state, bg) in [
+        (&mut widgets.inactive, fill),
+        (&mut widgets.hovered, hover_fill),
+        (&mut widgets.active, hover_fill),
+    ] {
+        state.weak_bg_fill = bg;
+        state.bg_fill = bg;
+        state.bg_stroke = stroke;
+        state.fg_stroke = Stroke::new(1.0, fg);
+    }
+    let button =
+        egui::Button::new(RichText::new(text).color(fg)).min_size(Vec2::new(0.0, CONTROL_HEIGHT));
+    let clicked = ui
+        .add_enabled(enabled, button)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+        .clicked();
+    ui.set_style(saved);
+    clicked
 }
 
 /// The main action of a card: filled blue.
