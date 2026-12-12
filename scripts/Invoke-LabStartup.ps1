@@ -12,6 +12,8 @@
     3. Removes every app listed under "Remove" in Config\software.json.
     4. Installs every enabled app listed under "Apps" that is missing or too old.
     5. Turns on "Wake on Magic Packet" on the wired network card, so Lab Manager can switch the PC on.
+    6. Saves this seat's MySQL Workbench connection (login labNN, no password) in the Default user
+       profile, so the student finds it in Workbench after every reset.
     Writes a log to \\<server>\Logs$\<PC name>.log and C:\Windows\Temp\LabStartup.log.
 
     Settings: Config\lab.json and Config\software.json (edit them with Lab Manager).
@@ -134,6 +136,17 @@ function Add-AppShortcuts {
         if ($workbench) {
             New-DesktopShortcut -Name 'MySQL Workbench' -Target $workbench -WorkingDirectory (Split-Path -Parent $workbench)
         }
+    }
+}
+
+function Set-WorkbenchConnection {
+    # Saved MySQL Workbench connection for this seat (login labNN on the lab MySQL server, no saved
+    # password), put in the Default user profile. The student profile is deleted at every start and
+    # made again from the Default profile at sign-in, so the connection is always there.
+    $seat = Get-LabSeatNumber -Lab $Lab -ComputerName $env:COMPUTERNAME
+    if ($seat -eq 0) { Write-Log ('MYSQL    {0} is not a lab seat; no Workbench connection' -f $env:COMPUTERNAME); return }
+    if (Set-LabWorkbenchConnection -Lab $Lab -Seat $seat -ProfilePath (Get-LabDefaultProfilePath)) {
+        Write-Log ('MYSQL    Workbench connection set: lab{0:D2} on {1}' -f $seat, $Lab.ServerIp)
     }
 }
 
@@ -511,6 +524,8 @@ try {
     catch { $failed++; Write-Log ('ERROR    student files folder: {0}' -f $_.Exception.Message) }
     try { Add-RapidTypingShortcut }
     catch { $failed++; Write-Log ('ERROR    RapidTyping shortcut: {0}' -f $_.Exception.Message) }
+    try { Set-WorkbenchConnection }
+    catch { $failed++; Write-Log ('ERROR    Workbench connection: {0}' -f $_.Exception.Message) }
     try { Update-Wallpaper }
     catch { $failed++; Write-Log ('ERROR    wallpaper: {0}' -f $_.Exception.Message) }
     try { Lock-WifiNetwork }
