@@ -186,7 +186,11 @@ function Disable-Bluetooth {
         }
         catch {
             $message = $_.Exception.Message
-            $still = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -eq $device.InstanceId -and $_.Status -eq 'OK' })
+            # Look up only this device. Get-PnpDevice -InstanceId errors when the device has gone,
+            # a CIM filter returns nothing instead. WQL needs \ and ' escaped with a backslash.
+            $wqlId = ([string]$device.InstanceId -replace '\\', '\\') -replace "'", "\'"
+            $still = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter ("PNPDeviceID='{0}'" -f $wqlId) |
+                Where-Object { $_.Status -eq 'OK' })
             if ($still.Count -gt 0) {
                 Write-Log ('WARNING  Bluetooth: could not turn off "{0}": {1}' -f $device.FriendlyName, $message)
             }
