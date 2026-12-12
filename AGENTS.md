@@ -30,8 +30,9 @@ Cargo.toml, build.rs        build.rs embeds a requireAdministrator manifest on W
 src/main.rs                 thin executable: calls lab_manager::run() (bin has test = false)
 src/lib.rs                  app state, layout (sidebar, pages, output console), confirm dialog, task results
 src/theme.rs                palette, Windows fonts (Segoe UI / Cascadia Mono, egui fallback), card/button helpers
-src/tabs.rs                 the tabs (Setup, PCs, Software, Programs, Websites, Maintenance, Settings);
+src/tabs.rs                 the tabs (PCs, Software, Programs, Maintenance, Settings);
                             setup steps are step_1 … step_11, shared with the wizard
+src/websites.rs             Websites tab: filter mode, site lists with add/remove checks, Apply bar
 src/wallpaper.rs            Wallpaper tab: picture preview, conversion to JPEG, Set-LabWallpaper task
 src/wizard.rs               first-run setup wizard (pages, step rail, checklists, Detect, progress file)
 src/install.rs              copy the exe to Program Files, desktop + Start menu shortcuts
@@ -117,7 +118,8 @@ matching `Invoke-LabSetup.ps1 -Step EdgeAllowList|EdgeOpen` in one task (`filter
 
 ## Testing reality
 
-- Rust side: compiled, clippy-clean, 54 unit tests, UI clicked through on Windows 11.
+- Rust side: compiled, clippy-clean, 66 unit tests. The UI before the 2026 overhaul was clicked
+  through on Windows 11; the overhauled UI so far only on Linux (Xvfb) with a fake powershell.
   All code and tests live in the library: the executable carries the requireAdministrator
   manifest, so a test program built from it could not start without elevation.
 - PowerShell side: reviewed line by line but **never executed** — see `docs/KNOWN-ISSUES.md`.

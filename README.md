@@ -6,19 +6,19 @@ Management console**.
 
 | Tab | What you do there |
 |---|---|
-| **1 · First-time setup** | Steps 1–11 from the setup guide as buttons: server name and IP, domain, DNS, accounts, shares, MySQL, Veyon, all Group Policy, joining PCs (with a fixed address each), Office later, optional RapidTyping classroom install. |
-| **PCs** | See which PCs are on, their IP and the last line of their startup log; restart selected PCs; read a PC's startup log. |
+| **Setup wizard** | Steps 1–11 from the setup guide, one page each: server name and IP, domain, DNS, accounts, shares, MySQL, Veyon, all Group Policy, joining PCs (with a fixed address each), Office later, optional RapidTyping classroom install. |
+| **PCs** | See which PCs are on (refreshed every minute while the page is open), their IP and the last line of their startup log; restart selected PCs or delete their student files; read a PC's startup log. |
 | **Software** | Add, update, pause or remove programs on all PCs: choose a downloaded installer and Lab Manager copies it into the server share and sets its version. |
 | **Allowed programs** | The folders students may run programs from and the Windows tools they may not open; apply in Audit or Enforce mode. |
-| **Websites** | Edit the allowed and blocked site lists; switch the lab-wide web filter between allow-list, block-list and off. |
-| **Maintenance** | Windows updates, restarts, deleting student files, MySQL database resets, Veyon PC list, the "Join this PC" kit for a new or replaced PC. |
+| **Websites** | Add or remove sites with a check for duplicates; see and switch the lab-wide web filter (allow-list, block-list, off), then apply your changes with one button. |
+| **Maintenance** | Windows updates, MySQL database resets, Veyon PC list, the "Join this PC" kit for a new or replaced PC. |
 | **Wallpaper** | One desktop picture for every PC, locked for students. |
 | **Settings** | Names and addresses (server, domain, network, PC count, folders). |
 | **Help** | The setup guide (PDF/Word), release notes, scripts folder, and quick "How do I…" answers. |
 
 The app does the work through the PowerShell scripts in `scripts/`, which are built into the
-exe and copied to `D:\Software\Scripts` on the server. Every action shows its output at the
-bottom of the window. Dangerous actions (deleting files, emptying databases, restarting,
+exe and copied to `D:\Software\Scripts` on the server. Every action shows its result in a note
+at the bottom right; the full output is in the Activity panel at the bottom of the window. Dangerous actions (deleting files, emptying databases, restarting,
 turning the filter off, creating the domain) ask for confirmation first.
 
 ## Install
@@ -152,8 +152,7 @@ restarts. `Join-LabPC.ps1 -Number 7 -WhatIf` shows what it would do without chan
 
 The wizard remembers where you are (`C:\ProgramData\LabManager\setup-progress.json`, no
 passwords), so after a restart open Lab Manager from the desktop shortcut and it continues.
-**Close wizard** leaves it; **Setup wizard** in the sidebar reopens it. The same steps are on
-the **First-time setup** page as one long list.
+**Close wizard** leaves it; **Setup wizard** in the sidebar reopens it.
 
 ## Where things are stored
 

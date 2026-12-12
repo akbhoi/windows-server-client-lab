@@ -31,7 +31,8 @@
 | `main.rs` | Thin executable: `lab_manager::run()`. Only it gets the admin manifest; `test = false` in Cargo.toml |
 | `lib.rs` | `LabApp` state, sidebar navigation / central page / output console, confirmation modal, task completion (`handle_finished`), local script copy in `%ProgramData%\LabManager`. `run()` uses the wgpu renderer on DirectX 12 with its own adapter choice (GPU first, then WARP "Microsoft Basic Render Driver"): a fresh server has only OpenGL 1.1, which egui_glow cannot use. Start-up failures and panics go to a message box and `%ProgramData%\LabManager\startup-error.log`, since the release exe has no console. The C runtime is linked statically (`.cargo/config.toml`, `+crt-static`) so no Visual C++ Redistributable is needed |
 | `theme.rs` | Colours, fonts (Segoe UI, Cascadia Mono or Consolas from `%WINDIR%\Fonts`, egui's fonts as fallback), cards, primary/danger buttons, callouts |
-| `tabs.rs` | One function per tab. Builds `PendingTask`s; validation before saving lists. Setup steps are `step_1` … `step_11` (via `tabs::step`), used by both the First-time setup page and the wizard; a step's main task carries `setup_step` |
+| `tabs.rs` | One function per tab. Builds `PendingTask`s; validation before saving lists. Setup steps are `step_1` … `step_11` (via `tabs::step`), used by the wizard (opened from the sidebar); a step's main task carries `setup_step`. The PCs page refreshes itself every 60 s while it is open (`auto_refresh_pcs`, quiet read-only task) and holds Restart / Delete student files for the selected PCs |
+| `websites.rs` | Websites page: filter mode strip (allow-list / block-list / off) read from the server once per session (`Set-LabWebFilter.ps1 -Mode Show` → `LABFILTER:{"Mode","Count"}`, `TaskKind::Filter`), add box with duplicate / covered-by-parent checks, per-site remove, Apply bar that saves and re-applies only when the list in use changed |
 | `wizard.rs` | First-run setup wizard: full window, step rail, Back / Next. Opens when `lab.json` did not exist or `setup-progress.json` says it is unfinished (an existing `lab.json` without a progress file counts as finished). The progress file `%ProgramData%\LabManager\setup-progress.json` holds the page, ticked checklist items, the adapter and the steps that succeeded, plus what the app last did that later pages depend on: the allowed-programs mode and whether those rules included RapidTyping, the web filter mode (Maintenance step 3 restores it after updates) and a size/time stamp of RapidTyping.exe when it was last protected (an update shows as "click again") — no secrets. A step can also be ticked by hand ("I did this another way") or by **Check what is already set up** (`Get-LabSetupState.ps1`). The page after step 11 holds the Office and RapidTyping cards. A task with `setup_step` marks its step done in `handle_finished`; steps 9 and 11 are done when their checklist is ticked; step 2 is also marked done when `USERDNSDOMAIN` equals the lab domain (the domain step reboots before it can report). **Detect** is an inline read-only PowerShell body that prints a `LABDETECT:{json}` line (`TaskKind::Detect`, hidden from the console like `LABSTATUS:`) |
 | `install.rs` | Copies `current_exe()` to `%ProgramFiles%\Lab Manager\lab-manager.exe` (temp file + rename; skipped when already running from there). Shortcuts via a `WScript.Shell` task: current user's Desktop and the all-users Start menu (`CommonPrograms`). At every start, if installed and `%USERPROFILE%\Desktop` has no shortcut, the desktop one is created for that admin |
 | `runner.rs` | One background task at a time. Wraps the body in a prelude (`$ErrorActionPreference='Stop'`, UTF-8 output, try/catch → `ERROR:` + exit 1), Base64 UTF-16LE for `-EncodedCommand`, streams stdout lines and decoded stderr through an mpsc channel. Windows PowerShell 5.1 writes warnings, errors and progress to a redirected stderr as CLIXML (`#< CLIXML` + `<Objs>`); `StderrDecoder` turns that back into `WARNING:` / error lines and drops progress records `CREATE_NO_WINDOW` on Windows |
@@ -52,10 +53,22 @@ refreshed at every start (`sync_local_scripts`). `LabCommon.ps1` finds its setti
 
 1. A button builds a `PendingTask { kind, title, body, env, after }`.
 2. Destructive ones go through `LabApp::ask` (modal; `require_word` for the worst).
-3. `Runner::start` spawns `powershell.exe` with secrets in `env`.
-4. `Runner::poll` (every frame, repaint every 250 ms while busy) collects lines.
+3. `Runner::start` spawns `powershell.exe` with secrets in `env`. The runner has two slots: one
+   for tasks that change something (one at a time) and one for read-only queries, so a PCs
+   refresh or filter check never blocks a button. A task goes to the read-only slot only when
+   `is_read_only_task` (lib.rs) agrees: a read-only kind, no env, no follow-up, and a body that
+   is exactly one of `READ_ONLY_SCRIPTS` (script + arguments) or a known inline body. Quiet
+   read-only tasks (auto refresh) log only their errors.
+4. `Runner::poll` (every frame, repaint every 250 ms while busy) collects lines. The finish line
+   gives the total time and when the first output came (PowerShell start-up cost).
 5. On finish, `handle_finished`: `TaskKind::Status` parses the `LABSTATUS:` JSON line into the
-   PCs table. `After::DeployToShare` / `After::ReloadLists` run on success only.
+   PCs table, `TaskKind::Filter` the `LABFILTER:` line into `filter_live`.
+   `After::DeployToShare` / `After::ReloadLists` run on success only. The result is shown as a
+   toast (bottom right); a failure also opens the Activity console.
+
+Start-up file work (local script copy, deploy, list reload) runs on the second frame
+(`finish_startup`) so the window appears first; `write_text` skips files whose bytes are
+unchanged. `LAB_MANAGER_DEBUG=1` shows frame time and the graphics adapter.
 
 ## Settings and lists
 
@@ -84,7 +97,7 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 | `Invoke-LabSetup.ps1 -Step …` | server | ListAdapters, ServerBasics, Domain, Network, Accounts, Shares, GroupPolicy, EdgeAllowList, EdgeOpen, Veyon, VeyonComputers, Office, RapidTyping, LabComputers (moves LAB-NN computer objects into Lab-Computers) |
 | `Invoke-LabStartup.ps1` | each PC (GPO startup, SYSTEM) | profile reset, AppIDSvc, student files + desktop shortcuts, wallpaper copy, Wi-Fi allow filters (saved networks + deny-all, marker `C:\ProgramData\Lab\wifi-allowed.txt`), Bluetooth off, software |
 | `New-LabAppLockerPolicy.ps1 -Mode Audit\|Enforce` | server | builds AppLocker XML, `Set-AppLockerPolicy -Ldap` into "Lab - AppLocker" |
-| `Set-LabWebFilter.ps1 -Mode AllowList\|BlockList\|Off\|Show` | server | DNS query resolution policy for the lab client subnets |
+| `Set-LabWebFilter.ps1 -Mode AllowList\|BlockList\|Off\|Show` | server | DNS query resolution policy for the lab client subnets; `Show` ends with `LABFILTER:{json}` (`TaskKind::Filter`) |
 | `Get-LabStatus.ps1` | server | async ping, fixed IP (`Get-LabPcIp`), last log line, ERROR/FATAL/WARNING lines of the last start (`Problems`), last Windows Update log line (`UpdateLog`) → `LABSTATUS:` JSON |
 | `Get-LabSetupState.ps1` | server | read-only: which setup steps are done on this server (also those run by hand) and which lab PCs joined outside Lab-Computers → `LABCHECK:` JSON (`TaskKind::Check`). The app only adds ticks from it, never removes them |
 | `Restart-LabPCs.ps1`, `Clear-LabStudentFiles.ps1`, `Start-LabWindowsUpdate.ps1` | server → PCs via WinRM | maintenance |
