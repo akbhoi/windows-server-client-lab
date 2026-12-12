@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-    Reports for every lab PC: online or not, its fixed IP address and the last line of its
-    startup log. Used by Lab Manager's PCs tab.
+    Reports for every lab PC: online or not, its fixed IP address, the last line of its
+    startup log with the problems of the last start, and the last line of its Windows Update
+    log. Used by Lab Manager's PCs tab.
 
 .DESCRIPTION
     Prints a human-readable table, then one line starting with LABSTATUS: followed by the
@@ -13,6 +14,20 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'LabCommon.ps1')
 $Lab = Get-LabConfig
 $pcs = Get-LabPcNames -Lab $Lab
+
+function Get-StartupProblem {
+    # The ERROR, FATAL and WARNING lines of the last startup run in a PC's log (at most 10).
+    param([AllowEmptyCollection()][string[]]$Lines)
+    $start = 0
+    for ($i = $Lines.Count - 1; $i -ge 0; $i--) {
+        if ($Lines[$i] -like '*--- Startup check started ---*') { $start = $i; break }
+    }
+    $found = @()
+    for ($i = $start; $i -lt $Lines.Count; $i++) {
+        if ($Lines[$i] -match '^\S+ \S+\s+(ERROR|FATAL|WARNING)\b') { $found += [string]$Lines[$i] }
+    }
+    return @($found | Select-Object -First 10)
+}
 
 # Every PC has a fixed address (Get-LabPcIp), set by Join-LabPC.ps1.
 $addresses = @{}
@@ -37,12 +52,22 @@ $results = foreach ($pc in $pcs) {
     }
     $log = Join-Path ([string]$Lab.LogRoot) ($pc + '.log')
     $lastLine = ''
-    if (Test-Path -LiteralPath $log) { $lastLine = [string](Get-Content -LiteralPath $log -Tail 1) }
+    $problems = @()
+    if (Test-Path -LiteralPath $log) {
+        $tail = @(Get-Content -LiteralPath $log -Tail 300)
+        if ($tail.Count -gt 0) { $lastLine = [string]$tail[$tail.Count - 1] }
+        $problems = @(Get-StartupProblem -Lines $tail)
+    }
+    $updateLog = Join-Path ([string]$Lab.LogRoot) ($pc + '-WindowsUpdate.log')
+    $updateLine = ''
+    if (Test-Path -LiteralPath $updateLog) { $updateLine = [string](Get-Content -LiteralPath $updateLog -Tail 1) }
     [pscustomobject]@{
-        Name    = $pc
-        Online  = $online
-        Ip      = $addresses[$pc]
-        LastLog = $lastLine
+        Name      = $pc
+        Online    = $online
+        Ip        = $addresses[$pc]
+        LastLog   = $lastLine
+        Problems  = [string[]]$problems
+        UpdateLog = $updateLine
     }
 }
 

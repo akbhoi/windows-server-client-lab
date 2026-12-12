@@ -35,14 +35,19 @@ Redistributable, no graphics driver).
 | Per-PC addresses | A PC with its own address in `PcAddresses` gets it from "Join this PC", shows as online on the PCs page and appears in Veyon with that address. `Join-LabPC.ps1 -WhatIf` printed the changed address on Windows 11; not yet joined for real | `Join-LabPC.ps1`, `Get-LabStatus.ps1`, Veyon step |
 | Join web server | `Start-LabJoinServer.ps1` on SERVER01 (task as SYSTEM, port 80 free, firewall rule), then `irm 192.168.10.10/join \| iex` on a fresh PC: elevation prompt, join, restart; `-Stop` removes task and rule. Not executed on a server; the listener, the 404/405 answers and the bootstrap (with `Join-LabPC.ps1 -WhatIf`) ran on Windows 11 on a localhost port | `Start-LabJoinServer.ps1`, `Invoke-LabJoinServer.ps1` |
 | Join this PC checks | Ran with `-WhatIf` on Windows 11 (answers scripted): confirm Y/N, typing a number again, address in use (router) stops or asks again, name found in DNS warns, no input stops. Not executed: an in-use PC that ignores ping (ARP check), the name check right before joining, and the switch back to the router's address when setting the fixed address fails (needs a spare PC) | `Join-LabPC.ps1` |
+| Check what is set up | `Get-LabSetupState.ps1` on a server at different stages (before the domain, after step 5, after step 8, with PCs joined): each step's result and detail are right, no step is reported done too early, the `LABCHECK:` line parses (one PC outside the OU = a plain string in PS 5.1 JSON, handled by the app). Only the result parsing ran (unit test); the script was parsed under PowerShell 7.7 on Linux, never run on Windows | `Get-LabSetupState.ps1`, `wizard.rs` |
+| Move PCs to Lab-Computers | `-Step LabComputers` moves LAB-NN computer objects from another container (e.g. `CN=Computers` when a PC joined before step 4) into Lab-Computers; after two restarts `gpresult /r` shows the lab GPOs and the student signs in automatically. Not executed | `Invoke-LabSetup.ps1` `Invoke-LabComputers` |
+| Edge after step 8 | Run step 8 again with the web filter in block-list mode or off: Edge stays open (no `URLBlocklist`); with the allow-list on, or on the first run, Edge is limited to the allowed sites as before. Not executed | `Invoke-LabSetup.ps1` `Invoke-GroupPolicy`, `Test-LabPolicyKey` |
+| Startup problems on the PCs page | `Get-LabStatus.ps1` returns the ERROR/FATAL/WARNING lines of each PC's last start (`Problems`) and the last line of its Windows Update log (`UpdateLog`). Ran under PowerShell 7.7 on Linux against sample logs (the JSON is a unit test); not yet on Windows PowerShell 5.1 or against `\\SERVER01\Logs$` | `Get-LabStatus.ps1`, `tabs.rs` |
 | RapidTyping classroom | `-Step RapidTyping` before and after installing RapidTyping into `D:\RapidTyping` with "Multi-user installation"; icacls (`/inheritance:r`, `/remove:g` when the group has no entry yet, `(OI)(IO)M` + `(CI)(IO)M`, `/deny (WD,AD,WEA,WA,DE)` on each .exe/.dll); students can sign in to RapidTyping from `\\SERVER01\RapidTyping` and their results are saved there; AppLocker allows the UNC path rule (short and full server name) in enforce mode; no "Open File - Security Warning" when starting it from the share; shortcut on the PCs after a restart and on the server seat. **Biggest unknown:** where RapidTyping writes in multi-user mode. If it must create new files next to `RapidTyping.exe` (not only change existing ones or write into subfolders), students get "access denied" and the root folder needs `(OI)(CI)M` for them, which would let a student place a DLL that RapidTyping loads. Not executed anywhere | `Invoke-LabSetup.ps1` `Invoke-RapidTyping`, `New-LabAppLockerPolicy.ps1`, `Invoke-LabStartup.ps1` |
 
 ## Unverified details noted in review (low risk, not changed)
 
 - `Start-Process -Wait` in PS 5.1 can also wait for an installer's child processes; an installer
   that leaves a long-running child could delay the startup script.
-- `New-NetIPAddress -DefaultGateway` can fail with "already exists" if a persistent default route
-  survives `Remove-NetRoute` (only if the old gateway was set statically).
+- `New-NetIPAddress -DefaultGateway` failing with "already exists" when a persistent default
+  route survives `Remove-NetRoute`: step 1 (`Invoke-ServerBasics`) now also clears the saved
+  (persistent) addresses and default routes first, like `Join-LabPC.ps1`. Not executed.
 - The auto-logon `DefaultPassword` is stored readable in SYSVOL (Group Policy Preferences). By
   design for the low-privilege student account; never reuse that password.
 
@@ -53,4 +58,5 @@ Redistributable, no graphics driver).
   the wallpaper (8.1, 8.2) and the Wi-Fi/Bluetooth lock (8.4, 9.2, A.1); the phases themselves
   describe the manual method.
 - Editing the Edge home page and Office settings from the app UI (currently lab.json / step).
-- Progress per PC for Windows updates in the PCs tab (now: Maintenance → "Show update progress").
+- Progress per PC for Windows updates: done after 1.6.0 (PCs page, "Last log lines of every PC" and
+  each PC's tooltip, after "Refresh status").

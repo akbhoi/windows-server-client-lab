@@ -25,12 +25,15 @@ pub enum Page {
     Install,
     /// Setup step 1 to 11.
     Step(u8),
+    /// Office and RapidTyping, which not every lab needs.
+    Extras,
     Finished,
 }
 
-/// Welcome, server, lab, install, the setup steps, finished.
-pub const PAGE_COUNT: usize = 4 + STEP_COUNT as usize + 1;
+/// Welcome, server, lab, install, the setup steps, extras, finished.
+pub const PAGE_COUNT: usize = 4 + STEP_COUNT as usize + 2;
 const FIRST_STEP_INDEX: usize = 4;
+const EXTRAS_INDEX: usize = FIRST_STEP_INDEX + STEP_COUNT as usize;
 
 impl Page {
     pub fn from_index(index: usize) -> Page {
@@ -39,9 +42,8 @@ impl Page {
             1 => Page::Server,
             2 => Page::Lab,
             3 => Page::Install,
-            i if i < FIRST_STEP_INDEX + STEP_COUNT as usize => {
-                Page::Step((i - FIRST_STEP_INDEX + 1) as u8)
-            }
+            i if i < EXTRAS_INDEX => Page::Step((i - FIRST_STEP_INDEX + 1) as u8),
+            EXTRAS_INDEX => Page::Extras,
             _ => Page::Finished,
         }
     }
@@ -53,6 +55,7 @@ impl Page {
             Page::Lab => 2,
             Page::Install => 3,
             Page::Step(n) => FIRST_STEP_INDEX + n as usize - 1,
+            Page::Extras => EXTRAS_INDEX,
             Page::Finished => PAGE_COUNT - 1,
         }
     }
@@ -64,6 +67,7 @@ impl Page {
             Page::Lab => "The lab",
             Page::Install => "Install Lab Manager",
             Page::Step(n) => tabs::step_title(n),
+            Page::Extras => "Office and RapidTyping",
             Page::Finished => "Finished",
         }
     }
@@ -80,6 +84,14 @@ pub struct SetupProgress {
     pub shortcuts: bool,
     pub checks: BTreeSet<String>,
     pub steps_done: BTreeSet<u8>,
+    /// Mode of the allowed-programs rules last written by the app: "Audit", "Enforce" or "".
+    pub app_locker_mode: String,
+    /// The rules last written allow RapidTyping (it was installed at that moment).
+    pub app_locker_has_rapid_typing: bool,
+    /// Web filter mode last set by the app: "AllowList", "BlockList", "Off" or "".
+    pub web_filter_mode: String,
+    /// `file_stamp` of RapidTyping.exe when the RapidTyping step last protected it.
+    pub rapid_typing_protected: String,
 }
 
 impl SetupProgress {
@@ -101,6 +113,11 @@ impl SetupProgress {
     }
 }
 
+/// True on the pages after Install, where the settings are expected to be saved.
+pub fn page_after_install(progress: &SetupProgress) -> bool {
+    progress.page().index() > Page::Install.index()
+}
+
 /// What the wizard keeps only while the app is open.
 #[derive(Default)]
 pub struct Wizard {
@@ -109,6 +126,8 @@ pub struct Wizard {
     pub install_error: Option<String>,
     /// The setup step whose last run failed, shown as "did not finish".
     pub failed_step: Option<u8>,
+    /// Result of the last "Check what is set up", if it ran since the app started.
+    pub checked: Option<SetupState>,
 }
 
 // --------------------------------------------------------------------------- Checklists
@@ -365,6 +384,135 @@ pub fn apply_detected(app: &mut LabApp, detected: Detected) {
     app.wizard.detected = Some(detected);
 }
 
+// --------------------------------------------------------------- Check what is set up
+
+pub const CHECK_PREFIX: &str = "LABCHECK:";
+
+/// What Get-LabSetupState.ps1 found on the server.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct SetupState {
+    pub steps: Vec<StepState>,
+    /// Lab PCs in the domain that are not in the Lab-Computers OU.
+    #[serde(deserialize_with = "crate::string_or_list")]
+    pub outside_ou: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct StepState {
+    pub step: u8,
+    pub done: bool,
+    pub detail: String,
+}
+
+/// Looks on the server which setup steps are done (also those run by hand). Changes nothing.
+pub fn check_task(app: &LabApp) -> PendingTask {
+    let mut task = app.script_task("Check what is already set up", "Get-LabSetupState.ps1", "");
+    task.kind = TaskKind::Check;
+    task
+}
+
+pub fn parse_check(output: &[String]) -> Result<SetupState, String> {
+    let line = output
+        .iter()
+        .rev()
+        .find(|l| l.starts_with(CHECK_PREFIX))
+        .ok_or("the result line is missing")?;
+    serde_json::from_str(&line[CHECK_PREFIX.len()..]).map_err(|e| e.to_string())
+}
+
+/// Ticks the steps that the check found done. A step it did not find is left as it was:
+/// the check cannot see everything (for example the MySQL databases).
+pub fn apply_check(app: &mut LabApp, state: SetupState) {
+    let found: Vec<u8> = state
+        .steps
+        .iter()
+        .filter(|s| s.done && (1..=STEP_COUNT).contains(&s.step))
+        .map(|s| s.step)
+        .filter(|n| !app.progress.steps_done.contains(n))
+        .collect();
+    if found.is_empty() {
+        app.note(LineKind::Info, "No more steps found done.");
+    } else {
+        app.progress.steps_done.extend(found.iter().copied());
+        app.save_progress();
+        let list: Vec<String> = found.iter().map(u8::to_string).collect();
+        app.note(
+            LineKind::Success,
+            format!("Ticked as done: step {}.", list.join(", ")),
+        );
+    }
+    if !state.outside_ou.is_empty() {
+        app.note(
+            LineKind::Warning,
+            format!(
+                "WARNING: {} joined outside the Lab-Computers folder: the lab policies and the \
+                 automatic student sign-in do not apply to them. Use \"Move them to \
+                 Lab-Computers\" in step 9.",
+                state.outside_ou.join(", ")
+            ),
+        );
+    }
+    app.wizard.checked = Some(state);
+}
+
+/// Marks a step done (or not done) by hand, for a step that was done outside Lab Manager.
+pub fn set_step_done(app: &mut LabApp, step: u8, done: bool) {
+    if done {
+        app.progress.steps_done.insert(step);
+        app.note(
+            LineKind::Info,
+            format!("Step {step} marked as done by hand."),
+        );
+    } else {
+        app.progress.steps_done.remove(&step);
+        app.note(LineKind::Info, format!("Step {step} marked as not done."));
+    }
+    if app.wizard.failed_step == Some(step) {
+        app.wizard.failed_step = None;
+    }
+    app.save_progress();
+}
+
+/// The setup steps with their ticks, and the button that looks on the server which are done.
+/// Shown on the First-time setup page and at the end of the wizard.
+pub fn progress_card(app: &mut LabApp, ui: &mut Ui) {
+    let busy = app.runner.is_busy();
+    let done = (1..=STEP_COUNT)
+        .filter(|&n| step_done(&app.progress, &app.cfg, n))
+        .count();
+    theme::card(
+        ui,
+        None,
+        &format!("Setup steps: {done} of {STEP_COUNT} done"),
+        "A step gets its tick when Lab Manager ran it. Steps you did another way (by hand, or \
+         before this version) are found by \"Check what is already set up\", which changes \
+         nothing.",
+        |ui| {
+            let details = app.wizard.checked.clone();
+            ui.columns(2, |cols| {
+                for n in 1..=STEP_COUNT {
+                    let col = &mut cols[usize::from(n > 6)];
+                    let text = format!("{n}. {}", tabs::step_title(n));
+                    theme::status_line(col, step_done(&app.progress, &app.cfg, n), &text);
+                    if let Some(detail) = details
+                        .as_ref()
+                        .and_then(|d| d.steps.iter().find(|s| s.step == n))
+                    {
+                        col.indent(("check-detail", n), |ui| theme::hint(ui, &detail.detail));
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            if theme::button(ui, !busy, "Check what is already set up") {
+                let task = check_task(app);
+                app.start(task);
+            }
+        },
+    );
+}
+
 // ---------------------------------------------------------------------- Network prefix
 
 /// "192.168.10." for 192.168.10.10, or None if the text is not an IPv4 address.
@@ -464,7 +612,7 @@ fn rail_mark(app: &LabApp, page: Page, current: usize) -> Mark {
     let passed = page.index() < current;
     match page {
         Page::Welcome if welcome_complete(&app.progress, &app.cfg) => Mark::Done,
-        Page::Server | Page::Lab if passed => Mark::Done,
+        Page::Server | Page::Lab | Page::Extras if passed => Mark::Done,
         Page::Install if install::is_installed() && app.progress.shortcuts => Mark::Done,
         Page::Install if passed => Mark::Missing,
         Page::Step(n) if app.runner.is_busy() && app.running_step == Some(n) => Mark::Running,
@@ -612,6 +760,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         Page::Lab => lab(app, ui),
         Page::Install => install_page(app, ui),
         Page::Step(n) => step_page(app, ui, n),
+        Page::Extras => extras(app, ui),
         Page::Finished => finished(app, ui),
     }
 }
@@ -987,7 +1136,27 @@ fn step_page(app: &mut LabApp, ui: &mut Ui, step: u8) {
             ("Not run yet", theme::MUTED, theme::LINE)
         };
         theme::pill(ui, text, fg, bg);
+        mark_done_button(app, ui, step);
+        if ui
+            .add_enabled(
+                !app.runner.is_busy(),
+                egui::Button::new("Check what is already set up").small(),
+            )
+            .on_hover_text("Looks on this server which steps are done. Changes nothing.")
+            .clicked()
+        {
+            let task = check_task(app);
+            app.start(task);
+        }
     });
+    if let Some(detail) = app
+        .wizard
+        .checked
+        .as_ref()
+        .and_then(|c| c.steps.iter().find(|s| s.step == step))
+    {
+        theme::hint(ui, &format!("Found on this server: {}", detail.detail));
+    }
     ui.add_space(10.0);
 
     let before = before_checks(step, &app.cfg);
@@ -1013,6 +1182,43 @@ fn step_page(app: &mut LabApp, ui: &mut Ui, step: u8) {
     }
 }
 
+/// For a step that was done another way: tick it (or take the tick away) by hand.
+fn mark_done_button(app: &mut LabApp, ui: &mut Ui, step: u8) {
+    if MANUAL_STEPS.contains(&step) || (app.runner.is_busy() && app.running_step == Some(step)) {
+        return;
+    }
+    if app.progress.steps_done.contains(&step) {
+        if ui
+            .small_button("Mark as not done")
+            .on_hover_text("Takes the tick away, for example to run the step again.")
+            .clicked()
+        {
+            set_step_done(app, step, false);
+        }
+    } else if ui
+        .small_button("I did this another way: mark as done")
+        .on_hover_text(
+            "Only if this step was done outside Lab Manager and worked. \
+             \"Check what is already set up\" on the Finished page can also find it.",
+        )
+        .clicked()
+    {
+        set_step_done(app, step, true);
+    }
+}
+
+fn extras(app: &mut LabApp, ui: &mut Ui) {
+    theme::page_header(
+        ui,
+        "Office and RapidTyping",
+        "Both are optional. Do them now if you have them, or later from the First-time setup \
+         page: Office when the school licence arrives, RapidTyping when you want the typing \
+         course for the whole class.",
+    );
+    tabs::office(app, ui);
+    tabs::rapid_typing(app, ui);
+}
+
 fn finished(app: &mut LabApp, ui: &mut Ui) {
     let open: Vec<u8> = (1..=STEP_COUNT)
         .filter(|&n| !step_done(&app.progress, &app.cfg, n))
@@ -1034,12 +1240,7 @@ fn finished(app: &mut LabApp, ui: &mut Ui) {
         "Setup summary"
     };
     theme::page_header(ui, title, &intro);
-    theme::card(ui, None, "Setup steps", "", |ui| {
-        for n in 1..=STEP_COUNT {
-            let done = !open.contains(&n);
-            theme::status_line(ui, done, &format!("{n}. {}", tabs::step_title(n)));
-        }
-    });
+    progress_card(app, ui);
     theme::card(
         ui,
         None,
@@ -1073,8 +1274,40 @@ mod tests {
             assert_eq!(Page::from_index(index).index(), index);
         }
         assert_eq!(Page::from_index(4), Page::Step(1));
-        assert_eq!(Page::from_index(PAGE_COUNT - 2), Page::Step(STEP_COUNT));
+        assert_eq!(Page::from_index(PAGE_COUNT - 3), Page::Step(STEP_COUNT));
+        assert_eq!(Page::from_index(PAGE_COUNT - 2), Page::Extras);
+        assert_eq!(Page::from_index(PAGE_COUNT - 1), Page::Finished);
         assert_eq!(Page::from_index(99), Page::Finished);
+    }
+
+    #[test]
+    fn check_output_is_read() {
+        let output = vec![
+            "Step 1: done - name SERVER01, address 192.168.10.10".to_string(),
+            r#"LABCHECK:{"Steps":[{"Step":1,"Done":true,"Detail":"name SERVER01"},{"Step":8,"Done":false,"Detail":"not linked"}],"OutsideOu":"LAB-03"}"#.to_string(),
+        ];
+        let state = parse_check(&output).unwrap();
+        assert_eq!(state.steps.len(), 2);
+        assert!(state.steps[0].done);
+        assert_eq!(state.steps[1].step, 8);
+        // ConvertTo-Json in Windows PowerShell can write a one-item list as a plain string.
+        assert_eq!(state.outside_ou, vec!["LAB-03".to_string()]);
+        let empty =
+            parse_check(&[r#"LABCHECK:{"Steps":[],"OutsideOu":null}"#.to_string()]).unwrap();
+        assert!(empty.outside_ou.is_empty());
+        assert!(parse_check(&output[..1]).is_err());
+    }
+
+    #[test]
+    fn progress_from_older_versions_loads() {
+        // A progress file written by 1.6.0 or earlier has none of the newer keys.
+        let old: SetupProgress =
+            serde_json::from_str(r#"{"Page":15,"Finished":false,"StepsDone":[1,2]}"#).unwrap();
+        assert_eq!(old.page(), Page::Extras);
+        assert!(old.app_locker_mode.is_empty());
+        assert!(!old.app_locker_has_rapid_typing);
+        assert!(page_after_install(&old));
+        assert!(!page_after_install(&SetupProgress::default()));
     }
 
     #[test]

@@ -96,6 +96,7 @@ pub fn setup(app: &mut LabApp, ui: &mut Ui) {
         app.open_wizard();
     }
     ui.add_space(10.0);
+    crate::wizard::progress_card(app, ui);
     for number in 1..=STEP_COUNT {
         step(app, ui, number);
     }
@@ -481,7 +482,8 @@ fn step_8(app: &mut LabApp, ui: &mut Ui) {
         Some("8"),
         "Group Policy: the lab rules",
         "Creates or updates all lab policies: automatic student sign-in, student restrictions, Edge \
-         limited to the allowed sites, Documents kept in the student files folder, allowed programs \
+         limited to the allowed sites (left open when the web filter is in block-list mode or \
+         off), Documents kept in the student files folder, allowed programs \
          (audit mode at first), the startup script, remote management and the server seat (or, \
          for a dedicated server, no student sign-in on it). All existing policies are backed up \
          first.",
@@ -565,6 +567,7 @@ fn step_9(app: &mut LabApp, ui: &mut Ui) {
             egui::CollapsingHeader::new("Name and address of every PC")
                 .id_salt("step9-addresses")
                 .show(ui, |ui| pc_address_grid(app, ui));
+            outside_ou_box(app, ui);
             theme::hint(
                 ui,
                 "Before joining, set a BIOS password, boot from the internal disk only, and enable \
@@ -573,6 +576,44 @@ fn step_9(app: &mut LabApp, ui: &mut Ui) {
             );
         },
     );
+}
+
+/// PCs that joined outside the Lab-Computers OU (found by "Check what is already set up") get
+/// none of the lab policies, so no automatic student sign-in: offer to move them.
+fn outside_ou_box(app: &mut LabApp, ui: &mut Ui) {
+    let outside = app
+        .wizard
+        .checked
+        .as_ref()
+        .map(|c| c.outside_ou.clone())
+        .unwrap_or_default();
+    if outside.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    theme::callout(
+        ui,
+        Tone::Warning,
+        &format!(
+            "{} joined the domain outside the Lab-Computers folder, so the lab policies (automatic \
+             student sign-in, startup script, allowed programs) do not apply to them.",
+            outside.join(", ")
+        ),
+    );
+    ui.add_space(4.0);
+    if theme::primary_button(ui, !app.runner.is_busy(), "Move them to Lab-Computers") {
+        let task = app.script_task(
+            "Move lab PCs to Lab-Computers",
+            "Invoke-LabSetup.ps1",
+            "-Step LabComputers",
+        );
+        let body = format!(
+            "{} are moved into Lab-Computers in Active Directory. Restart them twice afterwards so \
+             they pick up the lab policies. Then press \"Check what is already set up\" again.",
+            outside.join(", ")
+        );
+        app.ask("Move these PCs to Lab-Computers?", &body, None, task);
+    }
 }
 
 /// The command typed on a student PC to join through the join web server.
@@ -702,7 +743,7 @@ fn step_11(app: &mut LabApp, ui: &mut Ui) {
     );
 }
 
-fn office(app: &mut LabApp, ui: &mut Ui) {
+pub(crate) fn office(app: &mut LabApp, ui: &mut Ui) {
     let busy = app.runner.is_busy();
     theme::card(
         ui,
@@ -751,7 +792,81 @@ fn office(app: &mut LabApp, ui: &mut Ui) {
     );
 }
 
-fn rapid_typing(app: &mut LabApp, ui: &mut Ui) {
+/// How far the RapidTyping classroom install is, from the files on this server and what the
+/// app ran. Each stage needs the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RapidTypingStage {
+    /// Click the button: it makes the folder and the share.
+    NoFolder,
+    /// Install RapidTyping into the folder.
+    NotInstalled,
+    /// Installed (or updated) since the button last protected it: click the button again.
+    NotProtected,
+    /// The allowed-programs rules were written before RapidTyping was installed.
+    RulesMissing,
+    Ready,
+}
+
+/// The stage, looked up at most every 2 seconds (and after each task): the page is drawn
+/// many times a second, and these are file checks on the server's disk.
+pub(crate) fn rapid_typing_stage(app: &mut LabApp) -> RapidTypingStage {
+    if let Some((when, stage)) = app.rapid_typing_cache {
+        if when.elapsed() < std::time::Duration::from_secs(2) {
+            return stage;
+        }
+    }
+    let stage = read_rapid_typing_stage(app);
+    app.rapid_typing_cache = Some((std::time::Instant::now(), stage));
+    stage
+}
+
+fn read_rapid_typing_stage(app: &LabApp) -> RapidTypingStage {
+    let exe = app.cfg.rapid_typing_exe();
+    if !Path::new(&app.cfg.rapid_typing_dir()).is_dir() {
+        RapidTypingStage::NoFolder
+    } else if !exe.is_file() {
+        RapidTypingStage::NotInstalled
+    } else if app.progress.rapid_typing_protected != crate::file_stamp(&exe) {
+        RapidTypingStage::NotProtected
+    } else if !app.progress.app_locker_has_rapid_typing {
+        RapidTypingStage::RulesMissing
+    } else {
+        RapidTypingStage::Ready
+    }
+}
+
+/// The task that writes the allowed-programs rules again in the mode they were last written in.
+/// Runs an allowed-programs task; enforcing (really blocking) is confirmed first.
+fn start_app_locker(app: &mut LabApp, task: PendingTask) {
+    if task.after == Some(After::AppLocker("Enforce")) {
+        app.ask(
+            "Write the rules in enforce mode?",
+            "Students can then start only the allowed programs. PCs apply the rules at their next \
+             restart.",
+            None,
+            task,
+        );
+    } else {
+        app.start(task);
+    }
+}
+
+fn app_locker_again_task(app: &LabApp) -> PendingTask {
+    let mode: &'static str = if app.progress.app_locker_mode == "Enforce" {
+        "Enforce"
+    } else {
+        "Audit"
+    };
+    let mut task = app.script_task(
+        &format!("Allowed programs: apply again ({})", mode.to_lowercase()),
+        "New-LabAppLockerPolicy.ps1",
+        &format!("-Mode {mode}"),
+    );
+    task.after = Some(After::AppLocker(mode));
+    task
+}
+
+pub(crate) fn rapid_typing(app: &mut LabApp, ui: &mut Ui) {
     let busy = app.runner.is_busy();
     let folder = app.cfg.rapid_typing_dir();
     let share = format!(r"\\{}\RapidTyping", app.cfg.server_name);
@@ -781,18 +896,88 @@ fn rapid_typing(app: &mut LabApp, ui: &mut Ui) {
                     app.cfg.admin_user
                 ),
             );
-            if theme::primary_button(ui, !busy, "Set up the RapidTyping folder") {
-                let task = app.script_task(
-                    "RapidTyping: folder and share",
-                    "Invoke-LabSetup.ps1",
-                    "-Step RapidTyping",
-                );
-                app.start(task);
+            ui.add_space(4.0);
+            let stage = rapid_typing_stage(app);
+            theme::status_line(
+                ui,
+                stage != RapidTypingStage::NoFolder,
+                &format!("Folder {folder} and share made"),
+            );
+            theme::status_line(
+                ui,
+                !matches!(
+                    stage,
+                    RapidTypingStage::NoFolder | RapidTypingStage::NotInstalled
+                ),
+                "RapidTyping installed there",
+            );
+            theme::status_line(
+                ui,
+                matches!(
+                    stage,
+                    RapidTypingStage::RulesMissing | RapidTypingStage::Ready
+                ),
+                "Students have access, program files protected",
+            );
+            theme::status_line(
+                ui,
+                stage == RapidTypingStage::Ready,
+                "Allowed programs applied again, so students may start it",
+            );
+            ui.add_space(4.0);
+            let next = match stage {
+                RapidTypingStage::NoFolder => Some("Next: click \"Set up the RapidTyping folder\"."),
+                RapidTypingStage::NotInstalled => Some(
+                    "Next: install RapidTyping into the folder (steps 2 and 3), then click the \
+                     button again.",
+                ),
+                RapidTypingStage::NotProtected => Some(
+                    "Next: click \"Set up the RapidTyping folder\" again. RapidTyping is installed \
+                     (or was updated) since the program files were last protected.",
+                ),
+                RapidTypingStage::RulesMissing => Some(
+                    "Next: apply the allowed programs again (button below), or students cannot \
+                     start RapidTyping.",
+                ),
+                RapidTypingStage::Ready => None,
+            };
+            if let Some(next) = next {
+                theme::callout(ui, Tone::Warning, next);
+                ui.add_space(4.0);
             }
+            ui.horizontal_wrapped(|ui| {
+                let first = matches!(
+                    stage,
+                    RapidTypingStage::NoFolder
+                        | RapidTypingStage::NotInstalled
+                        | RapidTypingStage::NotProtected
+                );
+                let label = "Set up the RapidTyping folder";
+                let clicked = if first {
+                    theme::primary_button(ui, !busy, label)
+                } else {
+                    theme::button(ui, !busy, label)
+                };
+                if clicked {
+                    let mut task = app.script_task(
+                        "RapidTyping: folder and share",
+                        "Invoke-LabSetup.ps1",
+                        "-Step RapidTyping",
+                    );
+                    task.after = Some(After::RapidTyping);
+                    app.start(task);
+                }
+                if stage == RapidTypingStage::RulesMissing {
+                    let task = app_locker_again_task(app);
+                    if theme::primary_button(ui, !busy, &task.title) {
+                        start_app_locker(app, task);
+                    }
+                }
+            });
             theme::hint(
                 ui,
                 "After updating RapidTyping, click the button again so the new program files are \
-                 protected too.",
+                 protected too. This card notices an update by itself.",
             );
         },
     );
@@ -831,8 +1016,21 @@ fn installer_task(title: &str, path: &str) -> Result<PendingTask, String> {
 }
 
 // ================================================================================= PCs
+/// True when a startup log line reports a failure: an ERROR or FATAL line, or the closing
+/// "--- Finished with 2 error(s) ---" line with more than zero errors.
 fn log_has_error(line: &str) -> bool {
-    line.contains("ERROR") || line.contains("FATAL")
+    if line.contains("ERROR") || line.contains("FATAL") {
+        return true;
+    }
+    line.split_once("Finished with ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|count| count.parse::<u32>().ok())
+        .is_some_and(|count| count > 0)
+}
+
+/// True when the PC's last start reported an error.
+fn pc_has_error(pc: &PcStatus) -> bool {
+    log_has_error(&pc.last_log) || pc.problems.iter().any(|l| log_has_error(l))
 }
 
 pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
@@ -919,7 +1117,7 @@ fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
             .filter_map(|n| app.pcs.iter().find(|p| &p.name == n))
             .collect();
         let on = known.iter().filter(|p| p.online).count();
-        let errors = known.iter().filter(|p| log_has_error(&p.last_log)).count();
+        let errors = known.iter().filter(|p| pc_has_error(p)).count();
         theme::pill(ui, &format!("{on} on"), theme::GREEN, theme::GREEN_SOFT);
         theme::pill(
             ui,
@@ -946,7 +1144,7 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
         Some(_) => ("Off", theme::MUTED, theme::CARD),
         None => ("Not checked", theme::LINE, theme::CARD),
     };
-    let error = status.is_some_and(|pc| log_has_error(&pc.last_log));
+    let error = status.is_some_and(pc_has_error);
     let stroke = if selected {
         Stroke::new(2.0, theme::ACCENT)
     } else if response.hovered() {
@@ -1003,27 +1201,36 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
         egui::WidgetInfo::selected(egui::Role::CheckBox, true, selected, &description)
     });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    match status
-        .map(|p| p.last_log.as_str())
-        .filter(|l| !l.is_empty())
-    {
-        Some(line) => response.on_hover_text(format!("Last startup log line:\n{line}")),
-        None => response,
+    let mut tip = Vec::new();
+    if let Some(pc) = status {
+        if !pc.last_log.is_empty() {
+            tip.push(format!("Last startup log line:\n{}", pc.last_log));
+        }
+        if !pc.problems.is_empty() {
+            tip.push(format!(
+                "Problems at the last start:\n{}",
+                pc.problems.join("\n")
+            ));
+        }
+        if !pc.update_log.is_empty() {
+            tip.push(format!("Windows updates:\n{}", pc.update_log));
+        }
+    }
+    if tip.is_empty() {
+        response
+    } else {
+        response.on_hover_text(tip.join("\n\n"))
     }
 }
 
 fn pcs_problems(app: &LabApp, ui: &mut Ui) {
-    let problems: Vec<&PcStatus> = app
-        .pcs
-        .iter()
-        .filter(|p| log_has_error(&p.last_log))
-        .collect();
+    let problems: Vec<&PcStatus> = app.pcs.iter().filter(|p| pc_has_error(p)).collect();
     if !problems.is_empty() {
         theme::card(
             ui,
             None,
             "Startup problems",
-            "The last line of these PCs' startup logs reports an error. Select a PC and open its startup log for details.",
+            "These PCs reported errors at their last start. Select a PC and open its startup log for details.",
             |ui| {
                 egui::Grid::new("pc-problems")
                     .num_columns(2)
@@ -1031,7 +1238,21 @@ fn pcs_problems(app: &LabApp, ui: &mut Ui) {
                     .show(ui, |ui| {
                         for pc in &problems {
                             ui.label(RichText::new(&pc.name).font(theme::semibold(14.0)));
-                            ui.label(RichText::new(&pc.last_log).color(theme::RED));
+                            ui.vertical(|ui| {
+                                let lines: Vec<&String> = if pc.problems.is_empty() {
+                                    vec![&pc.last_log]
+                                } else {
+                                    pc.problems.iter().collect()
+                                };
+                                for line in lines {
+                                    let color = if log_has_error(line) {
+                                        theme::RED
+                                    } else {
+                                        theme::AMBER
+                                    };
+                                    ui.label(RichText::new(line.as_str()).color(color));
+                                }
+                            });
                             ui.end_row();
                         }
                     });
@@ -1039,16 +1260,27 @@ fn pcs_problems(app: &LabApp, ui: &mut Ui) {
         );
     }
     if !app.pcs.is_empty() {
-        egui::CollapsingHeader::new("Last startup log line of every PC").show(ui, |ui| {
+        let updates = app.pcs.iter().any(|p| !p.update_log.is_empty());
+        egui::CollapsingHeader::new("Last log lines of every PC").show(ui, |ui| {
             egui::Grid::new("pc-log-lines")
                 .striped(true)
-                .num_columns(3)
+                .num_columns(if updates { 4 } else { 3 })
                 .spacing([16.0, 4.0])
                 .show(ui, |ui| {
+                    for header in ["PC", "Address", "Startup"] {
+                        ui.label(RichText::new(header).strong());
+                    }
+                    if updates {
+                        ui.label(RichText::new("Windows updates").strong());
+                    }
+                    ui.end_row();
                     for pc in &app.pcs {
                         ui.label(&pc.name);
                         ui.label(RichText::new(&pc.ip).color(theme::MUTED));
                         ui.label(&pc.last_log);
+                        if updates {
+                            ui.label(&pc.update_log);
+                        }
                         ui.end_row();
                     }
                 });
@@ -1367,6 +1599,26 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
     if app.programs.is_none() {
         return;
     }
+    let mode = match app.progress.app_locker_mode.as_str() {
+        "Enforce" => {
+            "Rules last applied by Lab Manager: enforce mode (other programs are blocked)."
+        }
+        "Audit" => {
+            "Rules last applied by Lab Manager: audit mode (nothing is blocked, only logged)."
+        }
+        _ => "Lab Manager has not applied these rules yet on this server.",
+    };
+    theme::hint(ui, mode);
+    ui.add_space(6.0);
+    if rapid_typing_stage(app) == RapidTypingStage::RulesMissing {
+        theme::callout(
+            ui,
+            Tone::Warning,
+            "RapidTyping was installed after the rules were last applied: apply them again (audit \
+             or enforce) so students may start it.",
+        );
+        ui.add_space(8.0);
+    }
     ui.columns(2, |cols| {
         theme::card(&mut cols[0], None, "Allowed program folders", "One per line. Start with %PROGRAMFILES%\\, which means both Program Files folders. * = anything.", |ui| {
             ui.add(
@@ -1399,20 +1651,22 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
         if theme::primary_button(ui, !busy, "Save and apply in audit mode (only log)")
             && save_programs(app)
         {
-            let task = app.script_task(
+            let mut task = app.script_task(
                 "Allowed programs: audit mode",
                 "New-LabAppLockerPolicy.ps1",
                 "-Mode Audit",
             );
+            task.after = Some(After::AppLocker("Audit"));
             app.start(task);
         }
         if theme::primary_button(ui, !busy, "Save and enforce (really block)") && save_programs(app)
         {
-            let task = app.script_task(
+            let mut task = app.script_task(
                 "Allowed programs: enforce",
                 "New-LabAppLockerPolicy.ps1",
                 "-Mode Enforce",
             );
+            task.after = Some(After::AppLocker("Enforce"));
             app.ask(
                 "Really block everything else?",
                 "Test in audit mode first (guide 13.1). PCs apply the rules at their next restart.",
@@ -1715,13 +1969,15 @@ fn save_sites(app: &mut LabApp) -> bool {
 }
 
 /// Sets the DNS filter mode and the matching Edge policy in one task, so they never disagree.
-fn filter_task(app: &LabApp, title: &str, mode: &str, edge_step: &str) -> PendingTask {
+fn filter_task(app: &LabApp, title: &str, mode: &'static str, edge_step: &str) -> PendingTask {
     let body = format!(
         "& {} -Mode {mode}\n& {} -Step {edge_step}",
         ps_quote(&app.script_path("Set-LabWebFilter.ps1")),
         ps_quote(&app.script_path("Invoke-LabSetup.ps1"))
     );
-    plain_task(title, body)
+    let mut task = plain_task(title, body);
+    task.after = Some(After::WebFilter(mode));
+    task
 }
 
 /// Keeps comments and blank lines, turns pasted addresses into plain domain names.
@@ -1790,14 +2046,23 @@ fn maintenance_updates(app: &mut LabApp, ui: &mut Ui) {
                     );
                     app.start(plain_task("Update progress", body));
                 }
+                // Back to the mode the lab used before the updates (the allow-list unless the
+                // block-list was turned on last).
+                let block_list = app.progress.web_filter_mode == "BlockList";
                 if theme::primary_button(ui, !busy, "3. Turn the filter back on") {
-                    let task = filter_task(app, "Web filter: allow-list", "AllowList", "EdgeAllowList");
+                    let task = if block_list {
+                        filter_task(app, "Web filter: block-list", "BlockList", "EdgeOpen")
+                    } else {
+                        filter_task(app, "Web filter: allow-list", "AllowList", "EdgeAllowList")
+                    };
                     app.start(task);
                 }
             });
             theme::hint(
                 ui,
-                "Run step 1 again after the PCs restart, until every PC says \"Nothing to install\".",
+                "Run step 1 again after the PCs restart, until every PC says \"Nothing to install\". \
+                 Step 3 turns on the allow-list again, or the block-list if that was on last. The \
+                 PCs page shows each PC's last update line after \"Refresh status\".",
             );
         },
     );
@@ -2013,7 +2278,13 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
         let t = &mut app.settings_text;
         settings_grid(ui, "settings-network", |ui| {
             settings_row(ui, "Server name", &mut c.server_name);
-            settings_row(ui, "Server IP address", &mut c.server_ip);
+            ui.label("Server IP address");
+            let ip = ui.add(egui::TextEdit::singleline(&mut c.server_ip).desired_width(360.0));
+            if ip.changed() {
+                // Same as in the wizard: the router and PC addresses move to the new network.
+                crate::wizard::rebase_network(c, t);
+            }
+            ui.end_row();
             settings_row(ui, "Router / gateway", &mut c.gateway);
             settings_row(
                 ui,
@@ -2058,6 +2329,12 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
             settings_row(ui, "Logs folder", &mut c.log_root);
             settings_row(ui, "Class folders in Student Work", &mut t.class_folders);
             settings_row(ui, "Edge home page", &mut c.home_page);
+            ui.label("");
+            theme::hint(
+                ui,
+                "A new home page reaches the PCs when setup step 8 (Group Policy) runs again.",
+            );
+            ui.end_row();
         });
     });
     if theme::primary_button(ui, true, "Save settings") {
@@ -2341,6 +2618,7 @@ pub fn save_settings(app: &mut LabApp) -> bool {
     app.cfg.tidy_pc_addresses();
     match app.cfg.save() {
         Ok(paths) => {
+            app.saved_cfg = Some(app.cfg.clone());
             for p in paths {
                 app.note(
                     LineKind::Success,
@@ -2360,6 +2638,43 @@ pub fn save_settings(app: &mut LabApp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_errors_are_recognised() {
+        assert!(log_has_error(
+            "2026-12-11 08:00:05  ERROR    LibreOffice: not found"
+        ));
+        assert!(log_has_error(
+            "2026-12-11 08:00:05  FATAL    lab.json missing"
+        ));
+        assert!(log_has_error(
+            "2026-12-11 08:00:09  --- Finished with 2 error(s) ---"
+        ));
+        assert!(!log_has_error(
+            "2026-12-11 08:00:09  --- Finished with 0 error(s) ---"
+        ));
+        assert!(!log_has_error("2026-12-11 08:00:06  OK       Java 21"));
+        assert!(!log_has_error(""));
+    }
+
+    #[test]
+    fn pc_status_reads_problems_and_updates() {
+        // Output of Get-LabStatus.ps1 (run under PowerShell 7 against sample logs).
+        let line = r#"[{"Name":"LAB-01","Online":false,"Ip":"192.168.10.101","LastLog":"2026-12-11 08:00:09  --- Finished with 1 error(s) ---","Problems":["2026-12-11 08:00:01  WARNING  could not look up LAB\\student","2026-12-11 08:00:05  ERROR    LibreOffice: Installer not found"],"UpdateLog":""},{"Name":"LAB-02","Online":true,"Ip":"192.168.10.102","LastLog":"2026-12-11 08:00:09  --- Finished with 0 error(s) ---","Problems":[],"UpdateLog":"2026-12-11 09:30:00  Install result code 2"},{"Name":"LAB-03","Online":false,"Ip":"192.168.10.103","LastLog":"","Problems":"2026-12-11 08:00:01  WARNING  only one"}]"#;
+        let pcs: Vec<PcStatus> = serde_json::from_str(line).unwrap();
+        assert!(pc_has_error(&pcs[0]));
+        assert_eq!(pcs[0].problems.len(), 2);
+        assert!(!pc_has_error(&pcs[1]));
+        assert!(pcs[1].update_log.contains("result code 2"));
+        // A warning alone is shown but does not count as a startup error.
+        assert_eq!(pcs[2].problems.len(), 1);
+        assert!(!pc_has_error(&pcs[2]));
+        // Status from an older Get-LabStatus.ps1 without the new keys still loads.
+        let old: Vec<PcStatus> =
+            serde_json::from_str(r#"[{"Name":"LAB-01","Online":true,"Ip":"x","LastLog":""}]"#)
+                .unwrap();
+        assert!(old[0].problems.is_empty());
+    }
 
     #[test]
     fn join_command_uses_the_server_address() {

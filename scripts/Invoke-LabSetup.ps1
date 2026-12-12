@@ -25,6 +25,8 @@
       RapidTyping   - folder <data drive>\RapidTyping, shared as RapidTyping, for the RapidTyping
                       classroom install. Run it before installing RapidTyping there and again
                       afterwards: the second run gives students access and protects the program files.
+      LabComputers  - moves lab PCs (LAB-01 ...) that joined outside the Lab-Computers OU into it,
+                      so the lab policies (automatic sign-in, startup script ...) apply to them.
     Every step can be run again; it only adds or corrects what is missing.
 
 .EXAMPLE
@@ -36,7 +38,7 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('ListAdapters', 'ServerBasics', 'Domain', 'Network', 'Accounts', 'Shares', 'GroupPolicy',
-        'EdgeAllowList', 'EdgeOpen', 'Veyon', 'VeyonComputers', 'Office', 'RapidTyping')]
+        'EdgeAllowList', 'EdgeOpen', 'Veyon', 'VeyonComputers', 'Office', 'RapidTyping', 'LabComputers')]
     [string]$Step,
     [string]$AdapterName
 )
@@ -71,7 +73,14 @@ function Invoke-ServerBasics {
     $existing = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -eq $adapter.ifIndex -and $_.IPAddress -eq $ip })
     if ($existing.Count -eq 0) {
         Set-NetIPInterface -InterfaceIndex $adapter.ifIndex -Dhcp Disabled
+        # Old addresses and default routes go from the saved (persistent) settings too: a saved
+        # default route left over from an earlier fixed address makes New-NetIPAddress
+        # -DefaultGateway fail with "already exists" (same as Join-LabPC.ps1).
         # Filter with Where-Object: Get-NetIPAddress/Get-NetRoute with a filter that matches nothing is an error.
+        @(Get-NetIPAddress -PolicyStore PersistentStore | Where-Object { $_.InterfaceIndex -eq $adapter.ifIndex -and $_.AddressFamily -eq 'IPv4' }) |
+            Remove-NetIPAddress -Confirm:$false
+        @(Get-NetRoute -PolicyStore PersistentStore | Where-Object { $_.InterfaceIndex -eq $adapter.ifIndex -and $_.DestinationPrefix -eq '0.0.0.0/0' }) |
+            Remove-NetRoute -Confirm:$false
         @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceIndex -eq $adapter.ifIndex) |
             Remove-NetIPAddress -Confirm:$false
         @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -eq $adapter.ifIndex -and $_.DestinationPrefix -eq '0.0.0.0/0' }) |
@@ -165,6 +174,7 @@ function Invoke-Accounts {
     }
 
     $upnSuffix = [string]$Lab.Domain
+    $netbiosName = [string]$Lab.NetBios
     $admin = [string]$Lab.AdminUser
     $adminPw = ConvertTo-SecureString (Get-RequiredSecret 'LAB_ADMIN_PASSWORD') -AsPlainText -Force
     if (@(Get-ADUser -Filter ('SamAccountName -eq "{0}"' -f $admin)).Count -eq 0) {
@@ -190,7 +200,7 @@ function Invoke-Accounts {
         Write-Host ('Account {0} exists - password updated (run the Group Policy step again so automatic sign-in uses it).' -f $student)
     }
     Add-ADGroupMember -Identity $group -Members $student
-    Write-Host 'Accounts ready. From now on sign in to the server as LAB\labadmin.'
+    Write-Host ('Accounts ready. From now on sign in to the server as {0}\{1}.' -f $netbiosName, $admin)
 }
 
 # ------------------------------------------------------------------------------- Shares
@@ -265,12 +275,18 @@ function Set-LabPolicy {
     $null = Set-GPRegistryValue -Guid $Gpo.Id -Key $Key -ValueName $Name -Type $Type -Value $Value
 }
 
+function Test-LabPolicyKey {
+    # True when the GPO sets at least one value under the key.
+    [OutputType([bool])]
+    param($Gpo, [string]$Key)
+    try { $null = Get-GPRegistryValue -Guid $Gpo.Id -Key $Key }
+    catch { return $false }   # Get-GPRegistryValue throws when nothing is set under the key
+    return $true
+}
+
 function Clear-LabPolicyKey {
     param($Gpo, [string]$Key)
-    $configured = $true
-    try { $null = Get-GPRegistryValue -Guid $Gpo.Id -Key $Key }
-    catch { $configured = $false }   # Get-GPRegistryValue throws when nothing is set under the key
-    if ($configured) { $null = Remove-GPRegistryValue -Guid $Gpo.Id -Key $Key }
+    if (Test-LabPolicyKey -Gpo $Gpo -Key $Key) { $null = Remove-GPRegistryValue -Guid $Gpo.Id -Key $Key }
 }
 
 function Set-LabPreference {
@@ -455,9 +471,17 @@ function Invoke-GroupPolicy {
     Set-LabPolicy $r 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop' 'NoChangingWallPaper' DWord 1
 
     $edge = 'HKCU\Software\Policies\Microsoft\Edge'
-    Clear-LabPolicyKey -Gpo $r -Key "$edge\URLBlocklist"
-    Set-LabPolicy $r "$edge\URLBlocklist" '1' String '*'
-    Set-EdgeAllowList -Gpo $r
+    # Edge's site restrictions must match the web filter (Websites page): a new GPO starts
+    # locked to the allowed sites; later runs keep Edge open when the filter was switched to
+    # block-list mode or off (EdgeOpen removed the block-all entry).
+    if ($r.IsNew -or (Test-LabPolicyKey -Gpo $r -Key "$edge\URLBlocklist")) {
+        Clear-LabPolicyKey -Gpo $r -Key "$edge\URLBlocklist"
+        Set-LabPolicy $r "$edge\URLBlocklist" '1' String '*'
+        Set-EdgeAllowList -Gpo $r
+    }
+    else {
+        Write-Host 'Edge: left open, as the web filter is in block-list mode or off (Websites page).'
+    }
     Clear-LabPolicyKey -Gpo $r -Key "$edge\RestoreOnStartupURLs"
     Set-LabPolicy $r "$edge\RestoreOnStartupURLs" '1' String ([string]$Lab.HomePage)
     Set-LabPolicy $r $edge 'RestoreOnStartup' DWord 4
@@ -746,6 +770,26 @@ function Invoke-RapidTyping {
     Write-Host 'After updating RapidTyping, run this step again so the new program files are protected too.'
 }
 
+# ----------------------------------------------------------------------- LabComputers
+function Invoke-LabComputers {
+    Import-Module ActiveDirectory
+    $dn = (Get-ADDomain).DistinguishedName
+    $target = 'OU=Lab-Computers,OU=Lab,{0}' -f $dn
+    if (@(Get-ADOrganizationalUnit -Filter 'Name -eq "Lab-Computers"' -SearchBase ('OU=Lab,{0}' -f $dn) -SearchScope OneLevel).Count -eq 0) {
+        throw 'The Lab-Computers OU does not exist yet. Run setup step 4 (Accounts) first.'
+    }
+    $names = Get-LabPcNames -Lab $Lab
+    $outside = @(Get-ADComputer -Filter ('Name -like "{0}*"' -f $Lab.PcPrefix) | Where-Object {
+            $names -contains $_.Name -and -not $_.DistinguishedName.EndsWith(',' + $target, [StringComparison]::OrdinalIgnoreCase)
+        })
+    if ($outside.Count -eq 0) { Write-Host 'Every lab PC in the domain is already in Lab-Computers.'; return }
+    foreach ($pc in $outside) {
+        Move-ADObject -Identity $pc.DistinguishedName -TargetPath $target
+        Write-Host ('{0} moved to Lab-Computers.' -f $pc.Name)
+    }
+    Write-Host 'Restart these PCs (twice) so they pick up the lab policies.'
+}
+
 switch ($Step) {
     'ListAdapters' { Invoke-ListAdapters }
     'ServerBasics' { Invoke-ServerBasics }
@@ -774,4 +818,5 @@ switch ($Step) {
     'VeyonComputers' { Invoke-VeyonComputers }
     'Office' { Invoke-Office }
     'RapidTyping' { Invoke-RapidTyping }
+    'LabComputers' { Invoke-LabComputers }
 }

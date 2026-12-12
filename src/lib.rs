@@ -86,6 +86,12 @@ pub enum After {
     DeployToShare,
     ReloadLists,
     ShortcutsCreated,
+    /// The allowed-programs rules were written in this mode ("Audit" or "Enforce").
+    AppLocker(&'static str),
+    /// The web filter was set to this mode ("AllowList", "BlockList" or "Off").
+    WebFilter(&'static str),
+    /// The RapidTyping step ran (Invoke-LabSetup.ps1 -Step RapidTyping).
+    RapidTyping,
 }
 
 pub struct Confirm {
@@ -106,6 +112,30 @@ pub struct PcStatus {
     pub ip: String,
     #[serde(default)]
     pub last_log: String,
+    /// ERROR, FATAL and WARNING lines of the PC's last startup.
+    #[serde(default, deserialize_with = "string_or_list")]
+    pub problems: Vec<String>,
+    /// Last line of the PC's Windows Update log, if it has one.
+    #[serde(default)]
+    pub update_log: String,
+}
+
+/// PowerShell's ConvertTo-Json can write a one-item list as a plain string and an empty one
+/// as null: accept all three.
+pub(crate) fn string_or_list<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Option::<OneOrMany>::deserialize(de)? {
+        None => Vec::new(),
+        Some(OneOrMany::One(text)) => vec![text],
+        Some(OneOrMany::Many(list)) => list,
+    })
 }
 
 #[derive(Default)]
@@ -136,6 +166,8 @@ pub struct SettingsText {
 pub struct LabApp {
     pub tab: Tab,
     pub cfg: LabConfig,
+    /// The settings as last saved (what the scripts read), or None before the first save.
+    pub saved_cfg: Option<LabConfig>,
     pub settings_text: SettingsText,
     pub runner: Runner,
     pub confirm: Option<Confirm>,
@@ -169,6 +201,8 @@ pub struct LabApp {
     pub mysql_seat: u32,
     pub restart_targets: String,
     pub wallpaper: wallpaper::WallpaperPage,
+    /// Last RapidTyping stage read from the disk, and when (see `tabs::rapid_typing_stage`).
+    pub(crate) rapid_typing_cache: Option<(std::time::Instant, tabs::RapidTypingStage)>,
 }
 
 impl LabApp {
@@ -209,6 +243,7 @@ impl LabApp {
         let mut app = LabApp {
             tab: if existed { Tab::Pcs } else { Tab::Setup },
             settings_text: SettingsText::default(),
+            saved_cfg: existed.then(|| cfg.clone()),
             cfg,
             runner,
             confirm: None,
@@ -240,6 +275,7 @@ impl LabApp {
             mysql_seat: 1,
             restart_targets: String::new(),
             wallpaper: wallpaper::WallpaperPage::default(),
+            rapid_typing_cache: None,
         };
         app.refresh_settings_text();
         app.mysql_installer = format!("{}\\MySQL\\", app.cfg.software_root);
@@ -293,6 +329,27 @@ impl LabApp {
     pub fn show_tab(&mut self, tab: Tab) {
         self.tab = tab;
         self.wizard.open = false;
+    }
+
+    /// True when the settings on screen differ from the saved ones, which the scripts use.
+    pub fn settings_unsaved(&self) -> bool {
+        let Some(saved) = &self.saved_cfg else {
+            return true;
+        };
+        let mut shown = self.cfg.clone();
+        shown.dns_forwarders = validate::split_list(&self.settings_text.dns_forwarders);
+        shown.filter_subnets = validate::split_list(&self.settings_text.filter_subnets);
+        shown.class_folders = validate::split_list(&self.settings_text.class_folders);
+        shown.tidy_pc_addresses();
+        shown != *saved || self.settings_text.first_pc_ip.trim() != saved.default_pc_ip(1)
+    }
+
+    /// Puts the saved settings back on screen.
+    pub fn undo_settings(&mut self) {
+        if let Some(saved) = self.saved_cfg.clone() {
+            self.cfg = saved;
+            self.refresh_settings_text();
+        }
     }
 
     pub fn refresh_settings_text(&mut self) {
@@ -352,9 +409,13 @@ impl LabApp {
         }
     }
 
+    /// Copies the scripts to the share and saves the settings there: the saved settings, not
+    /// edits on the Settings page that were not saved (and checked) yet.
     pub fn deploy_to_share(&mut self) {
-        match config::deploy(&self.cfg) {
+        let cfg = self.saved_cfg.clone().unwrap_or_else(|| self.cfg.clone());
+        match config::deploy(&cfg) {
             Ok(report) => {
+                self.saved_cfg = Some(cfg);
                 for line in report {
                     self.runner.note(LineKind::Info, line);
                 }
@@ -447,12 +508,23 @@ impl LabApp {
         };
         let after = self.after.take();
         let step = self.running_step.take();
+        // A task may have installed, protected or allowed RapidTyping: read it again.
+        self.rapid_typing_cache = None;
         if done.kind == TaskKind::Detect {
             match wizard::parse_detect(&done.output) {
                 Ok(detected) => wizard::apply_detected(self, detected),
                 Err(err) => self.note(
                     LineKind::Error,
                     format!("Could not read the network settings: {err}"),
+                ),
+            }
+        }
+        if done.kind == TaskKind::Check {
+            match wizard::parse_check(&done.output) {
+                Ok(state) => wizard::apply_check(self, state),
+                Err(err) => self.note(
+                    LineKind::Error,
+                    format!("Could not read what is set up: {err}"),
                 ),
             }
         }
@@ -493,6 +565,21 @@ impl LabApp {
                 Some(After::ReloadLists) => self.reload_lists(),
                 Some(After::ShortcutsCreated) => {
                     self.progress.shortcuts = true;
+                    self.save_progress();
+                }
+                Some(After::AppLocker(mode)) => {
+                    self.progress.app_locker_mode = mode.to_string();
+                    // The rules allow RapidTyping only when it was installed at this moment.
+                    self.progress.app_locker_has_rapid_typing =
+                        self.cfg.rapid_typing_exe().is_file();
+                    self.save_progress();
+                }
+                Some(After::WebFilter(mode)) => {
+                    self.progress.web_filter_mode = mode.to_string();
+                    self.save_progress();
+                }
+                Some(After::RapidTyping) => {
+                    self.progress.rapid_typing_protected = file_stamp(&self.cfg.rapid_typing_exe());
                     self.save_progress();
                 }
                 None => {}
@@ -641,6 +728,37 @@ impl LabApp {
         }
     }
 
+    /// Warns that the settings on screen are not the ones the scripts use.
+    fn unsaved_banner(&mut self, ui: &mut egui::Ui) {
+        if !self.settings_unsaved() {
+            return;
+        }
+        let text = if self.saved_cfg.is_some() {
+            "Settings changed but not saved. The setup steps and the PCs still use the saved \
+             settings until you save."
+        } else {
+            "The settings are not saved yet. Save them before you run a setup step."
+        };
+        theme::callout(ui, theme::Tone::Warning, text);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if theme::primary_button(ui, true, "Save settings") {
+                tabs::save_settings(self);
+            }
+            if self.saved_cfg.is_some() && theme::button(ui, true, "Undo the changes") {
+                self.undo_settings();
+                self.note(LineKind::Info, "Settings put back as they were saved.");
+            }
+            if self.tab != Tab::Settings
+                && !self.wizard.open
+                && theme::button(ui, true, "Show the settings")
+            {
+                self.tab = Tab::Settings;
+            }
+        });
+        ui.add_space(12.0);
+    }
+
     fn log_window(&mut self, ctx: &egui::Context) {
         let Some((title, text)) = self.log_view.as_ref() else {
             return;
@@ -730,6 +848,10 @@ impl eframe::App for LabApp {
                             .show(ui, |ui| {
                                 // Long lines are hard to read: keep pages to a comfortable width.
                                 ui.set_max_width(ui.available_width().min(MAX_PAGE_WIDTH));
+                                // The wizard's first pages edit the settings; Install saves them.
+                                if !wizard || wizard::page_after_install(&self.progress) {
+                                    self.unsaved_banner(ui);
+                                }
                                 if wizard {
                                     wizard::page(self, ui);
                                 } else {
@@ -760,6 +882,19 @@ impl LabApp {
             Tab::Help => help::page(self, ui),
         }
     }
+}
+
+/// Size and change time of a file, to notice later that it was replaced; empty when missing.
+pub fn file_stamp(path: &Path) -> String {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return String::new();
+    };
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    format!("{}-{modified}", meta.len())
 }
 
 /// One row of the sidebar navigation. Returns true when clicked.
