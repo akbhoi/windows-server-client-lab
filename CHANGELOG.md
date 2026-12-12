@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: LibreOffice never installed on the PCs ("Installer finished but "LibreOffice*" is not in
+  Installed apps"). With `REMOVE=gm_o_Onlineupdate` and no `ADDLOCAL`, Windows Installer selects no
+  features on a first install, reports success and keeps nothing. The default LibreOffice line now
+  has `ADDLOCAL=ALL`, and `Invoke-LabStartup.ps1` adds `ADDLOCAL=ALL` to any .msi whose arguments
+  have `REMOVE=` without a list of features to add, so an existing `software.json` works unchanged.
+
 ## 1.7.1 — 2026-12-12
 
 - Fixed: on a PC with Apache NetBeans, every software check at startup failed with

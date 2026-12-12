@@ -347,6 +347,12 @@ function Install-App {
     $arguments = Expand-LabText $App.Args
 
     if ($installer -like '*.msi') {
+        # Windows Installer rule: once REMOVE= (or another feature list) is given, no other feature is
+        # chosen by default, so a first install with only REMOVE=... installs nothing and still reports
+        # success (seen with LibreOffice). Ask for all features unless the list already says what to add.
+        if ($arguments -match '(^|\s)REMOVE=' -and $arguments -notmatch '(^|\s)(ADDLOCAL|ADDDEFAULT|ADDSOURCE|ADVERTISE)=') {
+            $arguments = 'ADDLOCAL=ALL ' + $arguments
+        }
         $code = Invoke-Checked -FilePath (Join-Path $env:WINDIR 'System32\msiexec.exe') `
             -Arguments ('/i "{0}" {1}' -f $installer, $arguments)
     }
@@ -359,7 +365,7 @@ function Install-App {
 
     $now = Get-BestVersion -Match $App.Match
     if (-not $now) {
-        throw ('Installer finished but "{0}" is not in Installed apps. Check the Match pattern.' -f $App.Match)
+        throw ('Installer finished but "{0}" is not in Installed apps. Check the Match pattern, and that the installer arguments do not leave everything out.' -f $App.Match)
     }
     if ($now -lt $wanted) {
         Write-Log ('WARNING  {0}: installed {1} but the wanted version is {2}. Correct the version, or it reinstalls at every start.' -f $App.Name, $now, $wanted)
