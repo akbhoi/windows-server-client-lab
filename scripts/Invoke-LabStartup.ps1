@@ -172,11 +172,26 @@ function Lock-WifiNetwork {
 
 function Disable-Bluetooth {
     # Turns Bluetooth off for good: Group Policy cannot stop a standard user from pairing devices.
-    # Get-PnpDevice -Class errors when nothing matches, so filter afterwards.
-    $devices = @(Get-PnpDevice -PresentOnly | Where-Object { $_.Class -eq 'Bluetooth' -and $_.Status -eq 'OK' })
+    # Get-PnpDevice -Class errors when nothing matches, so filter afterwards. The child devices
+    # (BTH*, e.g. enumerators and paired devices) go first: once the radio is off they vanish, and
+    # some of them refuse to be turned off on their own ("Generic failure"). A device that is still
+    # on afterwards is a WARNING, not an error: with the Bluetooth service disabled below, nothing
+    # new can be paired.
+    $devices = @(Get-PnpDevice -PresentOnly | Where-Object { $_.Class -eq 'Bluetooth' -and $_.Status -eq 'OK' } |
+        Sort-Object -Property @{ Expression = { -not ([string]$_.InstanceId).StartsWith('BTH', [StringComparison]::OrdinalIgnoreCase) } })
     foreach ($device in $devices) {
-        Disable-PnpDevice -InstanceId $device.InstanceId -Confirm:$false
-        Write-Log ('BLUETOOTH turned off: {0}' -f $device.FriendlyName)
+        try {
+            Disable-PnpDevice -InstanceId $device.InstanceId -Confirm:$false
+            Write-Log ('BLUETOOTH turned off: {0}' -f $device.FriendlyName)
+        }
+        catch {
+            $message = $_.Exception.Message
+            $still = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -eq $device.InstanceId -and $_.Status -eq 'OK' })
+            if ($still.Count -gt 0) {
+                Write-Log ('WARNING  Bluetooth: could not turn off "{0}": {1}' -f $device.FriendlyName, $message)
+            }
+            # Otherwise the device went away or off together with its parent radio; nothing to report.
+        }
     }
     $service = @(Get-Service | Where-Object Name -eq 'bthserv') | Select-Object -First 1
     if ($service) {
@@ -215,19 +230,56 @@ function ConvertTo-Version {
     return [version]($parts -join '.')
 }
 
+function Get-RegistryValue {
+    # One value of an open registry key, or $null when it is missing or its data cannot be read.
+    param([Parameter(Mandatory)][Microsoft.Win32.RegistryKey]$Key, [Parameter(Mandatory)][string]$Name)
+    try { return $Key.GetValue($Name) }
+    catch {
+        # Expected for values an installer wrote with broken data; the value is treated as missing.
+        return $null
+    }
+}
+
 function Get-InstalledApp {
+    # Reads the uninstall keys with .NET, value by value, instead of Get-ItemProperty. The Apache
+    # NetBeans installer writes "NoModify" as a REG_DWORD with invalid data (NetBeans bug 251538);
+    # Get-ItemProperty then fails with "Specified cast is not valid", which stopped every software
+    # check on a PC once NetBeans was installed. Only the values used here are read.
     param([Parameter(Mandatory)][string]$Match)
-    $roots = @(
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
-        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+    $paths = @(
+        'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+        'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
     )
-    foreach ($root in $roots) {
-        if (-not (Test-Path -LiteralPath $root)) { continue }
-        foreach ($key in Get-ChildItem -LiteralPath $root) {
-            $props = Get-ItemProperty -LiteralPath $key.PSPath
-            if ($props.DisplayName -like $Match) { $props }
+    $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        foreach ($path in $paths) {
+            $root = $hklm.OpenSubKey($path)
+            if (-not $root) { continue }
+            try {
+                foreach ($name in $root.GetSubKeyNames()) {
+                    $key = $root.OpenSubKey($name)
+                    if (-not $key) { continue }
+                    try {
+                        $displayName = [string](Get-RegistryValue -Key $key -Name 'DisplayName')
+                        if ($displayName -and $displayName -like $Match) {
+                            [pscustomobject]@{
+                                PSChildName          = $name
+                                DisplayName          = $displayName
+                                DisplayVersion       = [string](Get-RegistryValue -Key $key -Name 'DisplayVersion')
+                                WindowsInstaller     = Get-RegistryValue -Key $key -Name 'WindowsInstaller'
+                                QuietUninstallString = [string](Get-RegistryValue -Key $key -Name 'QuietUninstallString')
+                                UninstallString      = [string](Get-RegistryValue -Key $key -Name 'UninstallString')
+                            }
+                        }
+                    }
+                    finally { $key.Close() }
+                }
+            }
+            finally { $root.Close() }
         }
     }
+    finally { $hklm.Close() }
 }
 
 function Invoke-Checked {
