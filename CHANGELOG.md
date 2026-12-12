@@ -25,6 +25,10 @@
   button under step 8): AD schema extension, self-permission on Lab-Computers, policy with a new
   password every 30 days and 24 hours after use. The PCs page shows a PC's current password
   (`Get-LabAdminPassword.ps1`, on screen only).
+- New: **List / Remove local accounts** on the PCs page (`Invoke-LabLocalAccounts.ps1 -Mode
+  List|Remove`): removes every local account except the built-in Administrator, Guest,
+  DefaultAccount and WDAGUtilityAccount (by SID 500/501/503/504). Typing DELETE confirms; a PC
+  without a LAPS password in AD is skipped; profile folders stay.
 - New: the web filter's allow-list always lets through the Microsoft Defender update and cloud
   protection sites (`$RequiredSites` in `Set-LabWebFilter.ps1`), also with an older
   `AllowedSites.txt`; the default list names them too.

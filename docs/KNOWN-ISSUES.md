@@ -46,6 +46,7 @@ Redistributable, no graphics driver).
 | Wake-on-LAN | `Get-LabStatus.ps1` fills `Config\pc-mac.json`; `Start-LabPCs.ps1` switches a PC on from full shutdown (needs BIOS Wake-on-LAN on, ErP/deep sleep off, cable). The startup script's NIC keywords (`*WakeOnMagicPacket`, `S5WakeOnLan`, `EnablePME`) and `Set-NetAdapterPowerManagement -NoRestart` on the real cards. Only the broadcast address, the magic packet and the MAC table ran (PowerShell 7.5 on Linux, mocked cmdlets) | `Start-LabPCs.ps1`, `Invoke-LabStartup.ps1` `Enable-WakeOnLan` |
 | Security policies | After step 8, on a PC: `gpresult /r`; firewall on for all profiles and "Lab - Veyon from server" present (`Get-NetFirewallRule -PolicyStore RSOP`); Veyon Master still reaches every PC; `HiberbootEnabled` 0; `Get-DeliveryOptimizationStatus` shows LAN peers after an update round; Defender `Get-MpPreference` (PUA on); no NetBIOS (`nbtstat -n` empty) and the PCs still find SERVER01. `EnableNetbios` needs Windows 11 22H2 or later. Not executed | `Invoke-LabSetup.ps1` `Set-LabComputerSecurity`, `Set-LabFirewall` |
 | Windows LAPS | `-Step Laps` as the domain Administrator (Schema Admins); `Update-LapsADSchema -Confirm:$false` runs without a prompt; after a restart `Get-LapsADPassword LAB-01 -AsPlainText` returns a password; automatic account management (Windows 11 24H2+) enables the built-in Administrator. Not executed | `Invoke-LabSetup.ps1` `Invoke-Laps`, `Get-LabAdminPassword.ps1` |
+| Remove local accounts | `-Mode List` then `-Mode Remove` on LAB-01: only the account made at Windows install goes; built-in Administrator, Guest, DefaultAccount and WDAGUtilityAccount stay; a PC without a LAPS entry is skipped (`Get-LapsADPassword` without `-AsPlainText` returns `PasswordUpdateTime`). Not executed | `Invoke-LabLocalAccounts.ps1` |
 | Defender updates with the allow-list | Definitions update while the allow-list is on (`Update-MpSignature`, `Get-MpComputerStatus` AntivirusSignatureLastUpdated). Some fallbacks use www.microsoft.com, which is not allowed. Only the list merge ran (PowerShell 7.5 on Linux) | `Set-LabWebFilter.ps1` `$RequiredSites` |
 
 ## Unverified details noted in review (low risk, not changed)
@@ -63,7 +64,7 @@ Redistributable, no graphics driver).
 - BIOS/UEFI: an administrator password, boot from USB and network off, Wake-on-LAN (or "Power on
   by PCI-E/LAN") on, ErP / deep sleep off. Without these, Power on cannot switch the PC on.
 - Local administrator accounts made when Windows was installed: LAPS manages only the built-in
-  Administrator, so remove those accounts or give each PC its own password.
+  Administrator: remove those accounts with "Remove local accounts" on the PCs page (after LAPS).
 
 ## Not built yet / ideas
 

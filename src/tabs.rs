@@ -1220,6 +1220,35 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
                 );
             }
         }
+        let label = format!("List local accounts ({})", selected.len());
+        if theme::button(ui, !busy && !selected.is_empty(), &label) {
+            let args = format!("-Mode List {}", names_arg(&selected));
+            let task = app.script_task(
+                "Local accounts",
+                "Invoke-LabLocalAccounts.ps1",
+                args.trim_end(),
+            );
+            app.start(task);
+        }
+        let label = format!("Remove local accounts ({})", selected.len());
+        if theme::danger_button(ui, !busy && !selected.is_empty(), &label) {
+            let args = format!("-Mode Remove {}", names_arg(&selected));
+            let task = app.script_task(
+                "Remove local accounts",
+                "Invoke-LabLocalAccounts.ps1",
+                args.trim_end(),
+            );
+            app.ask(
+                "Remove the extra local accounts?",
+                &pcs_label("Remove accounts on", selected.len()),
+                "Every local account except the built-in Administrator, Guest and the Windows \
+                 system accounts is deleted, for example one made when Windows was installed. \
+                 Their folders in C:\\Users stay. A PC without a LAPS Administrator password yet \
+                 is skipped. Press List local accounts first to see what goes.",
+                Some("DELETE"),
+                task,
+            );
+        }
     });
     theme::hint(
         ui,

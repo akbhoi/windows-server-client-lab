@@ -179,6 +179,10 @@ pub const SCRIPTS: &[(&str, &str)] = &[
         "Get-LabAdminPassword.ps1",
         include_str!("../scripts/Get-LabAdminPassword.ps1"),
     ),
+    (
+        "Invoke-LabLocalAccounts.ps1",
+        include_str!("../scripts/Invoke-LabLocalAccounts.ps1"),
+    ),
 ];
 
 /// The scripts in the join kit (`<SoftwareRoot>\JoinPC`), run by hand on each student PC.
