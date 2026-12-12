@@ -11,15 +11,16 @@
                       Needs $env:LAB_DSRM_PASSWORD.
       Network       - DNS forwarders (internet look-ups). The lab has no DHCP server of its own:
                       every PC gets a fixed address from Join-LabPC.ps1.
-      Accounts      - organisational units, groups, the labadmin and student accounts.
+      Accounts      - organisational units, groups (incl. Lab Teachers), the labadmin and student accounts.
                       Needs $env:LAB_ADMIN_PASSWORD and $env:LAB_STUDENT_PASSWORD.
       Shares        - folders and shares on the data drive.
       GroupPolicy   - creates or updates all lab Group Policy objects (backs up all GPOs first).
                       Needs $env:LAB_STUDENT_PASSWORD (for automatic sign-in).
       EdgeAllowList - Edge: block every site except Config\AllowedSites.txt (matches the AllowList filter).
       EdgeOpen      - Edge: remove the block-all and allow lists (matches the BlockList and Off filter).
-      Veyon         - creates the Veyon key pair, lets the admin account read the private key
-                      (for Veyon Master) and exports public key and configuration to the share.
+      Veyon         - creates the Veyon key pair, lets the group Lab Teachers (with the admin
+                      account) read the private key for Veyon Master, and exports the public
+                      key and configuration to the share.
       VeyonComputers- adds every lab PC (name and fixed address from lab.json) to Veyon Master.
       Office        - writes Office\configuration.xml and downloads Office to the share.
                       Uses $env:LAB_OFFICE_KEY (MAK key; empty = KMS activation).
@@ -188,6 +189,7 @@ function Invoke-Accounts {
         Write-Host ('Account {0} exists - password updated.' -f $admin)
     }
     Add-ADGroupMember -Identity 'Domain Admins' -Members $admin
+    Set-LabTeacherGroup -UsersOu $usersOu
 
     $student = [string]$Lab.StudentUser
     $studentPw = ConvertTo-SecureString (Get-RequiredSecret 'LAB_STUDENT_PASSWORD') -AsPlainText -Force
@@ -597,6 +599,21 @@ function Invoke-GroupPolicy {
 }
 
 # ---------------------------------------------------------------------------- Veyon
+# Members may read the Veyon private key. A plain group on purpose: UAC removes Administrators and
+# Domain Admins from the token of a program started without "Run as administrator" (Veyon Master),
+# but keeps this one. LAB\student, who signs in on the server when it is a student seat, is not in it.
+$TeacherGroup = 'Lab Teachers'
+
+function Set-LabTeacherGroup {
+    param([Parameter(Mandatory)][string]$UsersOu)
+    Import-Module ActiveDirectory
+    if (@(Get-ADGroup -Filter ('Name -eq "{0}"' -f $TeacherGroup)).Count -eq 0) {
+        New-ADGroup -Name $TeacherGroup -GroupScope Global -Path $UsersOu
+        Write-Host ('Group {0} created.' -f $TeacherGroup)
+    }
+    Add-ADGroupMember -Identity $TeacherGroup -Members ([string]$Lab.AdminUser)
+}
+
 function Get-VeyonCli {
     $cli = Join-Path $env:ProgramFiles 'Veyon\veyon-cli.exe'
     if (-not (Test-Path -LiteralPath $cli)) { throw 'Veyon is not installed on this server. Run the Veyon installer first (full install, with Master).' }
@@ -620,13 +637,14 @@ function Invoke-Veyon {
         $null = Invoke-VeyonCli -Arguments @('authkeys', 'create', 'teacher')
         Write-Host 'Veyon key pair "teacher" created.'
     }
-    # Veyon lets only Administrators read a new private key. Veyon Master runs without elevation,
-    # and UAC filters the Administrators and Domain Admins groups out of that token, so Master finds
-    # no key. Give the admin account itself read access; not a group, because LAB\student signs in
-    # on this server when it is a student seat.
-    $owner = '{0}\{1}' -f [string]$Lab.NetBios, [string]$Lab.AdminUser
-    $null = Invoke-VeyonCli -Arguments @('authkeys', 'setaccessgroup', 'teacher/private', $owner)
-    Write-Host ('Veyon Master can read the private key when {0} is signed in (no "Run as administrator" needed).' -f $owner)
+    # Veyon lets only Administrators read a new private key, so Veyon Master (not elevated) found
+    # no key. Hand it to the teacher group; Set-LabTeacherGroup here too for servers set up before it.
+    Import-Module ActiveDirectory
+    Set-LabTeacherGroup -UsersOu ('OU=Lab-Users,OU=Lab,{0}' -f (Get-ADDomain).DistinguishedName)
+    $access = '{0}\{1}' -f [string]$Lab.NetBios, $TeacherGroup
+    $null = Invoke-VeyonCli -Arguments @('authkeys', 'setaccessgroup', 'teacher/private', $access)
+    Write-Host ('Members of {0} can use Veyon Master without "Run as administrator".' -f $access)
+    Write-Host ('If {0} was just added to the group, sign out and in again before opening Veyon Master.' -f [string]$Lab.AdminUser)
     $pem = Join-Path $folder 'teacher_public_key.pem'
     if (Test-Path -LiteralPath $pem) { Remove-Item -LiteralPath $pem -Force }
     $null = Invoke-VeyonCli -Arguments @('authkeys', 'export', 'teacher/public', $pem)
