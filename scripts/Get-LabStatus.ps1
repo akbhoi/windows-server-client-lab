@@ -2,7 +2,8 @@
 .SYNOPSIS
     Reports for every lab PC: online or not, its fixed IP address, the last line of its
     startup log with the problems of the last start, and the last line of its Windows Update
-    log. Used by Lab Manager's PCs tab.
+    log. Used by Lab Manager's PCs tab. Also records the MAC address of every PC that is
+    online in Config\pc-mac.json, for Wake-on-LAN (Start-LabPCs.ps1).
 
 .DESCRIPTION
     Prints a human-readable table, then one line starting with LABSTATUS: followed by the
@@ -70,6 +71,20 @@ $results = foreach ($pc in $pcs) {
         UpdateLog = $updateLine
     }
 }
+
+# Remember the MAC address of every PC that answered, so it can be switched on later
+# (Start-LabPCs.ps1, Wake-on-LAN). A failure here must not hide the status itself.
+try {
+    $macs = Get-LabMacTable
+    $neighbours = Get-LabNeighborMac
+    $changed = $false
+    foreach ($pc in @($results | Where-Object Online)) {
+        $mac = $neighbours[[string]$pc.Ip]
+        if ($mac -and $macs[$pc.Name] -ne $mac) { $macs[$pc.Name] = $mac; $changed = $true }
+    }
+    if ($changed) { Save-LabMacTable -Table $macs }
+}
+catch { Write-Warning ('MAC addresses for Wake-on-LAN not recorded: {0}' -f $_.Exception.Message) }
 
 $results | Format-Table Name, Online, Ip, LastLog -AutoSize | Out-String -Width 200 | Write-Host
 $online = @($results | Where-Object Online).Count

@@ -80,16 +80,45 @@ pub(crate) fn plain_task(title: &str, body: String) -> PendingTask {
     }
 }
 
-/// "Restart 5 PCs": the confirm button of a restart.
-fn restart_label(count: usize) -> String {
+/// "Restart 5 PCs": the confirm button of an action on PCs.
+fn pcs_label(verb: &str, count: usize) -> String {
     match count {
-        1 => "Restart 1 PC".to_string(),
-        n => format!("Restart {n} PCs"),
+        1 => format!("{verb} 1 PC"),
+        n => format!("{verb} {n} PCs"),
     }
 }
 
-const RESTART_WARNING: &str =
-    "Students see a 30-second warning. Anything not saved in Documents is lost.";
+/// What a PC action from the PCs page does: (script action, verb, question, warning).
+const PC_ACTIONS: [(&str, &str, &str, &str); 4] = [
+    (
+        "Restart",
+        "Restart",
+        "Restart the selected PCs now?",
+        "The PCs restart at once, without a warning to the students. Open programs are closed \
+         and anything not saved is lost.",
+    ),
+    (
+        "PowerOff",
+        "Power off",
+        "Power off the selected PCs now?",
+        "The PCs shut down at once, without a warning to the students. Open programs are closed \
+         and anything not saved is lost. Power on switches them on again.",
+    ),
+    (
+        "SignOut",
+        "Sign out",
+        "Sign the students out?",
+        "Open programs are closed and anything not saved is lost. The student is signed in \
+         again automatically with a fresh session.",
+    ),
+    (
+        "Lock",
+        "Lock",
+        "Lock the selected PCs?",
+        "The PCs show the sign-in screen; programs keep running. To open a PC again, type the \
+         student password on it, or restart it.",
+    ),
+];
 
 // =============================================================================== Setup
 /// Number of setup steps (cards "1" to "11").
@@ -474,9 +503,10 @@ fn step_8(app: &mut LabApp, ui: &mut Ui) {
         "Creates or updates all lab policies: automatic student sign-in, student restrictions, Edge \
          limited to the allowed sites (left open when the web filter is in block-list mode or \
          off), Documents kept in the student files folder, allowed programs \
-         (audit mode at first), the startup script, remote management and the server seat (or, \
-         for a dedicated server, no student sign-in on it). All existing policies are backed up \
-         first.",
+         (audit mode at first), the startup script, remote management, the firewall and other \
+         security settings, Windows Update (no restarts during lessons, updates shared between \
+         the PCs) and the server seat (or, for a dedicated server, no student sign-in on it). All \
+         existing policies are backed up first.",
         |ui| {
             let label = format!("Password of {} (from step 4):", app.cfg.student_user);
             password_field(ui, &label, &mut app.secrets.student);
@@ -505,6 +535,30 @@ fn step_8(app: &mut LabApp, ui: &mut Ui) {
                     "Write the policies",
                     "All existing Group Policy objects are backed up to GPO-Backups on the data drive \
                      first. Run this again whenever you change the student password.",
+                    None,
+                    task,
+                );
+            }
+            ui.add_space(theme::space::S);
+            theme::hint(
+                ui,
+                "Separate Administrator passwords (Windows LAPS): every PC gets its own random \
+                 password, changed every 30 days and 24 hours after it was used. Read it on the \
+                 PCs page. Run step 8 first.",
+            );
+            if theme::button(ui, !busy, "Turn on separate Administrator passwords") {
+                let task = app.script_task(
+                    "Separate Administrator passwords (LAPS)",
+                    "Invoke-LabSetup.ps1",
+                    "-Step Laps",
+                );
+                app.ask(
+                    "Turn on separate Administrator passwords?",
+                    "Turn on LAPS",
+                    "This adds the LAPS fields to Active Directory once (this cannot be undone, but \
+                     it changes nothing else) and sets the policy for the lab PCs. Each PC stores \
+                     its new password at its next restart. Other local administrator accounts \
+                     made when Windows was installed keep their old password.",
                     None,
                     task,
                 );
@@ -1126,7 +1180,7 @@ fn delete_files(app: &mut LabApp, selected: &[String], all: bool) {
 }
 
 fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if theme::primary_button(
             ui,
             !app.runner.query_busy(),
@@ -1146,22 +1200,32 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
         if theme::danger_button(ui, !busy && !selected.is_empty(), &files_label) {
             delete_files(app, &selected, all);
         }
-        let label = format!("Restart selected ({})", selected.len());
-        if theme::danger_button(ui, !busy && !selected.is_empty(), &label) {
-            let task = app.script_task(
-                "Restart selected PCs",
-                "Restart-LabPCs.ps1",
-                &names_arg(&selected),
-            );
-            app.ask(
-                "Restart the selected PCs?",
-                &restart_label(selected.len()),
-                RESTART_WARNING,
-                None,
-                task,
-            );
+        let label = format!("Power on ({})", selected.len());
+        if theme::button(ui, !busy && !selected.is_empty(), &label) {
+            let task = app.script_task("Power on PCs", "Start-LabPCs.ps1", &names_arg(&selected));
+            app.start(task);
+        }
+        for (action, verb, question, warning) in PC_ACTIONS {
+            let label = format!("{verb} ({})", selected.len());
+            if theme::danger_button(ui, !busy && !selected.is_empty(), &label) {
+                let args = format!("-Action {action} {}", names_arg(&selected));
+                let title = format!("{verb} PCs");
+                let task = app.script_task(&title, "Invoke-LabPcAction.ps1", args.trim_end());
+                app.ask(
+                    question,
+                    &pcs_label(verb, selected.len()),
+                    warning,
+                    None,
+                    task,
+                );
+            }
         }
     });
+    theme::hint(
+        ui,
+        "Power on works for PCs that were switched on at least once since Refresh status \
+         recorded their network card, with Wake-on-LAN on in their BIOS and a network cable.",
+    );
 }
 
 fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
@@ -1203,6 +1267,7 @@ fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
 fn pc_details(app: &mut LabApp, ui: &mut Ui, name: &str) {
     let status = app.pcs.iter().find(|p| p.name == name).cloned();
     let mut open_log = false;
+    let mut show_password = false;
     theme::card(ui, None, name, "", |ui| {
         match &status {
             None => theme::hint(ui, "Not checked yet: press Refresh status."),
@@ -1242,8 +1307,17 @@ fn pc_details(app: &mut LabApp, ui: &mut Ui, name: &str) {
             }
         }
         ui.add_space(theme::space::XS);
-        open_log = theme::button(ui, true, "Open the startup log");
+        ui.horizontal_wrapped(|ui| {
+            open_log = theme::button(ui, true, "Open the startup log");
+            show_password =
+                theme::button(ui, !app.runner.is_busy(), "Show the Administrator password");
+        });
     });
+    if show_password {
+        let args = names_arg(&[name.to_string()]);
+        let task = app.script_task("Administrator password", "Get-LabAdminPassword.ps1", &args);
+        app.start(task);
+    }
     if open_log {
         let path = Path::new(&app.cfg.log_root).join(format!("{name}.log"));
         let text = match config::read_text(&path) {

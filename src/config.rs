@@ -168,8 +168,16 @@ pub const SCRIPTS: &[(&str, &str)] = &[
         include_str!("../scripts/Get-LabSetupState.ps1"),
     ),
     (
-        "Restart-LabPCs.ps1",
-        include_str!("../scripts/Restart-LabPCs.ps1"),
+        "Invoke-LabPcAction.ps1",
+        include_str!("../scripts/Invoke-LabPcAction.ps1"),
+    ),
+    (
+        "Start-LabPCs.ps1",
+        include_str!("../scripts/Start-LabPCs.ps1"),
+    ),
+    (
+        "Get-LabAdminPassword.ps1",
+        include_str!("../scripts/Get-LabAdminPassword.ps1"),
     ),
 ];
 

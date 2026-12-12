@@ -42,6 +42,11 @@ Redistributable, no graphics driver).
 | Edge after step 8 | Run step 8 again with the web filter in block-list mode or off: Edge stays open (no `URLBlocklist`); with the allow-list on, or on the first run, Edge is limited to the allowed sites as before. Not executed | `Invoke-LabSetup.ps1` `Invoke-GroupPolicy`, `Test-LabPolicyKey` |
 | Startup problems on the PCs page | `Get-LabStatus.ps1` returns the ERROR/FATAL/WARNING lines of each PC's last start (`Problems`) and the last line of its Windows Update log (`UpdateLog`). Ran under PowerShell 7.7 on Linux against sample logs (the JSON is a unit test); not yet on Windows PowerShell 5.1 or against `\\SERVER01\Logs$` | `Get-LabStatus.ps1`, `tabs.rs` |
 | RapidTyping classroom | `-Step RapidTyping` before and after installing RapidTyping into `D:\RapidTyping` with "Multi-user installation"; icacls (`/inheritance:r`, `/remove:g` when the group has no entry yet, `(OI)(IO)M` + `(CI)(IO)M`, `/deny (WD,AD,WEA,WA,DE)` on each .exe/.dll); students can sign in to RapidTyping from `\\SERVER01\RapidTyping` and their results are saved there; AppLocker allows the UNC path rule (short and full server name) in enforce mode; no "Open File - Security Warning" when starting it from the share; shortcut on the PCs after a restart and on the server seat. **Biggest unknown:** where RapidTyping writes in multi-user mode. If it must create new files next to `RapidTyping.exe` (not only change existing ones or write into subfolders), students get "access denied" and the root folder needs `(OI)(CI)M` for them, which would let a student place a DLL that RapidTyping loads. Not executed anywhere | `Invoke-LabSetup.ps1` `Invoke-RapidTyping`, `New-LabAppLockerPolicy.ps1`, `Invoke-LabStartup.ps1` |
+| Power controls | `Invoke-LabPcAction.ps1`: Restart and Power off go down within 3 seconds and the task still reports each PC as done (if WinRM drops first, the PC shows as failed although it restarts); Sign out gives a fresh automatic sign-in (ForceAutoLogon); Lock (`tsdiscon`) shows the sign-in screen even with `DisableLockWorkstation`, and the student password opens it. Not executed | `Invoke-LabPcAction.ps1` |
+| Wake-on-LAN | `Get-LabStatus.ps1` fills `Config\pc-mac.json`; `Start-LabPCs.ps1` switches a PC on from full shutdown (needs BIOS Wake-on-LAN on, ErP/deep sleep off, cable). The startup script's NIC keywords (`*WakeOnMagicPacket`, `S5WakeOnLan`, `EnablePME`) and `Set-NetAdapterPowerManagement -NoRestart` on the real cards. Only the broadcast address, the magic packet and the MAC table ran (PowerShell 7.5 on Linux, mocked cmdlets) | `Start-LabPCs.ps1`, `Invoke-LabStartup.ps1` `Enable-WakeOnLan` |
+| Security policies | After step 8, on a PC: `gpresult /r`; firewall on for all profiles and "Lab - Veyon from server" present (`Get-NetFirewallRule -PolicyStore RSOP`); Veyon Master still reaches every PC; `HiberbootEnabled` 0; `Get-DeliveryOptimizationStatus` shows LAN peers after an update round; Defender `Get-MpPreference` (PUA on); no NetBIOS (`nbtstat -n` empty) and the PCs still find SERVER01. `EnableNetbios` needs Windows 11 22H2 or later. Not executed | `Invoke-LabSetup.ps1` `Set-LabComputerSecurity`, `Set-LabFirewall` |
+| Windows LAPS | `-Step Laps` as the domain Administrator (Schema Admins); `Update-LapsADSchema -Confirm:$false` runs without a prompt; after a restart `Get-LapsADPassword LAB-01 -AsPlainText` returns a password; automatic account management (Windows 11 24H2+) enables the built-in Administrator. Not executed | `Invoke-LabSetup.ps1` `Invoke-Laps`, `Get-LabAdminPassword.ps1` |
+| Defender updates with the allow-list | Definitions update while the allow-list is on (`Update-MpSignature`, `Get-MpComputerStatus` AntivirusSignatureLastUpdated). Some fallbacks use www.microsoft.com, which is not allowed. Only the list merge ran (PowerShell 7.5 on Linux) | `Set-LabWebFilter.ps1` `$RequiredSites` |
 
 ## Unverified details noted in review (low risk, not changed)
 
@@ -52,6 +57,13 @@ Redistributable, no graphics driver).
   (persistent) addresses and default routes first, like `Join-LabPC.ps1`. Not executed.
 - The auto-logon `DefaultPassword` is stored readable in SYSVOL (Group Policy Preferences). By
   design for the low-privilege student account; never reuse that password.
+
+## Set by hand on every PC (cannot be done from the server)
+
+- BIOS/UEFI: an administrator password, boot from USB and network off, Wake-on-LAN (or "Power on
+  by PCI-E/LAN") on, ErP / deep sleep off. Without these, Power on cannot switch the PC on.
+- Local administrator accounts made when Windows was installed: LAPS manages only the built-in
+  Administrator, so remove those accounts or give each PC its own password.
 
 ## Not built yet / ideas
 

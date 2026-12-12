@@ -21,6 +21,15 @@ cookielaw.org
 msftconnecttest.com
 msftncsi.com
 
-# --- Microsoft Defender virus-definition updates ---
+# --- Microsoft Defender virus-definition updates and cloud protection ---
+# (always allowed by the web filter, even if removed here)
 definitionupdates.microsoft.com
+go.microsoft.com
+download.microsoft.com
+update.microsoft.com
+delivery.mp.microsoft.com
 windowsupdate.com
+crl.microsoft.com
+wdcp.microsoft.com
+wdcpalt.microsoft.com
+wd.microsoft.com

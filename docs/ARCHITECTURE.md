@@ -93,14 +93,16 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 
 | Script | Runs on | Purpose |
 |---|---|---|
-| `LabCommon.ps1` | — | `Get-LabConfig`, `Get-LabPcNames`, `Write-LabRemoteError` |
-| `Invoke-LabSetup.ps1 -Step …` | server | ListAdapters, ServerBasics, Domain, Network, Accounts, Shares, GroupPolicy, EdgeAllowList, EdgeOpen, Veyon, VeyonComputers, Office, RapidTyping, LabComputers (moves LAB-NN computer objects into Lab-Computers) |
+| `LabCommon.ps1` | — | `Get-LabConfig`, `Get-LabPcNames`, `Write-LabRemoteError`, `Get-LabMacTable`/`Save-LabMacTable`, `Get-LabNeighborMac` |
+| `Invoke-LabSetup.ps1 -Step …` | server | ListAdapters, ServerBasics, Domain, Network, Accounts, Shares, GroupPolicy, EdgeAllowList, EdgeOpen, Veyon, VeyonComputers, Office, RapidTyping, LabComputers (moves LAB-NN computer objects into Lab-Computers), Laps (schema, self-permission, LAPS policy in Lab - Computer Settings) |
 | `Invoke-LabStartup.ps1` | each PC (GPO startup, SYSTEM) | profile reset, AppIDSvc, student files + desktop shortcuts, wallpaper copy, Wi-Fi allow filters (saved networks + deny-all, marker `C:\ProgramData\Lab\wifi-allowed.txt`), Bluetooth off, software |
 | `New-LabAppLockerPolicy.ps1 -Mode Audit\|Enforce` | server | builds AppLocker XML, `Set-AppLockerPolicy -Ldap` into "Lab - AppLocker" |
 | `Set-LabWebFilter.ps1 -Mode AllowList\|BlockList\|Off\|Show` | server | DNS query resolution policy for the lab client subnets; `Show` ends with `LABFILTER:{json}` (`TaskKind::Filter`) |
 | `Get-LabStatus.ps1` | server | async ping, fixed IP (`Get-LabPcIp`), last log line, ERROR/FATAL/WARNING lines of the last start (`Problems`), last Windows Update log line (`UpdateLog`) → `LABSTATUS:` JSON |
 | `Get-LabSetupState.ps1` | server | read-only: which setup steps are done on this server (also those run by hand) and which lab PCs joined outside Lab-Computers → `LABCHECK:` JSON (`TaskKind::Check`). The app only adds ticks from it, never removes them |
-| `Restart-LabPCs.ps1`, `Clear-LabStudentFiles.ps1`, `Start-LabWindowsUpdate.ps1` | server → PCs via WinRM | maintenance |
+| `Invoke-LabPcAction.ps1 -Action Restart\|PowerOff\|SignOut\|Lock`, `Clear-LabStudentFiles.ps1`, `Start-LabWindowsUpdate.ps1` | server → PCs via WinRM | maintenance; restart/power off are forced (`shutdown /f /t 3`), sign out/lock use the sessions of the PC's `explorer.exe` processes (`logoff`, `tsdiscon`) |
+| `Start-LabPCs.ps1` | server | Wake-on-LAN: magic packets from `ServerIp` to the lab broadcast and 255.255.255.255 (UDP 9 and 7), MACs from `Config\pc-mac.json` (written by `Get-LabStatus.ps1` from the neighbour table) |
+| `Get-LabAdminPassword.ps1 -ComputerName` | server | `Get-LapsADPassword -AsPlainText`, printed only |
 | `Install-LabAdGuard.ps1 -Step Install\|Status\|Remove` | server | second address `AdGuardIp` (SkipAsSource), Windows DNS listens on `ServerIp` only, AdGuard Home service (zip from `<SoftwareRoot>\AdGuard` or GitHub latest + `checksums.txt`), first-run API (web 127.0.0.1:3000, DNS `AdGuardIp:53`), upstream = `DnsForwarders`, rate limit 0, Windows DNS forwarder = AdGuard without root hints. Password only from `LAB_ADGUARD_PASSWORD` |
 | `Import-LabInstaller.ps1 -Source <file> -Destination <path in share> [-WithFolder]` | server | copies an installer into the share (temp + rename, robocopy of its folder with `-WithFolder`), previous one to `<SoftwareRoot>\Previous`, reads MSI ProductVersion/ProductName (WindowsInstaller COM) or the exe version; prints `LABINSTALLER:{json}` |
 | `Set-LabWallpaper.ps1 [-Style Fill\|Fit\|Stretch\|Center] [-Remove]` | server | Desktop Wallpaper policy (`Wallpaper`, `WallpaperStyle`) in Lab - Student Restrictions, local copy for the server seat (only when `ServerIsStudentSeat`) |

@@ -7,7 +7,7 @@ Management console**.
 | Tab | What you do there |
 |---|---|
 | **Setup wizard** | Steps 1–11 from the setup guide, one page each: server name and IP, domain, DNS, accounts, shares, MySQL, Veyon, all Group Policy, joining PCs (with a fixed address each), Office later, optional RapidTyping classroom install. |
-| **PCs** | See which PCs are on (refreshed every minute while the page is open), their IP and the last line of their startup log; restart selected PCs or delete their student files; read a PC's startup log. |
+| **PCs** | See which PCs are on (refreshed every minute while the page is open), their IP and the last line of their startup log; power selected PCs on (Wake-on-LAN) or off, restart, sign out or lock them, or delete their student files; read a PC's startup log and its Administrator password (LAPS). |
 | **Software** | Add, update, pause or remove programs on all PCs: choose a downloaded installer and Lab Manager copies it into the server share and sets its version. |
 | **Allowed programs** | The folders students may run programs from and the Windows tools they may not open; apply in Audit or Enforce mode. |
 | **Websites** | Add or remove sites with a check for duplicates; see and switch the lab-wide web filter (allow-list, block-list, off), then apply your changes with one button. |

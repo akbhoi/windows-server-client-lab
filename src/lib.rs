@@ -1581,11 +1581,15 @@ mod tests {
             ""
         )));
         // A read-only kind with any other script.
-        assert!(!read_only(&task(TaskKind::Query, "Restart-LabPCs.ps1", "")));
+        assert!(!read_only(&task(
+            TaskKind::Query,
+            "Invoke-LabPcAction.ps1",
+            ""
+        )));
         // Two commands in one body.
         let mut two = task(TaskKind::Status, "Get-LabStatus.ps1", "");
         two.body
-            .push_str("\n& 'D:\\Software\\Scripts\\Restart-LabPCs.ps1'");
+            .push_str("\n& 'D:\\Software\\Scripts\\Invoke-LabPcAction.ps1'");
         assert!(!read_only(&two));
         // Secrets or follow-up work mean it is not a plain read.
         let mut secret = task(TaskKind::Query, "Install-LabAdGuard.ps1", "-Step Status");
