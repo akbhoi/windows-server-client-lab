@@ -36,7 +36,7 @@
       "Match": "MySQL Workbench*",
       "Version": "0",
       "File": "MySQL\\mysql-workbench.msi",
-      "Args": "/qn /norestart",
+      "Args": "/qn /norestart ALLUSERS=1",
       "AfterFile": "",
       "AfterArgs": ""
     },

@@ -350,9 +350,40 @@ function Get-BestVersion {
         Sort-Object -Descending | Select-Object -First 1
 }
 
+function Test-PerUserProduct {
+    # True when Windows Installer product $Code is installed per-user (here: for the SYSTEM account
+    # that runs this script) instead of per-machine. AssignmentType 0 = per-user, 1 = per-machine.
+    param([Parameter(Mandatory)][string]$Code)
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    try {
+        $type = $installer.GetType().InvokeMember('ProductInfo', [Reflection.BindingFlags]::GetProperty,
+            $null, $installer, @($Code, 'AssignmentType'))
+    }
+    catch {
+        # Expected when the uninstall key name is not a product code Windows Installer knows.
+        return $false
+    }
+    return ([string]$type -eq '0')
+}
+
+function Remove-PerUserCopy {
+    # An .msi installed without ALLUSERS=1 may install for the SYSTEM account only: registered, but
+    # its files sit in SYSTEM's own profile and no one else sees it (seen with MySQL Workbench).
+    # Such a copy is removed so the app is installed again for everyone.
+    param([Parameter(Mandatory)]$App)
+    foreach ($entry in @(Get-InstalledApp -Match $App.Match)) {
+        if ($entry.WindowsInstaller -ne 1 -or $entry.PSChildName -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { continue }
+        if (-not (Test-PerUserProduct -Code $entry.PSChildName)) { continue }
+        Write-Log ('REMOVE   {0}: installed for the SYSTEM account only; installing it again for all users' -f $entry.DisplayName)
+        $null = Invoke-Checked -FilePath (Join-Path $env:WINDIR 'System32\msiexec.exe') `
+            -Arguments ('/x {0} /qn /norestart' -f $entry.PSChildName)
+    }
+}
+
 function Install-App {
     param([Parameter(Mandatory)]$App)
     if (-not $App.Enabled) { Write-Log ('SKIP     {0} (switched off in the software list)' -f $App.Name); return }
+    if ($App.File -like '*.msi') { Remove-PerUserCopy -App $App }
     $wanted = ConvertTo-Version $App.Version
     $have = Get-BestVersion -Match $App.Match
     if ($have) {
@@ -373,6 +404,11 @@ function Install-App {
         # success (seen with LibreOffice). Ask for all features unless the list already says what to add.
         if ($arguments -match '(^|\s)REMOVE=' -and $arguments -notmatch '(^|\s)(ADDLOCAL|ADDDEFAULT|ADDSOURCE|ADVERTISE)=') {
             $arguments = 'ADDLOCAL=ALL ' + $arguments
+        }
+        # Lab software is for every user: without ALLUSERS=1 a dual-mode .msi installs for the
+        # SYSTEM account only (into its own profile), which no student can see.
+        if ($arguments -notmatch '(^|\s)ALLUSERS=') {
+            $arguments = 'ALLUSERS=1 ' + $arguments
         }
         $code = Invoke-Checked -FilePath (Join-Path $env:WINDIR 'System32\msiexec.exe') `
             -Arguments ('/i "{0}" {1}' -f $installer, $arguments)
