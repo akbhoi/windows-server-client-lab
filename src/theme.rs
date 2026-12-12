@@ -1,8 +1,10 @@
 //! The look of Lab Manager: colours, fonts and the few styled widgets the tabs share.
 //!
-//! A calm "school register" palette: cool paper background, white cards, an ink-blue
-//! sidebar and one exercise-book blue for the main action on each card. Red is kept for
-//! actions that delete, restart or open up the lab.
+//! The design comes from a Google Stitch design system ("Lab Manager"): a light, flat look
+//! with a white sidebar, a cool grey page, white cards with a thin border, and one blue for
+//! the main action on each card. Red is kept for actions that delete, restart or open up the
+//! lab: outlined on the page, filled only in the confirmation dialog. Every text colour
+//! reaches a 4.5:1 contrast on its background.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
@@ -11,38 +13,42 @@ use eframe::egui::{
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub const INK: Color32 = Color32::from_rgb(0x1B, 0x25, 0x33);
-pub const MUTED: Color32 = Color32::from_rgb(0x5B, 0x68, 0x78);
-pub const PAPER: Color32 = Color32::from_rgb(0xF2, 0xF5, 0xF9);
+pub const INK: Color32 = Color32::from_rgb(0x0F, 0x17, 0x2A);
+pub const MUTED: Color32 = Color32::from_rgb(0x64, 0x74, 0x8B);
+pub const PAPER: Color32 = Color32::from_rgb(0xF6, 0xF7, 0xF9);
 pub const CARD: Color32 = Color32::WHITE;
-pub const LINE: Color32 = Color32::from_rgb(0xD8, 0xDF, 0xE9);
-pub const NAVY: Color32 = Color32::from_rgb(0x1F, 0x3A, 0x5F);
-pub const NAVY_HOVER: Color32 = Color32::from_rgb(0x29, 0x48, 0x72);
-pub const NAVY_SELECTED: Color32 = Color32::from_rgb(0x33, 0x56, 0x86);
-pub const NAVY_TEXT: Color32 = Color32::from_rgb(0xE8, 0xEE, 0xF6);
-pub const NAVY_MUTED: Color32 = Color32::from_rgb(0x9F, 0xB2, 0xCB);
-pub const ACCENT: Color32 = Color32::from_rgb(0x2F, 0x5D, 0xA8);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(0xE3, 0xEB, 0xF7);
-pub const GREEN: Color32 = Color32::from_rgb(0x22, 0x7A, 0x4C);
-pub const GREEN_SOFT: Color32 = Color32::from_rgb(0xDF, 0xF1, 0xE6);
-pub const RED: Color32 = Color32::from_rgb(0xB3, 0x38, 0x2C);
-pub const RED_SOFT: Color32 = Color32::from_rgb(0xF8, 0xE2, 0xDF);
-pub const AMBER: Color32 = Color32::from_rgb(0x8A, 0x5A, 0x0B);
-pub const AMBER_SOFT: Color32 = Color32::from_rgb(0xFB, 0xF0, 0xD8);
-pub const CONSOLE: Color32 = Color32::from_rgb(0x16, 0x20, 0x2C);
-pub const CONSOLE_TEXT: Color32 = Color32::from_rgb(0xD3, 0xDC, 0xE7);
-pub const CONSOLE_ERROR: Color32 = Color32::from_rgb(0xFF, 0x8F, 0x85);
-pub const CONSOLE_WARNING: Color32 = Color32::from_rgb(0xF2, 0xC3, 0x6B);
-pub const CONSOLE_SUCCESS: Color32 = Color32::from_rgb(0x82, 0xD6, 0xA4);
+pub const LINE: Color32 = Color32::from_rgb(0xE2, 0xE8, 0xF0);
+/// Border of buttons and fields: a little stronger than the card border.
+pub const LINE_STRONG: Color32 = Color32::from_rgb(0xCB, 0xD5, 0xE1);
+/// Quiet fills: hovered rows, the track of a segmented switch or a progress bar.
+pub const SUBTLE: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
+pub const SIDE: Color32 = Color32::WHITE;
+pub const SIDE_TEXT: Color32 = Color32::from_rgb(0x47, 0x55, 0x69);
+pub const SIDE_MUTED: Color32 = Color32::from_rgb(0x7C, 0x8A, 0x9E);
+pub const ACCENT: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x1D, 0x4E, 0xD8);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgb(0xEA, 0xF0, 0xFD);
+pub const GREEN: Color32 = Color32::from_rgb(0x15, 0x80, 0x3D);
+pub const GREEN_SOFT: Color32 = Color32::from_rgb(0xDC, 0xFC, 0xE7);
+pub const RED: Color32 = Color32::from_rgb(0xC5, 0x22, 0x22);
+pub const RED_HOVER: Color32 = Color32::from_rgb(0xA8, 0x1B, 0x1B);
+pub const RED_SOFT: Color32 = Color32::from_rgb(0xFE, 0xE2, 0xE2);
+pub const AMBER: Color32 = Color32::from_rgb(0xB4, 0x53, 0x09);
+pub const AMBER_SOFT: Color32 = Color32::from_rgb(0xFE, 0xF3, 0xC7);
+pub const CONSOLE: Color32 = Color32::from_rgb(0x0F, 0x17, 0x2A);
+pub const CONSOLE_TEXT: Color32 = Color32::from_rgb(0xCB, 0xD5, 0xE1);
+pub const CONSOLE_ERROR: Color32 = Color32::from_rgb(0xFC, 0xA5, 0xA5);
+pub const CONSOLE_WARNING: Color32 = Color32::from_rgb(0xFC, 0xD3, 0x4D);
+pub const CONSOLE_SUCCESS: Color32 = Color32::from_rgb(0x86, 0xEF, 0xAC);
 
 /// The type scale: every text size in the app is one of these.
 pub mod text {
     /// Page titles.
-    pub const TITLE: f32 = 24.0;
+    pub const TITLE: f32 = 26.0;
     /// Dialog titles and the app name in the sidebar.
     pub const HEADING: f32 = 19.0;
     /// Card titles.
-    pub const SECTION: f32 = 17.0;
+    pub const SECTION: f32 = 16.0;
     pub const BODY: f32 = 14.5;
     /// Hints, pills and notes.
     pub const SMALL: f32 = 12.5;
@@ -56,6 +62,15 @@ pub mod space {
     pub const M: f32 = 16.0;
     pub const L: f32 = 24.0;
 }
+
+/// Corner radii: cards and dialogs, then buttons, fields and tiles.
+pub mod radius {
+    pub const CARD: u8 = 12;
+    pub const CONTROL: u8 = 8;
+}
+
+/// Height of buttons and one-line fields.
+pub const CONTROL_HEIGHT: f32 = 34.0;
 
 /// Font family used for headings and card titles (Segoe UI Semibold when available).
 const SEMIBOLD: &str = "semibold";
@@ -80,9 +95,13 @@ pub fn install(ctx: &egui::Context) {
             (TextStyle::Monospace, FontId::monospace(text::MONO)),
         ]
         .into();
-        style.spacing.item_spacing = Vec2::new(8.0, 7.0);
-        style.spacing.button_padding = Vec2::new(12.0, 5.0);
-        style.spacing.interact_size = Vec2::new(40.0, 26.0);
+        style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+        style.spacing.button_padding = Vec2::new(14.0, 7.0);
+        style.spacing.interact_size = Vec2::new(40.0, 30.0);
+        style.spacing.text_edit_width = 280.0;
+        style.spacing.icon_width = 18.0;
+        style.spacing.icon_width_inner = 10.0;
+        style.spacing.icon_spacing = 8.0;
         light_visuals(&mut style.visuals);
     });
 }
@@ -92,37 +111,58 @@ fn light_visuals(v: &mut egui::Visuals) {
     v.panel_fill = PAPER;
     v.window_fill = CARD;
     v.window_stroke = Stroke::new(1.0, LINE);
-    v.window_corner_radius = CornerRadius::same(12);
+    v.window_corner_radius = CornerRadius::same(radius::CARD);
+    v.window_shadow = egui::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_black_alpha(36),
+    };
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 4],
+        blur: 12,
+        spread: 0,
+        color: Color32::from_black_alpha(28),
+    };
+    v.menu_corner_radius = CornerRadius::same(radius::CONTROL);
     v.extreme_bg_color = Color32::WHITE;
-    v.faint_bg_color = Color32::from_rgb(0xF4, 0xF6, 0xFA);
+    v.faint_bg_color = SUBTLE;
     v.hyperlink_color = ACCENT;
     v.warn_fg_color = AMBER;
     v.error_fg_color = RED;
-    v.selection.bg_fill = ACCENT_SOFT;
-    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    // Selected text and the focus ring of a field.
+    v.selection.bg_fill = Color32::from_rgb(0xBF, 0xD3, 0xFB);
+    v.selection.stroke = Stroke::new(1.5, ACCENT);
+    v.text_edit_bg_color = Some(Color32::WHITE);
 
     let w = &mut v.widgets;
     w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
     w.noninteractive.fg_stroke = Stroke::new(1.0, INK);
-    w.inactive.weak_bg_fill = Color32::from_rgb(0xE8, 0xED, 0xF4);
+    // Buttons are white with a grey border; check boxes and fields too.
+    w.inactive.weak_bg_fill = Color32::WHITE;
     w.inactive.bg_fill = Color32::WHITE;
-    w.inactive.bg_stroke = Stroke::new(1.0, LINE);
+    w.inactive.bg_stroke = Stroke::new(1.0, LINE_STRONG);
     w.inactive.fg_stroke = Stroke::new(1.0, INK);
-    w.hovered.weak_bg_fill = Color32::from_rgb(0xDC, 0xE5, 0xF1);
-    w.hovered.bg_fill = Color32::from_rgb(0xF6, 0xF9, 0xFD);
-    w.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+    w.hovered.weak_bg_fill = Color32::from_rgb(0xF8, 0xFA, 0xFC);
+    w.hovered.bg_fill = Color32::from_rgb(0xF8, 0xFA, 0xFC);
+    w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x94, 0xA3, 0xB8));
     w.hovered.fg_stroke = Stroke::new(1.5, INK);
-    w.active.weak_bg_fill = Color32::from_rgb(0xCF, 0xDB, 0xEC);
-    w.active.bg_fill = Color32::from_rgb(0xEC, 0xF1, 0xF8);
+    w.hovered.expansion = 0.0;
+    w.active.weak_bg_fill = SUBTLE;
+    w.active.bg_fill = SUBTLE;
     w.active.bg_stroke = Stroke::new(1.0, ACCENT);
     w.active.fg_stroke = Stroke::new(1.5, INK);
+    w.active.expansion = 0.0;
+    w.open.weak_bg_fill = SUBTLE;
+    w.open.bg_stroke = Stroke::new(1.0, ACCENT);
     for state in [
         &mut w.noninteractive,
         &mut w.inactive,
         &mut w.hovered,
         &mut w.active,
+        &mut w.open,
     ] {
-        state.corner_radius = CornerRadius::same(6);
+        state.corner_radius = CornerRadius::same(radius::CONTROL);
     }
 }
 
@@ -189,66 +229,132 @@ pub fn card(
     explanation: &str,
     add: impl FnOnce(&mut Ui),
 ) {
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            if let Some(number) = number {
+                step_badge(ui, number);
+                ui.add_space(space::XS);
+            }
+            ui.label(
+                RichText::new(title)
+                    .font(semibold(text::SECTION))
+                    .color(INK),
+            );
+        });
+        if !explanation.is_empty() {
+            ui.label(RichText::new(explanation).color(MUTED));
+        }
+        ui.add_space(space::S);
+        add(ui);
+    });
+    ui.add_space(space::M);
+}
+
+/// The frame of a card: white, a thin border, rounded corners.
+pub fn card_frame() -> Frame {
     Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(18, 14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                if let Some(number) = number {
-                    step_badge(ui, number);
-                    ui.add_space(space::XS);
-                }
-                ui.label(
-                    RichText::new(title)
-                        .font(semibold(text::SECTION))
-                        .color(INK),
-                );
-            });
-            if !explanation.is_empty() {
-                ui.label(RichText::new(explanation).color(MUTED));
-            }
-            ui.add_space(space::S);
-            add(ui);
-        });
+        .corner_radius(CornerRadius::same(radius::CARD))
+        .inner_margin(Margin::symmetric(20, 18))
+}
+
+/// A card without a title, e.g. for a toolbar.
+pub fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
     ui.add_space(space::M);
 }
 
 fn step_badge(ui: &mut Ui, number: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 13.0, ACCENT_SOFT);
+    ui.painter().circle_filled(rect.center(), 13.0, ACCENT);
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         number,
-        semibold(text::BODY),
-        ACCENT,
+        semibold(text::SMALL),
+        Color32::WHITE,
     );
 }
 
-fn filled_button(ui: &mut Ui, enabled: bool, text: &str, fill: Color32) -> bool {
-    let button = egui::Button::new(RichText::new(text).color(Color32::WHITE))
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .min_size(Vec2::new(0.0, 30.0));
-    ui.add_enabled(enabled, button).clicked()
+/// A button in the given colours; the fill darkens while the pointer is on it.
+fn styled_button(
+    ui: &mut Ui,
+    enabled: bool,
+    text: &str,
+    (fill, hover_fill): (Color32, Color32),
+    fg: Color32,
+    stroke: Stroke,
+) -> bool {
+    // The colours go into the style for this one button, so egui picks the hover and
+    // pressed fill in the same frame the pointer arrives. Not a `ui.scope`: in a wrapping
+    // row a scope cannot move to the next line and would squeeze the button.
+    let saved = ui.style().clone();
+    let widgets = &mut ui.style_mut().visuals.widgets;
+    for (state, bg) in [
+        (&mut widgets.inactive, fill),
+        (&mut widgets.hovered, hover_fill),
+        (&mut widgets.active, hover_fill),
+    ] {
+        state.weak_bg_fill = bg;
+        state.bg_fill = bg;
+        state.bg_stroke = stroke;
+        state.fg_stroke = Stroke::new(1.0, fg);
+    }
+    let button =
+        egui::Button::new(RichText::new(text).color(fg)).min_size(Vec2::new(0.0, CONTROL_HEIGHT));
+    let clicked = ui
+        .add_enabled(enabled, button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked();
+    ui.set_style(saved);
+    clicked
 }
 
-/// The main action of a card.
+/// The main action of a card: filled blue.
 pub fn primary_button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
-    filled_button(ui, enabled, text, ACCENT)
+    styled_button(
+        ui,
+        enabled,
+        text,
+        (ACCENT, ACCENT_HOVER),
+        Color32::WHITE,
+        Stroke::NONE,
+    )
 }
 
-/// An action that deletes, restarts or removes protection: always red, always confirmed.
+/// An action that deletes, restarts or removes protection: outlined red on the page, and
+/// always confirmed in a dialog (where `danger_filled_button` is the final click).
 pub fn danger_button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
-    filled_button(ui, enabled, text, RED)
+    styled_button(
+        ui,
+        enabled,
+        text,
+        (CARD, RED_SOFT),
+        RED,
+        Stroke::new(1.0, RED),
+    )
 }
 
-/// A secondary action.
+/// The final click of a destructive action, in the confirmation dialog: filled red.
+pub fn danger_filled_button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
+    styled_button(
+        ui,
+        enabled,
+        text,
+        (RED, RED_HOVER),
+        Color32::WHITE,
+        Stroke::NONE,
+    )
+}
+
+/// A secondary action: white with a grey border.
 pub fn button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
-    let button = egui::Button::new(text).min_size(Vec2::new(0.0, 30.0));
+    let button = egui::Button::new(text).min_size(Vec2::new(0.0, CONTROL_HEIGHT));
     ui.add_enabled(enabled, button).clicked()
 }
 
@@ -272,28 +378,115 @@ impl Tone {
     }
 }
 
-/// A tinted box for a warning, an error or a hint.
+impl Tone {
+    /// The icon that starts a box in this tone.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tone::Warning => icon::WARNING,
+            Tone::Error => icon::ERROR,
+            Tone::Info => icon::INFO,
+            Tone::Success => icon::SUCCESS,
+        }
+    }
+}
+
+/// A tinted box with an icon for a warning, an error or a hint.
 pub fn callout(ui: &mut Ui, tone: Tone, text: &str) {
     let (fill, fg) = tone.colors();
     Frame::new()
         .fill(fill)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(12, 8))
+        .stroke(Stroke::new(1.0, fg.gamma_multiply(0.25)))
+        .corner_radius(CornerRadius::same(radius::CONTROL))
+        .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(text).color(fg));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(RichText::new(tone.icon()).size(17.0).color(fg));
+                ui.add(egui::Label::new(RichText::new(text).color(fg)).wrap());
+            });
         });
 }
 
-/// A small rounded label, e.g. "12 on".
+/// A small rounded label with a dot in its colour, e.g. "12 on".
 pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     Frame::new()
         .fill(bg)
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(10, 3))
+        .corner_radius(CornerRadius::same(255))
+        .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).color(fg).size(text::SMALL));
+            // Dot and text side by side, also when the pill sits in a vertical layout.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                ui.painter().circle_filled(rect.center(), 3.5, fg);
+                ui.label(RichText::new(text).font(semibold(text::SMALL)).color(fg));
+            });
         });
+}
+
+/// A thin bar that fills from the left: `fraction` from 0 to 1.
+pub fn progress_bar(ui: &mut Ui, fraction: f32) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(3), LINE);
+    let mut done = rect;
+    done.set_width(width * fraction.clamp(0.0, 1.0));
+    if done.width() > 0.0 {
+        painter.rect_filled(done, CornerRadius::same(3), ACCENT);
+    }
+}
+
+/// A small upper-case label above a group, e.g. "EVERY DAY" in the sidebar.
+pub fn group_label(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text.to_uppercase())
+            .font(semibold(11.5))
+            .extra_letter_spacing(0.8)
+            .color(SIDE_MUTED),
+    );
+}
+
+/// The app mark: a blue rounded square with a monitor, then the name and a second line.
+pub fn app_mark(ui: &mut Ui, title: &str, subtitle: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(radius::CONTROL), ACCENT);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon::PCS,
+            FontId::proportional(19.0),
+            Color32::WHITE,
+        );
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(
+                RichText::new(title)
+                    .font(semibold(text::SECTION))
+                    .color(INK),
+            );
+            ui.add(
+                egui::Label::new(RichText::new(subtitle).color(MUTED).size(text::SMALL)).truncate(),
+            );
+        });
+    });
+}
+
+/// Paints one row of the sidebar or the wizard rail: a tinted pill when chosen, a light
+/// grey one under the pointer.
+pub fn paint_nav_row(painter: &egui::Painter, rect: egui::Rect, selected: bool, hovered: bool) {
+    let fill = if selected {
+        ACCENT_SOFT
+    } else if hovered {
+        SUBTLE
+    } else {
+        return;
+    };
+    painter.rect_filled(rect, CornerRadius::same(radius::CONTROL), fill);
 }
 
 /// A round mark: a green tick when done, an empty ring when not.
@@ -370,7 +563,7 @@ pub fn toast_frame(ui: &mut Ui, tone: Tone, add: impl FnOnce(&mut Ui)) {
     Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0, fg.gamma_multiply(0.5)))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(radius::CONTROL + 2))
         .inner_margin(Margin::symmetric(14, 10))
         .shadow(egui::Shadow {
             offset: [0, 4],
@@ -384,9 +577,10 @@ pub fn toast_frame(ui: &mut Ui, tone: Tone, add: impl FnOnce(&mut Ui)) {
 /// The icons the app uses (Phosphor regular).
 pub mod icon {
     pub use egui_phosphor::regular::{
-        ARROWS_CLOCKWISE as REFRESH, DESKTOP as PCS, GEAR as SETTINGS, GLOBE as WEBSITES,
-        IMAGE as WALLPAPER, MAGIC_WAND as WIZARD, MAGNIFYING_GLASS as SEARCH, PACKAGE as SOFTWARE,
-        PLUS as ADD, QUESTION as HELP, SHIELD_CHECK as PROGRAMS, TRASH as REMOVE,
+        ARROWS_CLOCKWISE as REFRESH, CHECK_CIRCLE as SUCCESS, DESKTOP as PCS, GEAR as SETTINGS,
+        GLOBE as WEBSITES, IMAGE as WALLPAPER, INFO, MAGIC_WAND as WIZARD,
+        MAGNIFYING_GLASS as SEARCH, PACKAGE as SOFTWARE, PLUS as ADD, QUESTION as HELP,
+        SHIELD_CHECK as PROGRAMS, TRASH as REMOVE, WARNING, WARNING_CIRCLE as ERROR,
         WRENCH as MAINTENANCE, X as CLOSE,
     };
 }
@@ -441,8 +635,9 @@ pub fn toast(ui: &mut Ui, tone: Tone, text: &str) -> bool {
     closed
 }
 
-/// A row of joined buttons where one is chosen (a mode switch). Returns the index clicked,
-/// if it is not the chosen one already.
+/// A switch of several options where one is chosen (a mode switch): the options sit on a
+/// grey track and the chosen one is filled blue. Returns the index clicked, if it is not the
+/// chosen one already.
 pub fn segmented(
     ui: &mut Ui,
     enabled: bool,
@@ -450,31 +645,40 @@ pub fn segmented(
     chosen: Option<usize>,
 ) -> Option<usize> {
     let mut clicked = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (i, label) in options.iter().enumerate() {
-            let selected = chosen == Some(i);
-            let text = if selected {
-                RichText::new(*label).color(Color32::WHITE)
-            } else {
-                RichText::new(*label).color(INK)
-            };
-            let last = i + 1 == options.len();
-            let radius = CornerRadius {
-                nw: if i == 0 { 6 } else { 0 },
-                sw: if i == 0 { 6 } else { 0 },
-                ne: if last { 6 } else { 0 },
-                se: if last { 6 } else { 0 },
-            };
-            let button = egui::Button::new(text)
-                .fill(if selected { ACCENT } else { CARD })
-                .stroke(Stroke::new(1.0, if selected { ACCENT } else { LINE }))
-                .corner_radius(radius)
-                .min_size(Vec2::new(104.0, 30.0));
-            if ui.add_enabled(enabled || selected, button).clicked() && !selected {
-                clicked = Some(i);
-            }
-        }
-    });
+    Frame::new()
+        .fill(SUBTLE)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(radius::CONTROL + 2))
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                // The track adds 4 px around the options: keep the whole switch as tall as a
+                // button, so it lines up with the buttons beside it.
+                ui.spacing_mut().button_padding.y = 3.0;
+                for (i, label) in options.iter().enumerate() {
+                    let selected = chosen == Some(i);
+                    let text = if selected {
+                        RichText::new(*label)
+                            .font(semibold(text::BODY))
+                            .color(Color32::WHITE)
+                    } else {
+                        RichText::new(*label).color(SIDE_TEXT)
+                    };
+                    let button = egui::Button::new(text)
+                        .fill(if selected {
+                            ACCENT
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(radius::CONTROL))
+                        .min_size(Vec2::new(104.0, CONTROL_HEIGHT - 8.0));
+                    if ui.add_enabled(enabled || selected, button).clicked() && !selected {
+                        clicked = Some(i);
+                    }
+                }
+            });
+        });
     clicked
 }

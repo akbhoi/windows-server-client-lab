@@ -1097,10 +1097,9 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
         "The seating plan of the lab. Click PCs to select them; click one PC to see its details.",
     );
     auto_refresh_pcs(app, ui);
-    pcs_toolbar(app, ui, busy, &names);
-    ui.add_space(theme::space::S);
     pcs_summary(app, ui, &names);
-    ui.add_space(theme::space::S);
+    ui.add_space(theme::space::M);
+    pcs_toolbar(app, ui, busy, &names);
     if app.pc_selected.len() == 1 {
         if let Some(name) = app.pc_selected.first().cloned() {
             pc_details(app, ui, &name);
@@ -1108,7 +1107,7 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
     }
 
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+        ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
         for name in &names {
             let status = app.pcs.iter().find(|p| &p.name == name);
             let selected = app.pc_selected.contains(name);
@@ -1180,34 +1179,64 @@ fn delete_files(app: &mut LabApp, selected: &[String], all: bool) {
 }
 
 fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
-    ui.horizontal_wrapped(|ui| {
-        if theme::primary_button(
+    theme::panel(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if theme::primary_button(
+                ui,
+                !app.runner.query_busy(),
+                &format!("{}  Refresh status", theme::icon::REFRESH),
+            ) {
+                app.start(status_task(app));
+            }
+            if theme::button(ui, true, "Select all") {
+                app.pc_selected = app.cfg.pc_names().into_iter().collect();
+            }
+            if theme::button(ui, !app.pc_selected.is_empty(), "Select none") {
+                app.pc_selected.clear();
+            }
+        });
+        ui.add_space(theme::space::XS);
+        pc_actions(app, ui, busy, names);
+        ui.add_space(theme::space::XS);
+        theme::hint(
             ui,
-            !app.runner.query_busy(),
-            &format!("{}  Refresh status", theme::icon::REFRESH),
-        ) {
-            app.start(status_task(app));
-        }
-        if theme::button(ui, true, "Select all") {
-            app.pc_selected = app.cfg.pc_names().into_iter().collect();
-        }
-        if theme::button(ui, !app.pc_selected.is_empty(), "Select none") {
-            app.pc_selected.clear();
-        }
+            "Power on works for PCs that were switched on at least once since Refresh status \
+             recorded their network card, with Wake-on-LAN on in their BIOS and a network cable.",
+        );
+    });
+}
+
+/// The actions on the selected PCs, after "With N selected:".
+fn pc_actions(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
+    ui.horizontal_wrapped(|ui| {
         let selected: Vec<String> = app.pc_selected.iter().cloned().collect();
-        let all = selected.len() == names.len();
-        let files_label = format!("Delete student files ({})", selected.len());
-        if theme::danger_button(ui, !busy && !selected.is_empty(), &files_label) {
-            delete_files(app, &selected, all);
-        }
-        let label = format!("Power on ({})", selected.len());
-        if theme::button(ui, !busy && !selected.is_empty(), &label) {
+        let lead = match selected.len() {
+            0 => "Select PCs for these:".to_string(),
+            n => format!("With {n} selected:"),
+        };
+        ui.label(
+            RichText::new(lead)
+                .font(theme::semibold(theme::text::SMALL))
+                .color(theme::MUTED),
+        );
+        let label = "Power on";
+        if theme::button(ui, !busy && !selected.is_empty(), label) {
             let task = app.script_task("Power on PCs", "Start-LabPCs.ps1", &names_arg(&selected));
             app.start(task);
         }
+        let label = "List local accounts";
+        if theme::button(ui, !busy && !selected.is_empty(), label) {
+            let args = format!("-Mode List {}", names_arg(&selected));
+            let task = app.script_task(
+                "Local accounts",
+                "Invoke-LabLocalAccounts.ps1",
+                args.trim_end(),
+            );
+            app.start(task);
+        }
         for (action, verb, question, warning) in PC_ACTIONS {
-            let label = format!("{verb} ({})", selected.len());
-            if theme::danger_button(ui, !busy && !selected.is_empty(), &label) {
+            let label = verb;
+            if theme::danger_button(ui, !busy && !selected.is_empty(), label) {
                 let args = format!("-Action {action} {}", names_arg(&selected));
                 let title = format!("{verb} PCs");
                 let task = app.script_task(&title, "Invoke-LabPcAction.ps1", args.trim_end());
@@ -1220,18 +1249,13 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
                 );
             }
         }
-        let label = format!("List local accounts ({})", selected.len());
-        if theme::button(ui, !busy && !selected.is_empty(), &label) {
-            let args = format!("-Mode List {}", names_arg(&selected));
-            let task = app.script_task(
-                "Local accounts",
-                "Invoke-LabLocalAccounts.ps1",
-                args.trim_end(),
-            );
-            app.start(task);
+        let all = selected.len() == names.len();
+        let files_label = "Delete student files";
+        if theme::danger_button(ui, !busy && !selected.is_empty(), files_label) {
+            delete_files(app, &selected, all);
         }
-        let label = format!("Remove local accounts ({})", selected.len());
-        if theme::danger_button(ui, !busy && !selected.is_empty(), &label) {
+        let label = "Remove local accounts";
+        if theme::danger_button(ui, !busy && !selected.is_empty(), label) {
             let args = format!("-Mode Remove {}", names_arg(&selected));
             let task = app.script_task(
                 "Remove local accounts",
@@ -1250,11 +1274,6 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
             );
         }
     });
-    theme::hint(
-        ui,
-        "Power on works for PCs that were switched on at least once since Refresh status \
-         recorded their network card, with Wake-on-LAN on in their BIOS and a network cable.",
-    );
 }
 
 fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
@@ -1362,61 +1381,69 @@ fn pc_details(app: &mut LabApp, ui: &mut Ui, name: &str) {
 
 /// One seat of the seating plan: name, on/off, fixed address. Click to select.
 fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(128.0, 76.0), Sense::click());
-    let (state, dot, fill) = match status {
-        Some(pc) if pc.online => ("On", theme::GREEN, theme::GREEN_SOFT),
-        Some(_) => ("Off", theme::MUTED, theme::CARD),
-        None => ("Not checked", theme::LINE, theme::CARD),
-    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(122.0, 84.0), Sense::click());
     let error = status.is_some_and(pc_has_error);
+    let (state, dot) = match status {
+        Some(_) if error => ("Startup error", theme::RED),
+        Some(pc) if pc.online => ("On", theme::GREEN),
+        Some(_) => ("Off", theme::SIDE_MUTED),
+        None => ("Not checked", theme::LINE_STRONG),
+    };
     let stroke = if selected {
         Stroke::new(2.0, theme::ACCENT)
     } else if response.hovered() {
-        Stroke::new(1.0, theme::ACCENT)
+        Stroke::new(1.0, theme::LINE_STRONG)
     } else {
         Stroke::new(1.0, theme::LINE)
     };
     let painter = ui.painter();
-    let fill = if selected { theme::ACCENT_SOFT } else { fill };
+    let fill = if selected {
+        theme::ACCENT_SOFT
+    } else {
+        theme::CARD
+    };
     painter.rect(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(theme::radius::CARD),
         fill,
         stroke,
         egui::StrokeKind::Inside,
     );
-    let left = rect.left() + 12.0;
+    let left = rect.left() + 14.0;
     painter.text(
-        egui::pos2(left, rect.top() + 18.0),
+        egui::pos2(left, rect.top() + 20.0),
+        egui::Align2::LEFT_CENTER,
+        theme::icon::PCS,
+        egui::FontId::proportional(18.0),
+        if selected {
+            theme::ACCENT
+        } else {
+            theme::SIDE_MUTED
+        },
+    );
+    painter.circle_filled(egui::pos2(rect.right() - 18.0, rect.top() + 20.0), 5.0, dot);
+    painter.text(
+        egui::pos2(left, rect.top() + 46.0),
         egui::Align2::LEFT_CENTER,
         name,
         theme::semibold(theme::text::BODY),
         theme::INK,
     );
-    painter.circle_filled(egui::pos2(left + 4.0, rect.top() + 41.0), 4.5, dot);
+    // The fixed address of a PC that is on, otherwise its state.
+    let ip = status
+        .map(|p| p.ip.as_str())
+        .filter(|ip| !ip.is_empty() && !error);
+    let (second, font) = match ip {
+        Some(ip) => (ip, egui::FontId::monospace(theme::text::SMALL)),
+        None => (state, egui::FontId::proportional(theme::text::SMALL)),
+    };
     painter.text(
-        egui::pos2(left + 14.0, rect.top() + 41.0),
+        egui::pos2(left, rect.top() + 66.0),
         egui::Align2::LEFT_CENTER,
-        state,
-        egui::FontId::proportional(theme::text::SMALL),
-        theme::INK,
+        second,
+        font,
+        if error { theme::RED } else { theme::MUTED },
     );
-    if let Some(ip) = status.map(|p| p.ip.as_str()).filter(|ip| !ip.is_empty()) {
-        painter.text(
-            egui::pos2(left, rect.top() + 60.0),
-            egui::Align2::LEFT_CENTER,
-            ip,
-            egui::FontId::proportional(theme::text::SMALL),
-            theme::MUTED,
-        );
-    }
-    if error {
-        painter.circle_filled(
-            egui::pos2(rect.right() - 14.0, rect.top() + 18.0),
-            5.0,
-            theme::RED,
-        );
-    }
     let description = format!(
         "{name}, {state}{}",
         if error { ", startup error" } else { "" }
