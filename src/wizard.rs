@@ -478,7 +478,7 @@ pub fn set_step_done(app: &mut LabApp, step: u8, done: bool) {
 }
 
 /// The setup steps with their ticks, and the button that looks on the server which are done.
-/// Shown on the First-time setup page and at the end of the wizard.
+/// Shown at the end of the wizard.
 pub fn progress_card(app: &mut LabApp, ui: &mut Ui) {
     let busy = app.runner.is_busy();
     let done = (1..=STEP_COUNT)
@@ -1213,7 +1213,7 @@ fn extras(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Office and RapidTyping",
-        "Both are optional. Do them now if you have them, or later from the First-time setup \
+        "Both are optional. Do them now if you have them, or later from the Software \
          page: Office when the school licence arrives, RapidTyping when you want the typing \
          course for the whole class.",
     );
@@ -1232,7 +1232,7 @@ fn finished(app: &mut LabApp, ui: &mut Ui) {
     } else {
         format!(
             "{} of {STEP_COUNT} steps are done. The ones without a tick can be finished later \
-             here or on the First-time setup page.",
+             here: open the setup wizard from the sidebar.",
             STEP_COUNT as usize - open.len()
         )
     };

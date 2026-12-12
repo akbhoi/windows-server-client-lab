@@ -28,7 +28,6 @@ use wizard::{SetupProgress, Wizard};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
-    Setup,
     Pcs,
     Software,
     Programs,
@@ -53,11 +52,10 @@ impl Tab {
                 Tab::Maintenance,
             ],
         ),
-        ("Setting up", &[Tab::Setup, Tab::Settings, Tab::Help]),
+        ("Setting up", &[Tab::Settings, Tab::Help]),
     ];
     fn label(self) -> &'static str {
         match self {
-            Tab::Setup => "First-time setup",
             Tab::Pcs => "PCs",
             Tab::Software => "Software",
             Tab::Programs => "Allowed programs",
@@ -229,6 +227,12 @@ pub struct LabApp {
     pub wizard: Wizard,
 
     pub software: Option<SoftwareList>,
+    /// The software list as last read or saved.
+    pub software_saved: Option<SoftwareList>,
+    /// The allowed-programs lists as last read or saved: folders, tools, Store apps.
+    pub programs_saved: (String, String, bool),
+    /// The allowed-programs mode chosen on the page ("Audit" or "Enforce").
+    pub programs_mode: &'static str,
     pub software_selected: usize,
     pub software_remove_selected: usize,
     pub programs: Option<AllowedPrograms>,
@@ -251,9 +255,7 @@ pub struct LabApp {
     /// The software-list entry whose installer is being copied to the share.
     pub importing: Option<installers::ImportTarget>,
     pub veyon_installer: String,
-    pub clear_targets: String,
     pub mysql_seat: u32,
-    pub restart_targets: String,
     pub wallpaper: wallpaper::WallpaperPage,
     /// Last RapidTyping stage read from the disk, and when (see `tabs::rapid_typing_stage`).
     pub(crate) rapid_typing_cache: Option<(std::time::Instant, tabs::RapidTypingStage)>,
@@ -309,7 +311,7 @@ impl LabApp {
             progress.steps_done.insert(2);
         }
         let mut app = LabApp {
-            tab: if existed { Tab::Pcs } else { Tab::Setup },
+            tab: Tab::Pcs,
             settings_text: SettingsText::default(),
             saved_cfg: existed.then(|| cfg.clone()),
             cfg,
@@ -324,6 +326,9 @@ impl LabApp {
             adapter: progress.adapter.clone(),
             progress,
             software: None,
+            software_saved: None,
+            programs_saved: (String::new(), String::new(), false),
+            programs_mode: "Audit",
             software_selected: 0,
             software_remove_selected: 0,
             programs: None,
@@ -341,9 +346,7 @@ impl LabApp {
             mysql_installer: String::new(),
             veyon_installer: String::new(),
             importing: None,
-            clear_targets: String::new(),
             mysql_seat: 1,
-            restart_targets: String::new(),
             wallpaper: wallpaper::WallpaperPage::default(),
             rapid_typing_cache: None,
             flash: None,
@@ -354,6 +357,9 @@ impl LabApp {
             pcs_auto_paused: false,
             debug: None,
         };
+        if app.progress.app_locker_mode == "Enforce" {
+            app.programs_mode = "Enforce";
+        }
         app.refresh_settings_text();
         app.mysql_installer = format!("{}\\MySQL\\", app.cfg.software_root);
         app.veyon_installer = format!("{}\\Veyon\\veyon-setup.exe", app.cfg.software_root);
@@ -420,8 +426,26 @@ impl LabApp {
 
     /// Shows a page of the app (and leaves the wizard if it is open).
     pub fn show_tab(&mut self, tab: Tab) {
-        self.tab = tab;
+        self.switch_tab(tab);
         self.wizard.open = false;
+    }
+
+    /// Opens a page. The list pages read their files again when nothing on them is
+    /// unsaved, so a change made on the share (or by another admin) shows up.
+    pub fn switch_tab(&mut self, tab: Tab) {
+        let list_page = matches!(tab, Tab::Software | Tab::Programs | Tab::Websites);
+        if list_page && tab != self.tab && !self.lists_unsaved() {
+            self.reload_lists();
+        }
+        self.tab = tab;
+    }
+
+    /// True when a list page has changes that are not saved yet.
+    pub fn lists_unsaved(&self) -> bool {
+        self.software != self.software_saved
+            || self.allowed_sites != self.websites.saved.0
+            || self.blocked_sites != self.websites.saved.1
+            || tabs::programs_unsaved(self)
     }
 
     /// True when the settings on screen differ from the saved ones, which the scripts use.
@@ -529,13 +553,21 @@ impl LabApp {
         }
         let mut errors = Vec::new();
         match config::load_json::<SoftwareList>(&dir.join("software.json")) {
-            Ok(list) => self.software = Some(list),
+            Ok(list) => {
+                self.software_saved = Some(list.clone());
+                self.software = Some(list);
+            }
             Err(e) => errors.push(e),
         }
         match config::load_json::<AllowedPrograms>(&dir.join("allowed-programs.json")) {
             Ok(p) => {
                 self.programs_allowed_text = p.allowed_program_folders.join("\n");
                 self.programs_blocked_text = p.blocked_windows_tools.join("\n");
+                self.programs_saved = (
+                    self.programs_allowed_text.clone(),
+                    self.programs_blocked_text.clone(),
+                    p.block_store_apps,
+                );
                 self.programs = Some(p);
             }
             Err(e) => errors.push(e),
@@ -852,14 +884,16 @@ impl LabApp {
                     .size(12.5),
             );
             ui.add_space(2.0);
+            if tabs.contains(&Tab::Settings) && nav_item(ui, "Setup wizard", false, false) {
+                self.open_wizard();
+            }
             for &tab in tabs {
-                if nav_item(ui, tab.label(), self.tab == tab) {
-                    self.tab = tab;
+                // A dot on Settings while changes there are not saved.
+                let dot = tab == Tab::Settings && self.settings_unsaved();
+                if nav_item(ui, tab.label(), self.tab == tab, dot) {
+                    self.switch_tab(tab);
                 }
             }
-        }
-        if nav_item(ui, "Setup wizard", false) {
-            self.open_wizard();
         }
     }
 
@@ -1098,7 +1132,7 @@ impl LabApp {
                 && !self.wizard.open
                 && theme::button(ui, true, "Show the settings")
             {
-                self.tab = Tab::Settings;
+                self.switch_tab(Tab::Settings);
             }
         });
         ui.add_space(12.0);
@@ -1206,7 +1240,14 @@ impl eframe::App for LabApp {
                                 if !wizard {
                                     self.filter_off_bar(ui);
                                 }
-                                if !wizard || wizard::page_after_install(&self.progress) {
+                                // The unsaved-settings warning belongs where settings are
+                                // edited and used: Settings, and the wizard after Install.
+                                let settings_page = if wizard {
+                                    wizard::page_after_install(&self.progress)
+                                } else {
+                                    self.tab == Tab::Settings
+                                };
+                                if settings_page {
                                     self.unsaved_banner(ui);
                                 }
                                 if wizard {
@@ -1265,7 +1306,6 @@ const MAX_PAGE_WIDTH: f32 = 1040.0;
 impl LabApp {
     fn page(&mut self, ui: &mut egui::Ui) {
         match self.tab {
-            Tab::Setup => tabs::setup(self, ui),
             Tab::Pcs => tabs::pcs(self, ui),
             Tab::Software => tabs::software(self, ui),
             Tab::Programs => tabs::programs(self, ui),
@@ -1291,8 +1331,9 @@ pub fn file_stamp(path: &Path) -> String {
     format!("{}-{modified}", meta.len())
 }
 
-/// One row of the sidebar navigation. Returns true when clicked.
-fn nav_item(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
+/// One row of the sidebar navigation, with an optional dot (unsaved changes). Returns true
+/// when clicked.
+fn nav_item(ui: &mut egui::Ui, text: &str, selected: bool, dot: bool) -> bool {
     let size = egui::Vec2::new(ui.available_width(), 34.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let fill = if selected {
@@ -1328,6 +1369,13 @@ fn nav_item(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
             theme::NAVY_TEXT
         },
     );
+    if dot {
+        painter.circle_filled(
+            rect.right_center() - egui::Vec2::new(14.0, 0.0),
+            4.0,
+            egui::Color32::from_rgb(0xF2, 0xC3, 0x6B),
+        );
+    }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, text));
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)

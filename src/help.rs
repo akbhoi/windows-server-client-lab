@@ -179,4 +179,25 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             );
         },
     );
+    ui.add_space(10.0);
+
+    theme::card(
+        ui,
+        None,
+        "Troubleshooting",
+        "Lab Manager copies its scripts and settings to the share at every start. Do it again \
+         here if a file on the share was deleted or changed by hand.",
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if theme::button(ui, true, "Copy scripts and settings to the share again") {
+                    app.deploy_to_share();
+                    app.reload_lists();
+                }
+                if theme::button(ui, true, "Open the logs folder") {
+                    let path = app.cfg.log_root.clone();
+                    crate::tabs::open_in_explorer(app, &path);
+                }
+            });
+        },
+    );
 }

@@ -229,8 +229,6 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             list_editor(app, ui, other)
         });
     });
-    ui.add_space(16.0);
-    crate::tabs::adguard_card(app, ui);
 }
 
 /// The filter's mode and the buttons that change it.
