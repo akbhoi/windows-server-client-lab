@@ -8,7 +8,9 @@
       AllowList - lab PCs can reach ONLY the sites in AllowedSites.txt (and their sub-sites).
       BlockList - lab PCs can reach everything EXCEPT the sites in BlockedSites.txt.
       Off       - no filtering (use during the maintenance window for Windows Update).
-      Show      - shows the current filter.
+      Show      - shows the current filter, then one line starting with LABFILTER: with the
+                  mode (AllowList, BlockList, Off or Unknown) and the domain count as JSON
+                  (Lab Manager's Websites page reads that line).
     Only the lab PC addresses (FilterSubnets in lab.json) are filtered. The server itself
     and other devices on the network are not affected.
     After editing a list file, run the same mode again to apply it.
@@ -68,8 +70,35 @@ function Set-LabSubnet {
 switch ($Mode) {
     'Show' {
         $policy = @(Get-DnsServerQueryResolutionPolicy -ErrorAction SilentlyContinue | Where-Object Name -eq $PolicyName)
-        if ($policy.Count -eq 0) { Write-Host 'Web filter is OFF.'; return }
+        if ($policy.Count -eq 0) {
+            Write-Host 'Web filter is OFF.'
+            Write-Output ('LABFILTER:' + (ConvertTo-Json -InputObject ([pscustomobject]@{ Mode = 'Off'; Count = 0 }) -Compress))
+            return
+        }
         $policy | Format-List Name, Action, IsEnabled, Criteria | Out-Host
+        # Which list is in use: the FQDN criterion is 'NE,<names>' for the allow-list and
+        # 'EQ,<names>' for the block-list (see AllowList / BlockList below). Each domain is
+        # listed twice (d and *.d).
+        $first = $policy[0]
+        $fqdn = @($first.Criteria | Where-Object { [string]$_.CriteriaType -eq 'Fqdn' }) | Select-Object -First 1
+        $mode = 'Unknown'
+        $count = 0
+        if (-not $first.IsEnabled) {
+            $mode = 'Off'
+        }
+        elseif ($null -ne $fqdn) {
+            $text = [string]$fqdn.Criteria
+            if ($text.StartsWith('NE,')) { $mode = 'AllowList' }
+            elseif ($text.StartsWith('EQ,')) { $mode = 'BlockList' }
+            $count = [int][math]::Floor(@($text.Substring(3).Split(',')).Count / 2)
+        }
+        switch ($mode) {
+            'AllowList' { Write-Host ('Web filter is ON (allow-list): lab PCs can reach only {0} listed domain(s).' -f $count) }
+            'BlockList' { Write-Host ('Web filter is ON (block-list): {0} domain(s) are blocked for the lab PCs.' -f $count) }
+            'Off' { Write-Host 'Web filter is OFF (the policy exists but is disabled).' }
+            default { Write-Host 'Web filter policy found, but its mode could not be read (see above).' }
+        }
+        Write-Output ('LABFILTER:' + (ConvertTo-Json -InputObject ([pscustomobject]@{ Mode = $mode; Count = $count }) -Compress))
         return
     }
     'Off' {

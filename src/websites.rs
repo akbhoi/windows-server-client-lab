@@ -44,6 +44,8 @@ pub struct WebsitesPage {
     search: (String, String),
     /// Show the list as editable text (for pasting many lines) instead of rows.
     as_text: (bool, bool),
+    /// The filter mode was asked from the server in this session.
+    pub checked: bool,
 }
 
 /// The section heading that new sites are added under.
@@ -176,6 +178,40 @@ fn text_of(app: &mut LabApp, list: List) -> &mut String {
     }
 }
 
+pub const FILTER_PREFIX: &str = "LABFILTER:";
+
+#[derive(Debug, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+struct FilterState {
+    mode: String,
+    #[serde(default)]
+    count: u32,
+}
+
+/// The mode in the `LABFILTER:` line of `Set-LabWebFilter.ps1 -Mode Show`: "AllowList",
+/// "BlockList" or "Off"; None when the line is missing or the script could not tell.
+pub fn parse_filter_mode(output: &[String]) -> Result<Option<String>, String> {
+    let line = output
+        .iter()
+        .rev()
+        .find(|l| l.starts_with(FILTER_PREFIX))
+        .ok_or("the result line is missing")?;
+    let state: FilterState =
+        serde_json::from_str(&line[FILTER_PREFIX.len()..]).map_err(|e| e.to_string())?;
+    Ok(matches!(state.mode.as_str(), "AllowList" | "BlockList" | "Off").then_some(state.mode))
+}
+
+/// Reads the filter mode from the server once, the first time the page is opened.
+fn check_once(app: &mut LabApp) {
+    if app.websites.checked || app.saved_cfg.is_none() || app.runner.query_busy() {
+        return;
+    }
+    let task = status_task(app);
+    if app.start_quiet(task) {
+        app.websites.checked = true;
+    }
+}
+
 /// The filter mode the page goes by: the server's own answer when it was read (see
 /// `LabApp::filter_live`), otherwise the mode Lab Manager last set.
 pub fn current_mode(app: &LabApp) -> String {
@@ -195,6 +231,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
     if !app.cfg.config_dir().is_dir() {
         return;
     }
+    check_once(app);
     mode_strip(app, ui);
     ui.add_space(theme::space::M);
     apply_bar(app, ui);
@@ -667,6 +704,24 @@ mod tests {
             cleaned,
             "# Khan\nwww.khanacademy.org  # main\n\nkastatic.org\n"
         );
+    }
+
+    #[test]
+    fn reads_the_filter_mode_line() {
+        let out = |line: &str| vec!["Web filter is ON".to_string(), line.to_string()];
+        assert_eq!(
+            parse_filter_mode(&out(r#"LABFILTER:{"Mode":"AllowList","Count":42}"#)),
+            Ok(Some("AllowList".into()))
+        );
+        assert_eq!(
+            parse_filter_mode(&out(r#"LABFILTER:{"Mode":"Off","Count":0}"#)),
+            Ok(Some("Off".into()))
+        );
+        assert_eq!(
+            parse_filter_mode(&out(r#"LABFILTER:{"Mode":"Unknown","Count":0}"#)),
+            Ok(None)
+        );
+        assert!(parse_filter_mode(&out("no line")).is_err());
     }
 
     #[test]

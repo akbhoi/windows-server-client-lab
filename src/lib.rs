@@ -747,6 +747,17 @@ impl LabApp {
                 ),
             }
         }
+        if done.kind == TaskKind::Filter {
+            match websites::parse_filter_mode(&done.output) {
+                Ok(mode) => self.filter_live = mode,
+                // A quiet check that failed already logged its error.
+                Err(_) if !done.success => {}
+                Err(err) => self.note(
+                    LineKind::Warning,
+                    format!("Could not read the web filter mode: {err}"),
+                ),
+            }
+        }
         if done.kind == TaskKind::Installer {
             if let Some(target) = self.importing.take() {
                 if done.success {
