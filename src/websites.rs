@@ -168,7 +168,8 @@ pub fn change_count(saved: &str, now: &str) -> usize {
 
 /// Sites that must never be removed from the allowed list: the lab network itself.
 fn locked(app: &LabApp, list: List, name: &str) -> bool {
-    list == List::Allowed && (name.eq_ignore_ascii_case(&app.cfg.domain) || name == "in-addr.arpa")
+    list == List::Allowed
+        && (name.eq_ignore_ascii_case(&app.cfg.domain) || name.eq_ignore_ascii_case("in-addr.arpa"))
 }
 
 fn text_of(app: &mut LabApp, list: List) -> &mut String {
@@ -695,6 +696,15 @@ mod tests {
     use super::*;
 
     const LIST: &str = "# Intro comment\n\n# --- Lab network ---\nlab.internal\n\n# --- Khan ---\nkhanacademy.org  # videos\nbad name here\n";
+
+    #[test]
+    fn two_sites_on_one_line_are_refused_not_dropped() {
+        // save_sites refuses the list when parse_site_list reports a bad line, so
+        // clean_list_text never gets the chance to keep only the first name.
+        let (good, bad) = validate::parse_site_list("example.com google.com\nkhanacademy.org\n");
+        assert_eq!(good, vec!["khanacademy.org".to_string()]);
+        assert_eq!(bad, vec!["example.com google.com".to_string()]);
+    }
 
     #[test]
     fn list_text_cleanup_keeps_comments() {

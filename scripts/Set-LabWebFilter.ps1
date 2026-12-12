@@ -90,7 +90,9 @@ switch ($Mode) {
             $text = [string]$fqdn.Criteria
             if ($text.StartsWith('NE,')) { $mode = 'AllowList' }
             elseif ($text.StartsWith('EQ,')) { $mode = 'BlockList' }
-            $count = [int][math]::Floor(@($text.Substring(3).Split(',')).Count / 2)
+            if ($mode -ne 'Unknown') {
+                $count = [int][math]::Floor(@($text.Substring(3).Split(',')).Count / 2)
+            }
         }
         switch ($mode) {
             'AllowList' { Write-Host ('Web filter is ON (allow-list): lab PCs can reach only {0} listed domain(s).' -f $count) }
