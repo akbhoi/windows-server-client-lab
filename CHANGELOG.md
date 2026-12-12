@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+- New: **Power on** (Wake-on-LAN, `Start-LabPCs.ps1`), **Power off**, **Sign out** and **Lock**
+  on the PCs page, next to Restart. The MAC address of every PC is recorded in
+  `Config\pc-mac.json` each time Refresh status sees it online; a PC must have been seen once
+  before it can be switched on. The startup script turns on "Wake on Magic Packet" on the wired
+  network card (only when it is off, with `-NoRestart`).
+- Changed: Restart is forced and immediate (`shutdown /r /f /t 3`) instead of a 30-second
+  warning; Power off is `shutdown /s /f /t 3`. The 3 seconds let the remote session report back.
+  `Restart-LabPCs.ps1` is replaced by `Invoke-LabPcAction.ps1 -Action Restart|PowerOff|SignOut|Lock`.
+- New (step 8, Lab - Computer Settings): Windows Update never restarts a PC while the student is
+  signed in, active hours 7:00 to 18:00, feature updates deferred 365 days; Delivery Optimization
+  in LAN mode (`DODownloadMode` 1); Fast Startup off (`HiberbootEnabled` 0, a preference item),
+  so a shutdown is a real one and the startup script runs at the next start; AutoRun/AutoPlay off;
+  Microsoft Defender real-time and behaviour monitoring on, potentially unwanted apps blocked, USB
+  drives scanned; LLMNR and NetBIOS look-ups off; Microsoft accounts blocked.
+- New: Windows Firewall enforced by policy on all profiles (inbound blocked unless allowed,
+  outbound allowed, local rules still merged). Rules from the server only: WinRM, ping, Veyon
+  (port read from the exported Veyon configuration, default 11100); between lab PCs: Delivery
+  Optimization (TCP 7680). The rules are now recreated on every run, so a changed server address
+  or Veyon port is picked up.
+- New: separate Administrator passwords with Windows LAPS (`Invoke-LabSetup.ps1 -Step Laps`,
+  button under step 8): AD schema extension, self-permission on Lab-Computers, policy with a new
+  password every 30 days and 24 hours after use. The PCs page shows a PC's current password
+  (`Get-LabAdminPassword.ps1`, on screen only).
+- New: **List / Remove local accounts** on the PCs page (`Invoke-LabLocalAccounts.ps1 -Mode
+  List|Remove`): removes every local account except the built-in Administrator, Guest,
+  DefaultAccount and WDAGUtilityAccount (by SID 500/501/503/504). Typing DELETE confirms; a PC
+  without a LAPS password in AD is skipped; profile folders stay.
+- New: the web filter's allow-list always lets through the Microsoft Defender update and cloud
+  protection sites (`$RequiredSites` in `Set-LabWebFilter.ps1`), also with an older
+  `AllowedSites.txt`; the default list names them too.
+
 ## 1.7.2 — 2026-12-12
 
 - Fixed: LibreOffice never installed on the PCs ("Installer finished but "LibreOffice*" is not in

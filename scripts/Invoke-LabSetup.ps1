@@ -29,6 +29,9 @@
                       afterwards: the second run gives students access and protects the program files.
       LabComputers  - moves lab PCs (LAB-01 ...) that joined outside the Lab-Computers OU into it,
                       so the lab policies (automatic sign-in, startup script ...) apply to them.
+      Laps          - Windows LAPS: every lab PC's built-in Administrator gets its own random
+                      password, stored in Active Directory and changed every 30 days and 24 hours
+                      after it was used. Extends the AD schema once (cannot be undone; harmless).
     Every step can be run again; it only adds or corrects what is missing.
 
 .EXAMPLE
@@ -40,7 +43,7 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('ListAdapters', 'ServerBasics', 'Domain', 'Network', 'Accounts', 'Shares', 'GroupPolicy',
-        'EdgeAllowList', 'EdgeOpen', 'Veyon', 'VeyonComputers', 'Office', 'RapidTyping', 'LabComputers')]
+        'EdgeAllowList', 'EdgeOpen', 'Veyon', 'VeyonComputers', 'Office', 'RapidTyping', 'LabComputers', 'Laps')]
     [string]$Step,
     [string]$AdapterName
 )
@@ -396,6 +399,67 @@ function Remove-LabServerSeat {
     Write-Host 'Dedicated server: the student group may no longer sign in on the server.'
 }
 
+function Set-LabComputerSecurity {
+    # Security settings for the lab PCs (Lab - Computer Settings).
+    param($Gpo)
+    # No AutoRun or AutoPlay from any drive: a USB stick cannot start anything by itself.
+    Set-LabPolicy $Gpo 'HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' DWord 255
+    Set-LabPolicy $Gpo 'HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoAutorun' DWord 1
+    Set-LabPolicy $Gpo 'HKLM\Software\Policies\Microsoft\Windows\Explorer' 'NoAutoplayfornonVolume' DWord 1
+    # Microsoft Defender: real-time protection always on, potentially unwanted apps blocked,
+    # USB drives scanned. Definitions update through the web filter (AllowedSites.txt).
+    $defender = 'HKLM\Software\Policies\Microsoft\Windows Defender'
+    Set-LabPolicy $Gpo $defender 'PUAProtection' DWord 1
+    Set-LabPolicy $Gpo "$defender\Real-Time Protection" 'DisableRealtimeMonitoring' DWord 0
+    Set-LabPolicy $Gpo "$defender\Real-Time Protection" 'DisableBehaviorMonitoring' DWord 0
+    Set-LabPolicy $Gpo "$defender\Scan" 'DisableRemovableDriveScanning' DWord 0
+    # No LLMNR or NetBIOS name look-ups (a laptop on the lab network could answer them and catch
+    # sign-in hashes). The lab finds everything through the server's DNS.
+    Set-LabPolicy $Gpo 'HKLM\Software\Policies\Microsoft\Windows NT\DNSClient' 'EnableMulticast' DWord 0
+    Set-LabPolicy $Gpo 'HKLM\Software\Policies\Microsoft\Windows NT\DNSClient' 'EnableNetbios' DWord 0
+    # Microsoft accounts cannot be added or used to sign in.
+    Set-LabPolicy $Gpo 'HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System' 'NoConnectedUser' DWord 3
+}
+
+function Get-LabVeyonPort {
+    # The Veyon Server port from the configuration exported in the Veyon step (default 11100).
+    $path = Join-Path (Join-Path ([string]$Lab.SoftwareRoot) 'Veyon') 'veyon-config.json'
+    if (Test-Path -LiteralPath $path) {
+        $config = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        # An empty file gives $null; a missing key reads as $null too.
+        if ($config -and $config.Network -and $config.Network.VeyonServerPort -and [int]$config.Network.VeyonServerPort -gt 0) {
+            return [int]$config.Network.VeyonServerPort
+        }
+    }
+    return 11100
+}
+
+function Set-LabFirewallRule {
+    # Creates the inbound allow rule, or replaces it so a changed port or address is picked up.
+    param([string]$Store, [string]$Name, [hashtable]$Rule, [string[]]$Existing)
+    if ($Existing -contains $Name) { Remove-NetFirewallRule -PolicyStore $Store -DisplayName $Name }
+    $null = New-NetFirewallRule -PolicyStore $Store -DisplayName $Name -Direction Inbound -Profile Domain -Action Allow @Rule
+}
+
+function Set-LabFirewall {
+    # Windows Firewall on for every network type and enforced by policy: incoming connections are
+    # blocked unless a rule allows them, outgoing ones are allowed. Windows' own rules on the PC
+    # stay in use (AllowLocalFirewallRules), so sign-in, policies and the shares keep working.
+    param([string]$Store)
+    Set-NetFirewallProfile -PolicyStore $Store -Profile Domain, Private, Public -Enabled True `
+        -DefaultInboundAction Block -DefaultOutboundAction Allow -AllowLocalFirewallRules True `
+        -AllowLocalIPsecRules True -NotifyOnListen False
+    $server = [string]$Lab.ServerIp
+    $veyonPort = Get-LabVeyonPort
+    # A new GPO has no firewall rules yet; Get-NetFirewallRule reports that as an error, which is expected here.
+    $existing = @(Get-NetFirewallRule -PolicyStore $Store -ErrorAction SilentlyContinue | ForEach-Object { $_.DisplayName })
+    Set-LabFirewallRule $Store 'Lab - WinRM from server' @{ Protocol = 'TCP'; LocalPort = '5985'; RemoteAddress = $server } $existing
+    Set-LabFirewallRule $Store 'Lab - Ping from server' @{ Protocol = 'ICMPv4'; IcmpType = '8'; RemoteAddress = $server } $existing
+    Set-LabFirewallRule $Store 'Lab - Veyon from server' @{ Protocol = 'TCP'; LocalPort = [string]$veyonPort; RemoteAddress = $server } $existing
+    Set-LabFirewallRule $Store 'Lab - Delivery Optimization from lab PCs' @{ Protocol = 'TCP'; LocalPort = '7680'; RemoteAddress = 'LocalSubnet' } $existing
+    Write-Host ('Firewall: on and enforced; allowed in from the server: WinRM, ping, Veyon (port {0}); between lab PCs: update sharing (7680).' -f $veyonPort)
+}
+
 function Invoke-GroupPolicy {
     Import-Module GroupPolicy, ActiveDirectory
     $domain = Get-ADDomain
@@ -423,6 +487,17 @@ function Invoke-GroupPolicy {
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate\AU' 'AUOptions' DWord 2
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'SetUpdateNotificationLevel' DWord 1
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'UpdateNotificationLevel' DWord 2
+    # Updates are started from Lab Manager (Maintenance page) while the web filter is off. Windows
+    # never restarts on its own while the student is signed in, keeps 7:00-18:00 free, and gets a
+    # new Windows version only when it is a year old. Delivery Optimization in LAN mode: a PC that
+    # has downloaded an update passes it on to the other lab PCs (firewall rule below).
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoRebootWithLoggedOnUsers' DWord 1
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'SetActiveHours' DWord 1
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'ActiveHoursStart' DWord 7
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'ActiveHoursEnd' DWord 18
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'DeferFeatureUpdates' DWord 1
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'DeferFeatureUpdatesPeriodInDays' DWord 365
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\DeliveryOptimization' 'DODownloadMode' DWord 1
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Power\PowerSettings\29F6C1DB-86DA-48C5-9FDB-F2B67B1F44DA' 'ACSettingIndex' DWord 0
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\WindowsStore' 'RemoveWindowsStore' DWord 1
     Set-LabMachineAppPolicy -Gpo $c
@@ -441,18 +516,13 @@ function Invoke-GroupPolicy {
     Set-LabPreference $c Computer $winlogon 'DefaultPassword' String $studentPassword
     Set-LabPreference $c Computer $winlogon 'ForceAutoLogon' String '1'
     Set-LabPreference $c Computer 'HKLM\SYSTEM\CurrentControlSet\Services\WinRM' 'Start' DWord 2
+    # Fast Startup off: "Shut down" must be a real shutdown, or the startup script (profile reset,
+    # software) does not run at the next start and Wake-on-LAN fails on many network cards. The
+    # policy "Require use of fast startup" cannot switch it off, so set the value itself.
+    Set-LabPreference $c Computer 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' DWord 0
 
-    $store = '{0}\Lab - Computer Settings' -f $fqdn
-    # A new GPO has no firewall rules yet; Get-NetFirewallRule reports that as an error, which is expected here.
-    $rules = @(Get-NetFirewallRule -PolicyStore $store -ErrorAction SilentlyContinue | ForEach-Object { $_.DisplayName })
-    if ($rules -notcontains 'Lab - WinRM from server') {
-        $null = New-NetFirewallRule -PolicyStore $store -DisplayName 'Lab - WinRM from server' -Direction Inbound -Protocol TCP `
-            -LocalPort 5985 -RemoteAddress ([string]$Lab.ServerIp) -Profile Domain -Action Allow
-    }
-    if ($rules -notcontains 'Lab - Ping from server') {
-        $null = New-NetFirewallRule -PolicyStore $store -DisplayName 'Lab - Ping from server' -Direction Inbound -Protocol ICMPv4 `
-            -IcmpType 8 -RemoteAddress ([string]$Lab.ServerIp) -Profile Domain -Action Allow
-    }
+    Set-LabComputerSecurity -Gpo $c
+    Set-LabFirewall -Store ('{0}\Lab - Computer Settings' -f $fqdn)
     Write-Host 'Lab - Computer Settings: done.'
 
     # --- Lab - Student Restrictions -----------------------------------------------------
@@ -816,6 +886,41 @@ function Invoke-LabComputers {
     Write-Host 'Restart these PCs (twice) so they pick up the lab policies.'
 }
 
+# ------------------------------------------------------------------------------ Laps
+function Invoke-Laps {
+    Import-Module GroupPolicy, ActiveDirectory, LAPS
+    $dn = (Get-ADDomain).DistinguishedName
+    $labOu = 'OU=Lab-Computers,OU=Lab,{0}' -f $dn
+    if (@(Get-ADOrganizationalUnit -Filter 'Name -eq "Lab-Computers"' -SearchBase ('OU=Lab,{0}' -f $dn) -SearchScope OneLevel).Count -eq 0) {
+        throw 'The Lab-Computers OU does not exist yet. Run setup step 4 (Accounts) first.'
+    }
+    # Adds the LAPS attributes to the AD schema. Running it again when they exist changes nothing.
+    Update-LapsADSchema -Confirm:$false
+    Write-Host 'Active Directory schema: LAPS attributes present.'
+    # Lets each lab PC write its own password to its computer object.
+    $null = Set-LapsADComputerSelfPermission -Identity $labOu
+    Write-Host 'Lab PCs may store their Administrator password in Active Directory.'
+
+    $c = Get-LabGpo -Name 'Lab - Computer Settings' -LinkTargets @($labOu)
+    $laps = 'HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\LAPS'
+    Set-LabPolicy $c $laps 'BackupDirectory' DWord 2                    # Active Directory
+    Set-LabPolicy $c $laps 'ADPasswordEncryptionEnabled' DWord 1        # readable by Domain Admins only
+    Set-LabPolicy $c $laps 'PasswordAgeDays' DWord 30
+    Set-LabPolicy $c $laps 'PasswordLength' DWord 14
+    Set-LabPolicy $c $laps 'PasswordComplexity' DWord 4                 # upper, lower, digits, symbols
+    Set-LabPolicy $c $laps 'PostAuthenticationResetDelay' DWord 24      # hours after the password was used ...
+    Set-LabPolicy $c $laps 'PostAuthenticationActions' DWord 3          # ... new password and sign that session out
+    # Windows 11 24H2 and later: LAPS also switches the built-in Administrator on, so the password
+    # can actually be used. Older Windows versions ignore this and keep the account as it is.
+    Set-LabPolicy $c $laps 'AutomaticAccountManagementEnabled' DWord 1
+    Set-LabPolicy $c $laps 'AutomaticAccountManagementTarget' DWord 0   # the built-in Administrator
+    Set-LabPolicy $c $laps 'AutomaticAccountManagementEnableAccount' DWord 1
+    Set-LabPolicy $c $laps 'AutomaticAccountManagementRandomizeName' DWord 0
+    Write-Host 'Lab - Computer Settings: LAPS policy set (new password every 30 days, and 24 hours after use).'
+    Write-Host 'PCs store their first password at the next policy refresh (restart them). Read it on the PCs page.'
+    Write-Host 'Other local administrator accounts made when Windows was installed keep their old password: remove them or give each PC its own.'
+}
+
 switch ($Step) {
     'ListAdapters' { Invoke-ListAdapters }
     'ServerBasics' { Invoke-ServerBasics }
@@ -845,4 +950,5 @@ switch ($Step) {
     'Office' { Invoke-Office }
     'RapidTyping' { Invoke-RapidTyping }
     'LabComputers' { Invoke-LabComputers }
+    'Laps' { Invoke-Laps }
 }

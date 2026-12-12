@@ -58,3 +58,40 @@ function Write-LabRemoteError {
         Write-Warning ('{0}: {1}' -f $pc, $err.Exception.Message)
     }
 }
+
+function Get-LabMacTable {
+    # MAC addresses of the lab PCs (name -> "AA-BB-CC-DD-EE-FF"), needed to switch them on with
+    # Wake-on-LAN. Get-LabStatus.ps1 records them whenever a PC is seen online.
+    $path = Join-Path $LabConfigDir 'pc-mac.json'
+    $table = @{}
+    if (-not (Test-Path -LiteralPath $path)) { return $table }
+    $data = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($data) {
+        foreach ($property in $data.PSObject.Properties) { $table[$property.Name] = [string]$property.Value }
+    }
+    return $table
+}
+
+function Save-LabMacTable {
+    param([Parameter(Mandatory)][hashtable]$Table)
+    $path = Join-Path $LabConfigDir 'pc-mac.json'
+    $sorted = [ordered]@{}
+    foreach ($name in @($Table.Keys | Sort-Object)) { $sorted[$name] = $Table[$name] }
+    # Write a new file and swap it in, so a script reading the table never sees half a file.
+    $temp = $path + '.new'
+    Set-Content -LiteralPath $temp -Value (ConvertTo-Json -InputObject $sorted) -Encoding UTF8
+    Move-Item -LiteralPath $temp -Destination $path -Force
+}
+
+function Get-LabNeighborMac {
+    # The MAC addresses the server currently knows (IPv4 address -> "AA-BB-CC-DD-EE-FF"), read
+    # once from its neighbour table. Ping the PCs first so their entries are fresh.
+    $table = @{}
+    $entries = @(Get-NetNeighbor -AddressFamily IPv4 | Where-Object {
+            $_.LinkLayerAddress -and $_.LinkLayerAddress -ne '00-00-00-00-00-00' -and
+            $_.LinkLayerAddress -ne 'FF-FF-FF-FF-FF-FF' -and
+            $_.State -ne 'Unreachable' -and $_.State -ne 'Incomplete'
+        })
+    foreach ($entry in $entries) { $table[[string]$entry.IPAddress] = ([string]$entry.LinkLayerAddress).ToUpper() }
+    return $table
+}

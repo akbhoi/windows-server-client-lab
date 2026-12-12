@@ -5,7 +5,8 @@
 
 .DESCRIPTION
     Modes:
-      AllowList - lab PCs can reach ONLY the sites in AllowedSites.txt (and their sub-sites).
+      AllowList - lab PCs can reach ONLY the sites in AllowedSites.txt (and their sub-sites),
+                  plus the Microsoft Defender update sites ($RequiredSites).
       BlockList - lab PCs can reach everything EXCEPT the sites in BlockedSites.txt.
       Off       - no filtering (use during the maintenance window for Windows Update).
       Show      - shows the current filter, then one line starting with LABFILTER: with the
@@ -36,6 +37,16 @@ if (-not $AllowFile) { $AllowFile = Join-Path $LabConfigDir 'AllowedSites.txt' }
 if (-not $BlockFile) { $BlockFile = Join-Path $LabConfigDir 'BlockedSites.txt' }
 if (-not $LabSubnets) { $LabSubnets = @($Lab.FilterSubnets) }
 if ($LabSubnets.Count -eq 0) { throw 'No filter subnets: set FilterSubnets in lab.json.' }
+
+# Always allowed in AllowList mode, also when AllowedSites.txt (the teacher's list) lacks them:
+# Microsoft Defender virus-definition updates and cloud protection, and the Windows Update
+# servers they come from. Source: Microsoft Learn, "Configure and validate Microsoft Defender
+# Antivirus network connections".
+$RequiredSites = @(
+    'definitionupdates.microsoft.com', 'go.microsoft.com', 'download.microsoft.com',
+    'update.microsoft.com', 'delivery.mp.microsoft.com', 'windowsupdate.com',
+    'crl.microsoft.com', 'wdcp.microsoft.com', 'wdcpalt.microsoft.com', 'wd.microsoft.com'
+)
 
 $SubnetName = 'LabPCs'
 $PolicyName = 'Lab web filter'
@@ -109,7 +120,8 @@ switch ($Mode) {
         Write-Host 'Web filter is OFF: lab PCs can reach every site. Remember to switch it back on.'
     }
     'AllowList' {
-        $names = Read-SiteList -Path $AllowFile
+        $names = @(@(Read-SiteList -Path $AllowFile) + @($RequiredSites | ForEach-Object { $_; ('*.{0}' -f $_) }) |
+                Sort-Object -Unique)
         Remove-LabFilter
         Set-LabSubnet
         try {

@@ -11,6 +11,7 @@
        when RapidTyping is installed in \\<server>\RapidTyping.
     3. Removes every app listed under "Remove" in Config\software.json.
     4. Installs every enabled app listed under "Apps" that is missing or too old.
+    5. Turns on "Wake on Magic Packet" on the wired network card, so Lab Manager can switch the PC on.
     Writes a log to \\<server>\Logs$\<PC name>.log and C:\Windows\Temp\LabStartup.log.
 
     Settings: Config\lab.json and Config\software.json (edit them with Lab Manager).
@@ -222,6 +223,42 @@ function Disable-Bluetooth {
     if ($service) {
         if ($service.StartType -ne 'Disabled') { Set-Service -Name bthserv -StartupType Disabled }
         if ($service.Status -ne 'Stopped') { Stop-Service -Name bthserv -Force }
+    }
+}
+
+function Enable-WakeOnLan {
+    # Lets the wired network card switch the PC on when the server sends a magic packet
+    # (Lab Manager: Power on). Changes a setting only when it differs, because a change restarts
+    # the network card for a moment. Setting names differ between card makers: the common ones
+    # are tried, and a wired card without any of them is a WARNING.
+    # Every enabled wired card, also one without a cable right now or still starting up.
+    $wired = @(Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' -and $_.Status -ne 'Disabled' })
+    foreach ($adapter in $wired) {
+        $known = $false
+        $properties = @(Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties)
+        # *WakeOnMagicPacket is the Windows standard; S5WakeOnLan (Realtek) and EnablePME (Intel)
+        # allow waking from a full shutdown.
+        foreach ($keyword in '*WakeOnMagicPacket', 'S5WakeOnLan', 'EnablePME') {
+            $property = @($properties | Where-Object RegistryKeyword -eq $keyword) | Select-Object -First 1
+            if (-not $property) { continue }
+            $known = $true
+            if ([string]$property.RegistryValue -ne '1') {
+                Set-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword $keyword -RegistryValue 1 -NoRestart
+                Write-Log ('WAKE     {0}: {1} turned on' -f $adapter.Name, $keyword)
+            }
+        }
+        $power = @(Get-NetAdapterPowerManagement -Name $adapter.Name) | Select-Object -First 1
+        if ($power -and [string]$power.WakeOnMagicPacket -eq 'Disabled') {
+            Set-NetAdapterPowerManagement -Name $adapter.Name -WakeOnMagicPacket Enabled -NoRestart
+            Write-Log ('WAKE     {0}: "Wake on magic packet" turned on' -f $adapter.Name)
+            $known = $true
+        }
+        elseif ($power -and [string]$power.WakeOnMagicPacket -eq 'Enabled') {
+            $known = $true
+        }
+        if (-not $known) {
+            Write-Log ('WARNING  Wake-on-LAN: no wake setting found on {0} ({1}); check the BIOS and the card driver' -f $adapter.Name, $adapter.InterfaceDescription)
+        }
     }
 }
 
@@ -493,6 +530,9 @@ try {
     }
     try { Add-AppShortcuts }
     catch { $failed++; Write-Log ('ERROR    app shortcuts: {0}' -f $_.Exception.Message) }
+    # Last, as a changed setting takes effect when the network card next restarts.
+    try { Enable-WakeOnLan }
+    catch { $failed++; Write-Log ('ERROR    Wake-on-LAN: {0}' -f $_.Exception.Message) }
     Write-Log ('--- Finished with {0} error(s) ---' -f $failed)
     if ($failed -gt 0) { exit 1 }
     exit 0
