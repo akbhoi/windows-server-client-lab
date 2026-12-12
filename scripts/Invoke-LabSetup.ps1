@@ -18,7 +18,8 @@
                       Needs $env:LAB_STUDENT_PASSWORD (for automatic sign-in).
       EdgeAllowList - Edge: block every site except Config\AllowedSites.txt (matches the AllowList filter).
       EdgeOpen      - Edge: remove the block-all and allow lists (matches the BlockList and Off filter).
-      Veyon         - creates the Veyon key pair and exports key and configuration to the share.
+      Veyon         - creates the Veyon key pair, lets the admin account read the private key
+                      (for Veyon Master) and exports public key and configuration to the share.
       VeyonComputers- adds every lab PC (name and fixed address from lab.json) to Veyon Master.
       Office        - writes Office\configuration.xml and downloads Office to the share.
                       Uses $env:LAB_OFFICE_KEY (MAK key; empty = KMS activation).
@@ -619,6 +620,13 @@ function Invoke-Veyon {
         $null = Invoke-VeyonCli -Arguments @('authkeys', 'create', 'teacher')
         Write-Host 'Veyon key pair "teacher" created.'
     }
+    # Veyon lets only Administrators read a new private key. Veyon Master runs without elevation,
+    # and UAC filters the Administrators and Domain Admins groups out of that token, so Master finds
+    # no key. Give the admin account itself read access; not a group, because LAB\student signs in
+    # on this server when it is a student seat.
+    $owner = '{0}\{1}' -f [string]$Lab.NetBios, [string]$Lab.AdminUser
+    $null = Invoke-VeyonCli -Arguments @('authkeys', 'setaccessgroup', 'teacher/private', $owner)
+    Write-Host ('Veyon Master can read the private key when {0} is signed in (no "Run as administrator" needed).' -f $owner)
     $pem = Join-Path $folder 'teacher_public_key.pem'
     if (Test-Path -LiteralPath $pem) { Remove-Item -LiteralPath $pem -Force }
     $null = Invoke-VeyonCli -Arguments @('authkeys', 'export', 'teacher/public', $pem)
