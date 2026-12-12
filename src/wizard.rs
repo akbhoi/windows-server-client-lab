@@ -10,7 +10,7 @@ use crate::runner::{LineKind, TaskKind};
 use crate::tabs::{self, STEP_COUNT};
 use crate::theme::{self, Tone};
 use crate::{install, validate, LabApp, PendingTask, SettingsText, Tab};
-use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Ui, Vec2};
+use eframe::egui::{self, Color32, RichText, Sense, Ui, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -562,17 +562,8 @@ fn go_to(app: &mut LabApp, index: usize) {
 /// The left column: every page, done ones ticked, the current one highlighted.
 pub fn rail(app: &mut LabApp, ui: &mut Ui) {
     let current = app.progress.page().index();
-    ui.add_space(theme::space::M);
-    ui.label(
-        RichText::new("Lab Manager setup")
-            .font(theme::semibold(theme::text::HEADING))
-            .color(Color32::WHITE),
-    );
-    ui.label(
-        RichText::new(format!("Page {} of {PAGE_COUNT}", current + 1))
-            .color(theme::NAVY_MUTED)
-            .size(theme::text::SMALL),
-    );
+    ui.add_space(theme::space::L);
+    theme::app_mark(ui, "Lab Manager setup", "Most of a day, mostly waiting");
     ui.add_space(theme::space::M);
     let unlocked = welcome_complete(&app.progress, &app.cfg);
     egui::ScrollArea::vertical()
@@ -585,11 +576,11 @@ pub fn rail(app: &mut LabApp, ui: &mut Ui) {
                     ui.add_space(theme::space::S);
                 }
                 if index == FIRST_STEP_INDEX {
-                    ui.label(
-                        RichText::new("Setup steps")
-                            .color(theme::NAVY_MUTED)
-                            .size(theme::text::SMALL),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.add_space(theme::space::S + 2.0);
+                        theme::group_label(ui, "Setup steps");
+                    });
+                    ui.add_space(theme::space::XS);
                 }
                 let mark = rail_mark(app, page, current);
                 let enabled = unlocked || index == 0;
@@ -626,7 +617,7 @@ fn rail_mark(app: &LabApp, page: Page, current: usize) -> Mark {
 }
 
 fn rail_item(ui: &mut Ui, page: Page, mark: Mark, current: bool, enabled: bool) -> bool {
-    let size = Vec2::new(ui.available_width(), 30.0);
+    let size = Vec2::new(ui.available_width(), 34.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -634,63 +625,69 @@ fn rail_item(ui: &mut Ui, page: Page, mark: Mark, current: bool, enabled: bool) 
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     let painter = ui.painter();
-    let fill = if current {
-        theme::NAVY_SELECTED
-    } else if enabled && response.hovered() {
-        theme::NAVY_HOVER
-    } else {
-        theme::NAVY
-    };
-    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    let hovered = enabled && response.hovered();
+    theme::paint_nav_row(painter, rect, current, hovered);
 
-    let center = rect.left_center() + Vec2::new(18.0, 0.0);
-    let ring = if current {
-        Color32::WHITE
+    let center = rect.left_center() + Vec2::new(20.0, 0.0);
+    let ring = if enabled {
+        theme::LINE_STRONG
     } else {
-        theme::NAVY_MUTED
+        theme::LINE
+    };
+    let number_color = if enabled {
+        theme::SIDE_MUTED
+    } else {
+        theme::LINE_STRONG
     };
     match mark {
-        Mark::Done => theme::paint_tick(
-            painter,
-            center,
-            9.0,
-            true,
-            Color32::from_rgb(0x3F, 0xA3, 0x6B),
-            ring,
-        ),
+        Mark::Done => theme::paint_tick(painter, center, 10.0, true, theme::GREEN, ring),
         Mark::Missing => {
-            painter.circle_filled(center, 9.0, Color32::from_rgb(0xE0, 0xA8, 0x3C));
+            painter.circle_filled(center, 10.0, theme::AMBER);
             painter.text(
                 center,
                 egui::Align2::CENTER_CENTER,
                 "!",
                 theme::semibold(theme::text::SMALL),
-                theme::NAVY,
+                Color32::WHITE,
             );
         }
         Mark::Running => {
-            painter.circle_stroke(center, 8.25, egui::Stroke::new(2.0, theme::ACCENT_SOFT));
-            painter.circle_filled(center, 3.5, theme::ACCENT_SOFT);
+            painter.circle_stroke(center, 9.25, egui::Stroke::new(2.0, theme::ACCENT));
+            painter.circle_filled(center, 4.0, theme::ACCENT);
+        }
+        Mark::Plain if current => {
+            painter.circle_filled(center, 10.0, theme::ACCENT);
+            if let Page::Step(n) = page {
+                painter.text(
+                    center,
+                    egui::Align2::CENTER_CENTER,
+                    n.to_string(),
+                    theme::semibold(theme::text::SMALL),
+                    Color32::WHITE,
+                );
+            }
         }
         Mark::Plain => {
-            painter.circle_stroke(center, 8.25, egui::Stroke::new(1.5, ring));
+            painter.circle_stroke(center, 9.25, egui::Stroke::new(1.5, ring));
             if let Page::Step(n) = page {
                 painter.text(
                     center,
                     egui::Align2::CENTER_CENTER,
                     n.to_string(),
                     egui::FontId::proportional(theme::text::SMALL),
-                    ring,
+                    number_color,
                 );
             }
         }
     }
     let text_color = if current {
-        Color32::WHITE
+        theme::ACCENT
+    } else if hovered {
+        theme::INK
     } else if enabled {
-        theme::NAVY_TEXT
+        theme::SIDE_TEXT
     } else {
-        theme::NAVY_MUTED
+        theme::SIDE_MUTED
     };
     let font = if current {
         theme::semibold(theme::text::BODY)
@@ -698,7 +695,7 @@ fn rail_item(ui: &mut Ui, page: Page, mark: Mark, current: bool, enabled: bool) 
         egui::FontId::proportional(theme::text::BODY)
     };
     painter.text(
-        rect.left_center() + Vec2::new(36.0, 0.0),
+        rect.left_center() + Vec2::new(40.0, 0.0),
         egui::Align2::LEFT_CENTER,
         page.title(),
         font,
@@ -756,6 +753,15 @@ pub fn nav_bar(app: &mut LabApp, ui: &mut Ui) {
 // -------------------------------------------------------------------------------- Pages
 
 pub fn page(app: &mut LabApp, ui: &mut Ui) {
+    let index = app.progress.page().index();
+    ui.label(
+        RichText::new(format!("Page {} of {PAGE_COUNT}", index + 1))
+            .font(theme::semibold(theme::text::SMALL))
+            .color(theme::MUTED),
+    );
+    ui.add_space(theme::space::XS);
+    theme::progress_bar(ui, index as f32 / (PAGE_COUNT - 1) as f32);
+    ui.add_space(theme::space::L);
     match app.progress.page() {
         Page::Welcome => welcome(app, ui),
         Page::Server => server(app, ui),

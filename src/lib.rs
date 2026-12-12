@@ -888,24 +888,19 @@ impl LabApp {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(theme::space::M);
-        ui.label(
-            egui::RichText::new("Lab Manager")
-                .font(theme::semibold(theme::text::HEADING))
-                .color(egui::Color32::WHITE),
+        ui.add_space(theme::space::L);
+        theme::app_mark(
+            ui,
+            "Lab Manager",
+            &format!("{} on {}", self.cfg.server_name, self.cfg.domain),
         );
-        ui.label(
-            egui::RichText::new(format!("{} on {}", self.cfg.server_name, self.cfg.domain))
-                .color(theme::NAVY_MUTED)
-                .size(theme::text::SMALL),
-        );
+        ui.spacing_mut().item_spacing.y = 2.0;
         for (group, tabs) in Tab::GROUPS {
             ui.add_space(theme::space::L);
-            ui.label(
-                egui::RichText::new(group)
-                    .color(theme::NAVY_MUTED)
-                    .size(theme::text::SMALL),
-            );
+            ui.horizontal(|ui| {
+                ui.add_space(theme::space::S + 2.0);
+                theme::group_label(ui, group);
+            });
             ui.add_space(theme::space::XS);
             if tabs.contains(&Tab::Settings)
                 && nav_item(ui, theme::icon::WIZARD, "Setup wizard", false, false)
@@ -927,18 +922,30 @@ impl LabApp {
     fn output_panel(&mut self, ui: &mut egui::Ui) {
         // The output reads like a console: dark background, monospace, coloured by kind.
         ui.style_mut().visuals = egui::Visuals::dark();
-        ui.style_mut().visuals.widgets.inactive.weak_bg_fill =
-            egui::Color32::from_rgb(0x24, 0x31, 0x42);
+        let widgets = &mut ui.style_mut().visuals.widgets;
+        widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(0x1E, 0x29, 0x3B);
+        widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(0x33, 0x41, 0x55);
+        for state in [&mut widgets.inactive, &mut widgets.hovered] {
+            state.corner_radius = egui::CornerRadius::same(6);
+        }
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new("Activity")
                     .font(theme::semibold(theme::text::BODY))
-                    .color(theme::CONSOLE_TEXT),
+                    .color(egui::Color32::WHITE),
             );
             ui.add_space(theme::space::S);
             let running = self.runner.running();
             if running.is_empty() {
-                ui.label(egui::RichText::new("Ready").color(theme::CONSOLE_SUCCESS));
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), 3.5, theme::CONSOLE_SUCCESS);
+                ui.label(
+                    egui::RichText::new("Ready")
+                        .font(theme::semibold(theme::text::BODY))
+                        .color(theme::CONSOLE_SUCCESS),
+                );
             } else {
                 theme::busy_mark(ui, theme::CONSOLE_WARNING);
                 let text: Vec<String> = running
@@ -1054,7 +1061,11 @@ impl LabApp {
             return;
         };
         let mut decision: Option<bool> = None;
-        egui::Modal::new(egui::Id::unique("lab-manager-confirm")).show(ctx, |ui| {
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .corner_radius(egui::CornerRadius::same(theme::radius::CARD))
+            .inner_margin(egui::Margin::same(24));
+        let modal = egui::Modal::new(egui::Id::unique("lab-manager-confirm")).frame(frame);
+        modal.show(ctx, |ui| {
             ui.set_max_width(480.0);
             ui.label(
                 egui::RichText::new(&confirm.title)
@@ -1077,7 +1088,7 @@ impl LabApp {
                 let allowed = confirm
                     .require_word
                     .is_none_or(|w| confirm.typed.trim() == w);
-                if theme::danger_button(ui, allowed, &confirm.action) {
+                if theme::danger_filled_button(ui, allowed, &confirm.action) {
                     decision = Some(true);
                 }
                 if theme::button(ui, true, "Cancel") {
@@ -1201,20 +1212,20 @@ impl eframe::App for LabApp {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         let wizard = self.wizard.open;
-        let navy = egui::Frame::new()
-            .fill(theme::NAVY)
-            .inner_margin(egui::Margin::symmetric(14, 0));
+        let side = egui::Frame::new()
+            .fill(theme::SIDE)
+            .inner_margin(egui::Margin::symmetric(16, 0));
         if wizard {
             egui::Panel::left("wizard-rail")
-                .exact_size(250.0)
+                .exact_size(264.0)
                 .resizable(false)
-                .frame(navy)
+                .frame(side)
                 .show(ui, |ui| wizard::rail(self, ui));
         } else {
             egui::Panel::left("nav")
-                .exact_size(214.0)
+                .exact_size(232.0)
                 .resizable(false)
-                .frame(navy)
+                .frame(side)
                 .show(ui, |ui| self.sidebar(ui));
         }
         egui::Panel::bottom("output")
@@ -1224,7 +1235,7 @@ impl eframe::App for LabApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::CONSOLE)
-                    .inner_margin(egui::Margin::symmetric(16, 10)),
+                    .inner_margin(egui::Margin::symmetric(20, 9)),
             )
             .show(ui, |ui| self.output_panel(ui));
         if wizard {
@@ -1234,7 +1245,7 @@ impl eframe::App for LabApp {
                     egui::Frame::new()
                         .fill(theme::CARD)
                         .stroke(egui::Stroke::new(1.0, theme::LINE))
-                        .inner_margin(egui::Margin::symmetric(32, 12)),
+                        .inner_margin(egui::Margin::symmetric(32, 14)),
                 )
                 .show(ui, |ui| wizard::nav_bar(self, ui));
         }
@@ -1253,10 +1264,10 @@ impl eframe::App for LabApp {
                     .show(ui, |ui| {
                         egui::Frame::new()
                             .inner_margin(egui::Margin {
-                                left: 32,
-                                right: 32,
-                                top: 26,
-                                bottom: 20,
+                                left: 40,
+                                right: 40,
+                                top: 32,
+                                bottom: 24,
                             })
                             .show(ui, |ui| {
                                 // Long lines are hard to read: keep pages to a comfortable width.
@@ -1359,41 +1370,28 @@ pub fn file_stamp(path: &Path) -> String {
 /// One row of the sidebar navigation, with an optional dot (unsaved changes). Returns true
 /// when clicked.
 fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool, dot: bool) -> bool {
-    let size = egui::Vec2::new(ui.available_width(), 34.0);
+    let size = egui::Vec2::new(ui.available_width(), 38.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let fill = if selected {
-        theme::NAVY_SELECTED
-    } else if response.hovered() {
-        theme::NAVY_HOVER
-    } else {
-        theme::NAVY
-    };
     let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::same(6), fill);
-    if selected {
-        let bar = egui::Rect::from_min_size(rect.min, egui::Vec2::new(3.0, rect.height()));
-        painter.rect_filled(
-            bar,
-            egui::CornerRadius::same(2),
-            egui::Color32::from_rgb(0x9C, 0xC0, 0xF2),
-        );
-    }
+    theme::paint_nav_row(painter, rect, selected, response.hovered());
     let font = if selected {
         theme::semibold(theme::text::BODY)
     } else {
         egui::FontId::proportional(theme::text::BODY)
     };
-    let color = if selected {
-        egui::Color32::WHITE
+    let (icon_color, color) = if selected {
+        (theme::ACCENT, theme::ACCENT)
+    } else if response.hovered() {
+        (theme::INK, theme::INK)
     } else {
-        theme::NAVY_TEXT
+        (theme::SIDE_MUTED, theme::SIDE_TEXT)
     };
     painter.text(
-        rect.left_center() + egui::Vec2::new(14.0, 0.0),
+        rect.left_center() + egui::Vec2::new(12.0, 0.0),
         egui::Align2::LEFT_CENTER,
         icon,
-        egui::FontId::proportional(17.0),
-        color,
+        egui::FontId::proportional(18.0),
+        icon_color,
     );
     painter.text(
         rect.left_center() + egui::Vec2::new(42.0, 0.0),
@@ -1406,7 +1404,7 @@ fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool, dot: bool
         painter.circle_filled(
             rect.right_center() - egui::Vec2::new(14.0, 0.0),
             4.0,
-            egui::Color32::from_rgb(0xF2, 0xC3, 0x6B),
+            theme::AMBER,
         );
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, text));
