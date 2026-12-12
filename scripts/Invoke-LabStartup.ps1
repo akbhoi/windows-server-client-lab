@@ -83,9 +83,11 @@ function Reset-StudentProfile {
 function New-DesktopShortcut {
     param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Target, [string]$WorkingDirectory)
     $path = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) ($Name + '.lnk')
-    if (Test-Path -LiteralPath $path) { return }
+    $exists = Test-Path -LiteralPath $path
     $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut($path)
+    $shortcut = $shell.CreateShortcut($path)   # loads the existing shortcut, if there is one
+    # An existing shortcut is kept unless its target changed (e.g. a new version folder after an update).
+    if ($exists -and $shortcut.TargetPath -eq $Target) { return }
     $shortcut.TargetPath = $Target
     if ($WorkingDirectory) { $shortcut.WorkingDirectory = $WorkingDirectory }
     $shortcut.Save()
@@ -113,6 +115,25 @@ function Add-RapidTypingShortcut {
     $folder = '\\{0}\RapidTyping' -f $Lab.ServerName
     $exe = Join-Path $folder 'RapidTyping.exe'
     if (Test-Path -LiteralPath $exe) { New-DesktopShortcut -Name 'RapidTyping' -Target $exe -WorkingDirectory $folder }
+}
+
+function Add-AppShortcuts {
+    # Desktop shortcuts for installed apps whose installers make none (LibreOffice is installed with
+    # CREATEDESKTOPLINK=0, MySQL Workbench only adds a Start menu entry). Run after the installs.
+    $office = Join-Path $env:ProgramFiles 'LibreOffice\program\soffice.exe'
+    if (Test-Path -LiteralPath $office) {
+        New-DesktopShortcut -Name 'LibreOffice' -Target $office -WorkingDirectory (Split-Path -Parent $office)
+    }
+    $mysql = Join-Path $env:ProgramFiles 'MySQL'
+    if (Test-Path -LiteralPath $mysql) {
+        # The folder name carries the version (MySQL Workbench 8.0 CE ...); the newest one wins.
+        $workbench = @(Get-ChildItem -LiteralPath $mysql -Directory | Where-Object { $_.Name -like 'MySQL Workbench*' } |
+            ForEach-Object { Join-Path $_.FullName 'MySQLWorkbench.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } | Sort-Object) | Select-Object -Last 1
+        if ($workbench) {
+            New-DesktopShortcut -Name 'MySQL Workbench' -Target $workbench -WorkingDirectory (Split-Path -Parent $workbench)
+        }
+    }
 }
 
 function Start-AppLockerService {
@@ -434,6 +455,8 @@ try {
         try { Install-App -App $app }
         catch { $failed++; Write-Log ('ERROR    {0}: {1}' -f $app.Name, $_.Exception.Message) }
     }
+    try { Add-AppShortcuts }
+    catch { $failed++; Write-Log ('ERROR    app shortcuts: {0}' -f $_.Exception.Message) }
     Write-Log ('--- Finished with {0} error(s) ---' -f $failed)
     if ($failed -gt 0) { exit 1 }
     exit 0

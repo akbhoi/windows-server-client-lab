@@ -7,6 +7,9 @@
   features on a first install, reports success and keeps nothing. The default LibreOffice line now
   has `ADDLOCAL=ALL`, and `Invoke-LabStartup.ps1` adds `ADDLOCAL=ALL` to any .msi whose arguments
   have `REMOVE=` without a list of features to add, so an existing `software.json` works unchanged.
+- New: the PCs get desktop shortcuts for LibreOffice and MySQL Workbench once they are installed
+  (their installers make none). A desktop shortcut whose program moved, e.g. to a new Workbench
+  version folder, is updated.
 
 ## 1.7.1 — 2026-12-12
 
