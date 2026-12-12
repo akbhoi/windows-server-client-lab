@@ -503,21 +503,6 @@ impl Runner {
             .collect()
     }
 
-    /// Title and seconds of the running changing task.
-    pub fn running_current(&self) -> Option<(String, u64)> {
-        self.current
-            .as_ref()
-            .map(|t| (t.title.clone(), t.started.elapsed().as_secs()))
-    }
-
-    /// Title and seconds of the running read-only task, unless it is a quiet refresh.
-    pub fn running_query(&self) -> Option<(String, u64)> {
-        self.query
-            .as_ref()
-            .filter(|t| !t.quiet)
-            .map(|t| (t.title.clone(), t.started.elapsed().as_secs()))
-    }
-
     pub fn note(&mut self, kind: LineKind, text: impl Into<String>) {
         self.log.push(LogLine {
             kind,

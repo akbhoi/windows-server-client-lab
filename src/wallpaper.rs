@@ -313,6 +313,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             );
             app.ask(
                 "Go back to the Windows default wallpaper?",
+                "Use the Windows default",
                 "The lab picture is removed from the server, and the PCs show the Windows \
                  default after their next restart. Students still cannot change the wallpaper.",
                 None,

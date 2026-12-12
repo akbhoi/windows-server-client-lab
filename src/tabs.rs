@@ -80,6 +80,14 @@ pub(crate) fn plain_task(title: &str, body: String) -> PendingTask {
     }
 }
 
+/// "Restart 5 PCs": the confirm button of a restart.
+fn restart_label(count: usize) -> String {
+    match count {
+        1 => "Restart 1 PC".to_string(),
+        n => format!("Restart {n} PCs"),
+    }
+}
+
 const RESTART_WARNING: &str =
     "Students see a 30-second warning. Anything not saved in Documents is lost.";
 
@@ -191,6 +199,7 @@ fn step_1(app: &mut LabApp, ui: &mut Ui) {
                     let task = plain_task("Restart the server", "Restart-Computer -Force".into());
                     app.ask(
                         "Restart the server?",
+                        "Restart the server",
                         "Save your work in other programs first. Start Lab Manager again after the restart.",
                         None,
                         task,
@@ -235,6 +244,7 @@ fn step_2(app: &mut LabApp, ui: &mut Ui) {
                     app.secrets.dsrm_again.clear();
                     app.ask(
                         "Create the domain now?",
+                        "Create the domain",
                         "The server restarts automatically when this finishes. Afterwards sign in \
                          as the domain Administrator and start Lab Manager again.",
                         None,
@@ -512,6 +522,7 @@ fn step_8(app: &mut LabApp, ui: &mut Ui) {
                 app.secrets.student.clear();
                 app.ask(
                     "Create or update the lab policies?",
+                    "Write the policies",
                     "All existing Group Policy objects are backed up to GPO-Backups on the data drive \
                      first. Run this again whenever you change the student password.",
                     None,
@@ -612,7 +623,13 @@ fn outside_ou_box(app: &mut LabApp, ui: &mut Ui) {
              they pick up the lab policies. Then press \"Check what is already set up\" again.",
             outside.join(", ")
         );
-        app.ask("Move these PCs to Lab-Computers?", &body, None, task);
+        app.ask(
+            "Move these PCs to Lab-Computers?",
+            "Move the PCs",
+            &body,
+            None,
+            task,
+        );
     }
 }
 
@@ -841,6 +858,7 @@ fn start_app_locker(app: &mut LabApp, task: PendingTask) {
     if task.after == Some(After::AppLocker("Enforce")) {
         app.ask(
             "Write the rules in enforce mode?",
+            "Block other programs",
             "Students can then start only the allowed programs. PCs apply the rules at their next \
              restart.",
             None,
@@ -1125,7 +1143,13 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool) {
                 "Restart-LabPCs.ps1",
                 &names_arg(&selected),
             );
-            app.ask("Restart the selected PCs?", RESTART_WARNING, None, task);
+            app.ask(
+                "Restart the selected PCs?",
+                &restart_label(selected.len()),
+                RESTART_WARNING,
+                None,
+                task,
+            );
         }
     });
 }
@@ -1319,7 +1343,7 @@ fn pcs_problems(app: &LabApp, ui: &mut Ui) {
 
 // ============================================================================ Software
 /// Shows why the lists could not be read, with a way to try again.
-fn lists_problem(app: &mut LabApp, ui: &mut Ui) {
+pub(crate) fn lists_problem(app: &mut LabApp, ui: &mut Ui) {
     let dir = app.cfg.config_dir();
     if !dir.is_dir() {
         theme::callout(
@@ -1373,7 +1397,13 @@ pub fn software(app: &mut LabApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         if theme::danger_button(ui, !busy, "Restart all PCs now to apply") {
             let task = app.script_task("Restart all PCs", "Restart-LabPCs.ps1", "");
-            app.ask("Restart all lab PCs?", RESTART_WARNING, None, task);
+            app.ask(
+                "Restart all lab PCs?",
+                "Restart all PCs",
+                RESTART_WARNING,
+                None,
+                task,
+            );
         }
         if theme::button(ui, true, "Reload from share") {
             app.reload_lists();
@@ -1698,6 +1728,7 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
             task.after = Some(After::AppLocker("Enforce"));
             app.ask(
                 "Really block everything else?",
+                "Block other programs",
                 "Test in audit mode first (guide 13.1). PCs apply the rules at their next restart.",
                 None,
                 task,
@@ -1762,100 +1793,10 @@ fn save_programs(app: &mut LabApp) -> bool {
 }
 
 // ============================================================================ Websites
-pub fn websites(app: &mut LabApp, ui: &mut Ui) {
-    let busy = app.runner.is_busy();
-    theme::page_header(
-        ui,
-        "Websites",
-        "The web filter works in the server's DNS, so it covers every program on the lab PCs, not \
-         only the browser. One domain per line; each line also covers its sub-sites (example.com \
-         also covers www.example.com). Text after # is a comment. You can paste full addresses: they \
-         are cleaned up when saving.",
-    );
-    lists_problem(app, ui);
-    // Before step 5 there is no Config folder: saving here would create a stray folder tree.
-    if !app.cfg.config_dir().is_dir() {
-        return;
-    }
-    ui.columns(2, |cols| {
-        theme::card(
-            &mut cols[0],
-            None,
-            "Allowed sites",
-            "Used in allow-list mode: only these sites open.",
-            |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut app.allowed_sites)
-                        .code_editor()
-                        .desired_rows(18)
-                        .desired_width(f32::INFINITY),
-                );
-            },
-        );
-        theme::card(
-            &mut cols[1],
-            None,
-            "Blocked sites",
-            "Used in block-list mode: everything except these opens.",
-            |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut app.blocked_sites)
-                        .code_editor()
-                        .desired_rows(18)
-                        .desired_width(f32::INFINITY),
-                );
-            },
-        );
-    });
-    ui.horizontal_wrapped(|ui| {
-        if theme::button(ui, true, "Save lists") {
-            save_sites(app);
-        }
-        if theme::primary_button(ui, !busy, "Save and turn on the allow-list") && save_sites(app) {
-            let task = filter_task(app, "Web filter: allow-list", "AllowList", "EdgeAllowList");
-            app.start(task);
-        }
-        if theme::button(ui, !busy, "Save and turn on the block-list") && save_sites(app) {
-            let task = filter_task(app, "Web filter: block-list", "BlockList", "EdgeOpen");
-            app.ask(
-                "Switch to block-list mode?",
-                "The lab PCs can then reach every website except the blocked ones. Adult and malware \
-                 sites stay blocked by the family-safe DNS.",
-                None,
-                task,
-            );
-        }
-        if theme::danger_button(ui, !busy, "Turn the filter off") {
-            let task = filter_task(app, "Web filter: off", "Off", "EdgeOpen");
-            app.ask(
-                "Turn the web filter off?",
-                "The lab PCs, and Edge, can then reach every website. Use only when needed and turn it \
-                 back on afterwards.",
-                None,
-                task,
-            );
-        }
-        if theme::button(ui, !app.runner.query_busy(), "Show filter status") {
-            let mut task =
-                app.script_task("Web filter: status", "Set-LabWebFilter.ps1", "-Mode Show");
-            task.kind = TaskKind::Query;
-            app.start(task);
-        }
-    });
-    ui.add_space(8.0);
-    theme::hint(
-        ui,
-        "Turning on the allow-list also updates Edge's allow-list policy, which also covers the \
-         server when it is a student seat. Lab PCs notice changes within a few minutes; Edge policy changes after the next sign-in.",
-    );
-    ui.add_space(12.0);
-    adguard_card(app, ui);
-}
-
 /// The AdGuard Home web page; it listens on the server only.
 const ADGUARD_URL: &str = "http://127.0.0.1:3000";
 
-fn adguard_card(app: &mut LabApp, ui: &mut Ui) {
+pub(crate) fn adguard_card(app: &mut LabApp, ui: &mut Ui) {
     let busy = app.runner.is_busy();
     let description = format!(
         "Blocks ads, trackers and harmful sites for every lab PC. It runs on this server behind \
@@ -1904,6 +1845,7 @@ fn adguard_card(app: &mut LabApp, ui: &mut Ui) {
                     );
                     app.ask(
                         "Remove AdGuard Home?",
+                        "Remove AdGuard",
                         "The ad blocker and its settings and rules are deleted, and the server's DNS \
                          sends look-ups straight to the internet DNS servers again. The lab web \
                          filter keeps working.",
@@ -1935,7 +1877,13 @@ fn adguard_install(app: &mut LabApp) {
          stop for a few seconds while the server's DNS restarts.",
         app.cfg.adguard_ip, app.cfg.software_root
     );
-    app.ask("Install AdGuard Home now?", &body, None, task);
+    app.ask(
+        "Install AdGuard Home now?",
+        "Install AdGuard",
+        &body,
+        None,
+        task,
+    );
 }
 
 /// Opens a web address in the default browser.
@@ -1945,63 +1893,13 @@ fn open_url(app: &mut LabApp, url: &str) {
     }
 }
 
-fn save_sites(app: &mut LabApp) -> bool {
-    let (allowed, bad_allowed) = validate::parse_site_list(&app.allowed_sites);
-    let (blocked, bad_blocked) = validate::parse_site_list(&app.blocked_sites);
-    if !bad_allowed.is_empty() || !bad_blocked.is_empty() {
-        let bad: Vec<String> = bad_allowed.into_iter().chain(bad_blocked).collect();
-        app.note(
-            LineKind::Error,
-            format!(
-                "Not saved: these lines are not domain names: {}",
-                bad.join(", ")
-            ),
-        );
-        return false;
-    }
-    let domain = app.cfg.domain.to_ascii_lowercase();
-    if !allowed.contains(&domain) {
-        app.note(
-            LineKind::Error,
-            format!("Not saved: the allowed list must keep \"{domain}\" (the lab network itself), or the PCs stop working."),
-        );
-        return false;
-    }
-    if blocked.contains(&domain) {
-        app.note(
-            LineKind::Error,
-            format!("Not saved: \"{domain}\" (the lab network) must not be blocked."),
-        );
-        return false;
-    }
-    let dir = app.cfg.config_dir();
-    let allowed_text = clean_list_text(&app.allowed_sites);
-    let blocked_text = clean_list_text(&app.blocked_sites);
-    let result = config::write_text(&dir.join("AllowedSites.txt"), &allowed_text)
-        .and_then(|_| config::write_text(&dir.join("BlockedSites.txt"), &blocked_text));
-    match result {
-        Ok(()) => {
-            app.note(
-                LineKind::Success,
-                format!(
-                    "Lists saved ({} allowed, {} blocked).",
-                    allowed.len(),
-                    blocked.len()
-                ),
-            );
-            app.allowed_sites = allowed_text;
-            app.blocked_sites = blocked_text;
-            true
-        }
-        Err(e) => {
-            app.note(LineKind::Error, e);
-            false
-        }
-    }
-}
-
 /// Sets the DNS filter mode and the matching Edge policy in one task, so they never disagree.
-fn filter_task(app: &LabApp, title: &str, mode: &'static str, edge_step: &str) -> PendingTask {
+pub(crate) fn filter_task(
+    app: &LabApp,
+    title: &str,
+    mode: &'static str,
+    edge_step: &str,
+) -> PendingTask {
     let body = format!(
         "& {} -Mode {mode}\n& {} -Step {edge_step}",
         ps_quote(&app.script_path("Set-LabWebFilter.ps1")),
@@ -2012,24 +1910,14 @@ fn filter_task(app: &LabApp, title: &str, mode: &'static str, edge_step: &str) -
     task
 }
 
-/// Keeps comments and blank lines, turns pasted addresses into plain domain names.
-fn clean_list_text(text: &str) -> String {
-    let mut out = String::new();
-    for raw in text.lines() {
-        let (content, comment) = match raw.find('#') {
-            Some(i) => (&raw[..i], &raw[i..]),
-            None => (raw, ""),
-        };
-        let (names, _) = validate::parse_site_list(content);
-        let line = match (names.first(), comment.is_empty()) {
-            (Some(name), true) => name.clone(),
-            (Some(name), false) => format!("{name}  {comment}"),
-            (None, _) => comment.to_string(),
-        };
-        out.push_str(&line);
-        out.push('\n');
+/// Turns the web filter back on in the mode the lab used before it was switched off: the
+/// allow-list, unless the block-list was turned on last.
+pub(crate) fn filter_back_on_task(app: &LabApp) -> PendingTask {
+    if app.progress.web_filter_mode == "BlockList" {
+        filter_task(app, "Web filter: block-list", "BlockList", "EdgeOpen")
+    } else {
+        filter_task(app, "Web filter: allow-list", "AllowList", "EdgeAllowList")
     }
-    out
 }
 
 /// Lists the last line of every PC's Windows Update log. Only reads.
@@ -2072,11 +1960,14 @@ fn maintenance_updates(app: &mut LabApp, ui: &mut Ui) {
                         ps_quote(&app.script_path("Set-LabWebFilter.ps1")),
                         ps_quote(&app.script_path("Start-LabWindowsUpdate.ps1"))
                     );
+                    let mut task = plain_task("Windows updates", body);
+                    task.after = Some(After::FilterOffForUpdates);
                     app.ask(
                         "Start Windows updates on all PCs?",
+                        "Turn the filter off and update",
                         "The web filter stays off until you press step 3. PCs restart by themselves when an update needs it.",
                         None,
-                        plain_task("Windows updates", body),
+                        task,
                     );
                 }
                 if theme::button(ui, !app.runner.query_busy(), "2. Show update progress") {
@@ -2084,15 +1975,8 @@ fn maintenance_updates(app: &mut LabApp, ui: &mut Ui) {
                     task.kind = TaskKind::Query;
                     app.start(task);
                 }
-                // Back to the mode the lab used before the updates (the allow-list unless the
-                // block-list was turned on last).
-                let block_list = app.progress.web_filter_mode == "BlockList";
                 if theme::primary_button(ui, !busy, "3. Turn the filter back on") {
-                    let task = if block_list {
-                        filter_task(app, "Web filter: block-list", "BlockList", "EdgeOpen")
-                    } else {
-                        filter_task(app, "Web filter: allow-list", "AllowList", "EdgeAllowList")
-                    };
+                    let task = filter_back_on_task(app);
                     app.start(task);
                 }
             });
@@ -2132,7 +2016,7 @@ fn maintenance_pcs(app: &mut LabApp, ui: &mut Ui) {
                                 "Restart-LabPCs.ps1",
                                 &names_arg(&names),
                             );
-                            app.ask("Restart these PCs?", RESTART_WARNING, None, task);
+                            app.ask("Restart these PCs?", "Restart", RESTART_WARNING, None, task);
                         }
                         Err(e) => app.note(LineKind::Error, e),
                     }
@@ -2172,6 +2056,7 @@ fn maintenance_pcs(app: &mut LabApp, ui: &mut Ui) {
                         };
                         app.ask(
                             "Permanently delete student files?",
+                            "Delete the files",
                             &format!(
                                 "Everything in {} on {who} is deleted and cannot be recovered. Ask \
                                  students to copy what they need to Student Work first.",
@@ -2222,6 +2107,7 @@ fn maintenance_mysql(app: &mut LabApp, ui: &mut Ui) {
                     task.env = env(&[("LAB_MYSQL_ROOT_PASSWORD", &root)]);
                     app.ask(
                         "Empty every student database?",
+                        "Empty all databases",
                         "All tables in every labNN database are deleted. Logins stay.",
                         Some("DELETE"),
                         task,
@@ -2241,6 +2127,7 @@ fn maintenance_mysql(app: &mut LabApp, ui: &mut Ui) {
                     task.env = env(&[("LAB_MYSQL_ROOT_PASSWORD", &root)]);
                     app.ask(
                         &format!("Empty database lab{seat:02}?"),
+                        &format!("Empty lab{seat:02}"),
                         "All its tables are deleted. The login stays.",
                         None,
                         task,
@@ -2754,16 +2641,6 @@ mod tests {
         assert!(is_product_key("ABCDE-12345-FGHIJ-67890-KLMNO"));
         assert!(!is_product_key("ABCDE-12345"));
         assert!(!is_product_key("XXXXX-XXXXX-XXXXX-XXXXX-XXXX!"));
-    }
-
-    #[test]
-    fn list_text_cleanup_keeps_comments() {
-        let cleaned =
-            clean_list_text("# Khan\nhttps://www.KhanAcademy.org/math # main\n\nkastatic.org\n");
-        assert_eq!(
-            cleaned,
-            "# Khan\nwww.khanacademy.org  # main\n\nkastatic.org\n"
-        );
     }
 
     #[test]

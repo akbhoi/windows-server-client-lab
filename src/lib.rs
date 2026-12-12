@@ -14,6 +14,7 @@ mod tabs;
 mod theme;
 pub mod validate;
 mod wallpaper;
+mod websites;
 mod wizard;
 
 use config::{AllowedPrograms, LabConfig, SoftwareList};
@@ -93,21 +94,20 @@ pub enum After {
     WebFilter(&'static str),
     /// The RapidTyping step ran (Invoke-LabSetup.ps1 -Step RapidTyping).
     RapidTyping,
+    /// Maintenance turned the web filter off for Windows updates (recorded even when the
+    /// task failed afterwards, since the filter may be off by then).
+    FilterOffForUpdates,
 }
 
-/// Where the user was when something happened: a result is shown on that page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Place {
-    Tab(Tab),
-    Wizard,
-}
-
-/// A short result shown at the top of the page it belongs to, until closed or replaced.
+/// A short result shown in the corner of the window: errors until closed, other results
+/// for `FLASH_SECONDS`.
 pub struct Flash {
-    pub place: Place,
     pub tone: theme::Tone,
     pub text: String,
+    pub at: Instant,
 }
+
+const FLASH_SECONDS: u64 = 12;
 
 /// Scripts, with their exact arguments, that only read. Only these may run while a task
 /// that changes something is running (`Slot::ReadOnly`); everything else waits its turn.
@@ -145,6 +145,8 @@ pub(crate) const PCS_REFRESH: Duration = Duration::from_secs(60);
 
 pub struct Confirm {
     pub title: String,
+    /// The confirm button names the action ("Restart 5 PCs"), not just "Yes".
+    pub action: String,
     pub body: String,
     /// If set, the user must type this word before the button is enabled.
     pub require_word: Option<&'static str>,
@@ -234,6 +236,9 @@ pub struct LabApp {
     pub programs_blocked_text: String,
     pub allowed_sites: String,
     pub blocked_sites: String,
+    pub websites: websites::WebsitesPage,
+    /// The web filter mode the server reported (`LABFILTER:`), once it was read.
+    pub filter_live: Option<String>,
     pub lists_error: Option<String>,
 
     pub pcs: Vec<PcStatus>,
@@ -257,9 +262,6 @@ pub struct LabApp {
     pub flash: Option<Flash>,
     /// The activity console is open (it opens by itself when a task fails).
     pub console_open: bool,
-    /// Where the running changing task and the running read-only task were started.
-    current_origin: Option<Place>,
-    query_origin: Option<Place>,
     /// Copying the scripts and reading the lists waits until the window has been drawn once.
     startup_pending: bool,
     frames: u64,
@@ -329,6 +331,8 @@ impl LabApp {
             programs_blocked_text: String::new(),
             allowed_sites: String::new(),
             blocked_sites: String::new(),
+            websites: websites::WebsitesPage::default(),
+            filter_live: None,
             lists_error: None,
             pcs: Vec::new(),
             pc_selected: BTreeSet::new(),
@@ -344,8 +348,6 @@ impl LabApp {
             rapid_typing_cache: None,
             flash: None,
             console_open: false,
-            current_origin: None,
-            query_origin: None,
             startup_pending: true,
             frames: 0,
             pcs_refreshed: None,
@@ -539,11 +541,17 @@ impl LabApp {
             Err(e) => errors.push(e),
         }
         match config::read_text(&dir.join("AllowedSites.txt")) {
-            Ok(t) => self.allowed_sites = t,
+            Ok(t) => {
+                self.websites.saved.0 = t.clone();
+                self.allowed_sites = t;
+            }
             Err(e) => errors.push(e),
         }
         match config::read_text(&dir.join("BlockedSites.txt")) {
-            Ok(t) => self.blocked_sites = t,
+            Ok(t) => {
+                self.websites.saved.1 = t.clone();
+                self.blocked_sites = t;
+            }
             Err(e) => errors.push(e),
         }
         if !errors.is_empty() {
@@ -551,8 +559,8 @@ impl LabApp {
         }
     }
 
-    /// Writes a line to the activity console. Errors, warnings and successes also show at
-    /// the top of the page the user is on, so a mistake is seen where it was made.
+    /// Writes a line to the activity console. Errors, warnings and successes also show in
+    /// the corner of the window, so a mistake is seen right away.
     pub fn note(&mut self, kind: LineKind, text: impl Into<String>) {
         let text = text.into();
         let tone = match kind {
@@ -563,21 +571,12 @@ impl LabApp {
         };
         if let Some(tone) = tone {
             self.flash = Some(Flash {
-                place: self.place(),
                 tone,
                 text: text.clone(),
+                at: Instant::now(),
             });
         }
         self.runner.note(kind, text);
-    }
-
-    /// The page the user is on now.
-    pub fn place(&self) -> Place {
-        if self.wizard.open {
-            Place::Wizard
-        } else {
-            Place::Tab(self.tab)
-        }
     }
 
     /// Builds a task that runs one of the lab scripts with the given (already quoted) arguments.
@@ -640,13 +639,9 @@ impl LabApp {
                 self.pcs_auto_paused = false;
             }
         }
-        match slot {
-            Slot::Exclusive => {
-                self.after = task.after;
-                self.running_step = task.setup_step;
-                self.current_origin = Some(self.place());
-            }
-            Slot::ReadOnly { .. } => self.query_origin = Some(self.place()),
+        if slot == Slot::Exclusive {
+            self.after = task.after;
+            self.running_step = task.setup_step;
         }
         true
     }
@@ -654,12 +649,14 @@ impl LabApp {
     pub fn ask(
         &mut self,
         title: &str,
+        action: &str,
         body: &str,
         require_word: Option<&'static str>,
         task: PendingTask,
     ) {
         self.confirm = Some(Confirm {
             title: title.to_string(),
+            action: action.to_string(),
             body: body.to_string(),
             require_word,
             typed: String::new(),
@@ -674,11 +671,6 @@ impl LabApp {
     }
 
     fn finished(&mut self, done: runner::FinishedTask) {
-        let origin = if done.read_only {
-            self.query_origin.take()
-        } else {
-            self.current_origin.take()
-        };
         let (after, step) = if done.read_only {
             (None, None)
         } else {
@@ -734,6 +726,11 @@ impl LabApp {
                 }
             }
         }
+        if after == Some(After::FilterOffForUpdates) {
+            self.progress.filter_off_for_updates = true;
+            self.filter_live = None;
+            self.save_progress();
+        }
         if done.success {
             if let Some(number) = step {
                 self.progress.steps_done.insert(number);
@@ -759,23 +756,26 @@ impl LabApp {
                 }
                 Some(After::WebFilter(mode)) => {
                     self.progress.web_filter_mode = mode.to_string();
+                    self.progress.filter_off_for_updates = false;
+                    // The mode just set is now the one to go by, not an older reading.
+                    self.filter_live = None;
                     self.save_progress();
                 }
                 Some(After::RapidTyping) => {
                     self.progress.rapid_typing_protected = file_stamp(&self.cfg.rapid_typing_exe());
                     self.save_progress();
                 }
-                None => {}
+                Some(After::FilterOffForUpdates) | None => {}
             }
         } else if step.is_some() {
             self.wizard.failed_step = step;
         }
-        self.result_flash(&done, origin);
+        self.result_flash(&done, after);
     }
 
     /// The result of a task, shown on the page that started it. A failure also opens the
     /// activity console, where the full output is.
-    fn result_flash(&mut self, done: &runner::FinishedTask, origin: Option<Place>) {
+    fn result_flash(&mut self, done: &runner::FinishedTask, after: Option<After>) {
         // Detect, Check and Installer report what they found through their own handlers.
         if done.quiet
             || (done.success
@@ -786,7 +786,6 @@ impl LabApp {
         {
             return;
         }
-        let place = origin.unwrap_or_else(|| self.place());
         let (tone, text) = if done.success {
             // A read-only task's answer is its last line for people ("Web filter is ON …").
             let answer = done
@@ -795,12 +794,24 @@ impl LabApp {
                 .rev()
                 .find(|l| !l.starts_with("LAB") && !l.trim().is_empty())
                 .filter(|_| done.read_only);
-            match answer {
-                Some(line) => (
+            match (answer, after) {
+                (Some(line), _) => (
                     theme::Tone::Info,
                     format!("{}: {}", done.title, line.trim()),
                 ),
-                None => (theme::Tone::Success, format!("{}: done.", done.title)),
+                (None, Some(After::WebFilter("Off"))) => (
+                    theme::Tone::Warning,
+                    "The web filter is off: the lab PCs reach every website.".to_string(),
+                ),
+                (None, Some(After::WebFilter(_))) => (
+                    theme::Tone::Success,
+                    format!(
+                        "{}: done. Lab PCs use it within a few minutes; Edge on a PC that is \
+                         already signed in follows after the next sign-in.",
+                        done.title
+                    ),
+                ),
+                (None, _) => (theme::Tone::Success, format!("{}: done.", done.title)),
             }
         } else {
             self.console_open = true;
@@ -814,7 +825,11 @@ impl LabApp {
                 format!("{} did not finish: {reason}", done.title),
             )
         };
-        self.flash = Some(Flash { place, tone, text });
+        self.flash = Some(Flash {
+            tone,
+            text,
+            at: Instant::now(),
+        });
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -931,36 +946,47 @@ impl LabApp {
             });
     }
 
-    /// Shows what runs and what came back for the page the user is on, at its top.
-    fn page_feedback(&mut self, ui: &mut egui::Ui) {
-        let place = self.place();
-        let mut shown = false;
-        for (origin, title_secs) in [
-            (self.current_origin, self.runner.running_current()),
-            (self.query_origin, self.runner.running_query()),
-        ] {
-            if let (Some(origin), Some((title, secs))) = (origin, title_secs) {
-                if origin == place {
-                    ui.horizontal(|ui| {
-                        theme::busy_mark(ui, theme::ACCENT);
-                        ui.label(
-                            egui::RichText::new(format!("{title}… {secs} s")).color(theme::ACCENT),
-                        );
-                    });
-                    shown = true;
-                }
-            }
-        }
+    /// The corner of the window above the activity bar: what is running and the latest
+    /// result. An overlay, so the page does not jump when it appears.
+    fn toasts(&mut self, ctx: &egui::Context, page: egui::Rect) {
         if let Some(flash) = &self.flash {
-            if flash.place == place {
-                if theme::result_box(ui, flash.tone, &flash.text) {
-                    self.flash = None;
-                }
-                shown = true;
+            let lasts = matches!(flash.tone, theme::Tone::Error | theme::Tone::Warning);
+            let left = Duration::from_secs(FLASH_SECONDS).saturating_sub(flash.at.elapsed());
+            if !lasts && left.is_zero() {
+                self.flash = None;
+            } else if !lasts {
+                ctx.request_repaint_after(left);
             }
         }
-        if shown {
-            ui.add_space(10.0);
+        let running = self.runner.running();
+        if running.is_empty() && self.flash.is_none() {
+            return;
+        }
+        let mut close = false;
+        egui::Area::new(egui::Id::unique("lab-manager-toasts"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .fixed_pos(page.right_bottom() - egui::Vec2::new(28.0, 16.0))
+            .show(ctx, |ui| {
+                ui.set_max_width(page.width().min(520.0));
+                for (title, secs) in &running {
+                    theme::toast_frame(ui, theme::Tone::Info, |ui| {
+                        ui.horizontal(|ui| {
+                            theme::busy_mark(ui, theme::ACCENT);
+                            ui.label(
+                                egui::RichText::new(format!("{title}… {secs} s"))
+                                    .color(theme::ACCENT),
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+                if let Some(flash) = &self.flash {
+                    close = theme::toast(ui, flash.tone, &flash.text);
+                }
+            });
+        if close {
+            self.flash = None;
         }
     }
 
@@ -992,7 +1018,7 @@ impl LabApp {
                 let allowed = confirm
                     .require_word
                     .is_none_or(|w| confirm.typed.trim() == w);
-                if theme::danger_button(ui, allowed, "Yes, go ahead") {
+                if theme::danger_button(ui, allowed, &confirm.action) {
                     decision = Some(true);
                 }
                 if theme::button(ui, true, "Cancel") {
@@ -1012,6 +1038,39 @@ impl LabApp {
             }
             None => {}
         }
+    }
+
+    /// True when the web filter is (or may be) off: turned off on the Websites page, for
+    /// Windows updates, or reported off by the server.
+    pub fn filter_is_off(&self) -> bool {
+        match self.filter_live.as_deref() {
+            Some(mode) => mode == "Off",
+            None => self.progress.web_filter_mode == "Off" || self.progress.filter_off_for_updates,
+        }
+    }
+
+    /// A red bar on every page while the web filter is off, so it is not forgotten.
+    fn filter_off_bar(&mut self, ui: &mut egui::Ui) {
+        if !self.filter_is_off() {
+            return;
+        }
+        let text = if self.progress.filter_off_for_updates && self.filter_live.is_none() {
+            "The web filter was turned off for Windows updates: the lab PCs reach every website."
+        } else {
+            "The web filter is off: the lab PCs reach every website."
+        };
+        theme::callout(ui, theme::Tone::Error, text);
+        ui.add_space(4.0);
+        let restore = if self.progress.web_filter_mode == "BlockList" {
+            "Turn the block-list back on"
+        } else {
+            "Turn the allow-list back on"
+        };
+        if theme::primary_button(ui, !self.runner.is_busy(), restore) {
+            let task = tabs::filter_back_on_task(self);
+            self.start(task);
+        }
+        ui.add_space(12.0);
     }
 
     /// Warns that the settings on screen are not the ones the scripts use.
@@ -1126,7 +1185,7 @@ impl eframe::App for LabApp {
         } else {
             usize::MAX
         };
-        egui::CentralPanel::default()
+        let page = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::PAPER))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
@@ -1144,10 +1203,12 @@ impl eframe::App for LabApp {
                                 // Long lines are hard to read: keep pages to a comfortable width.
                                 ui.set_max_width(ui.available_width().min(MAX_PAGE_WIDTH));
                                 // The wizard's first pages edit the settings; Install saves them.
+                                if !wizard {
+                                    self.filter_off_bar(ui);
+                                }
                                 if !wizard || wizard::page_after_install(&self.progress) {
                                     self.unsaved_banner(ui);
                                 }
-                                self.page_feedback(ui);
                                 if wizard {
                                     wizard::page(self, ui);
                                 } else {
@@ -1157,6 +1218,7 @@ impl eframe::App for LabApp {
                     });
             });
         let ctx = ui.ctx().clone();
+        self.toasts(&ctx, page.response.rect);
         self.confirm_dialog(&ctx);
         self.log_window(&ctx);
         if let Some(graphics) = &self.debug {
@@ -1207,7 +1269,7 @@ impl LabApp {
             Tab::Pcs => tabs::pcs(self, ui),
             Tab::Software => tabs::software(self, ui),
             Tab::Programs => tabs::programs(self, ui),
-            Tab::Websites => tabs::websites(self, ui),
+            Tab::Websites => websites::page(self, ui),
             Tab::Wallpaper => wallpaper::page(self, ui),
             Tab::Maintenance => tabs::maintenance(self, ui),
             Tab::Settings => tabs::settings(self, ui),

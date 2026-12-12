@@ -92,6 +92,8 @@ pub struct SetupProgress {
     pub web_filter_mode: String,
     /// `file_stamp` of RapidTyping.exe when the RapidTyping step last protected it.
     pub rapid_typing_protected: String,
+    /// Maintenance turned the web filter off for Windows updates and it is not back on yet.
+    pub filter_off_for_updates: bool,
 }
 
 impl SetupProgress {

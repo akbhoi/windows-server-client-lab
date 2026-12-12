@@ -334,31 +334,77 @@ pub fn busy_mark(ui: &mut Ui, color: Color32) {
         .add(egui::Shape::line(points, Stroke::new(2.0, color)));
 }
 
-/// A result box with a close button (x). Returns true when it was closed.
-pub fn result_box(ui: &mut Ui, tone: Tone, text: &str) -> bool {
-    let (fill, fg) = tone.colors();
-    let mut closed = false;
+/// The frame of a toast: a white card with a coloured edge and a shadow.
+pub fn toast_frame(ui: &mut Ui, tone: Tone, add: impl FnOnce(&mut Ui)) {
+    let (_, fg) = tone.colors();
     Frame::new()
-        .fill(fill)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    let close = ui.add(
-                        egui::Button::new(RichText::new("x").color(fg))
-                            .frame(false)
-                            .small(),
-                    );
-                    if close.on_hover_text("Close").clicked() {
-                        closed = true;
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-                        ui.add(egui::Label::new(RichText::new(text).color(fg)).wrap());
-                    });
-                });
-            });
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, fg.gamma_multiply(0.5)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(14, 10))
+        .shadow(egui::Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: Color32::from_black_alpha(40),
+        })
+        .show(ui, add);
+}
+
+/// A result toast with a close button (x). Returns true when it was closed.
+pub fn toast(ui: &mut Ui, tone: Tone, text: &str) -> bool {
+    let (_, fg) = tone.colors();
+    let mut closed = false;
+    toast_frame(ui, tone, |ui| {
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new(text).color(fg)).wrap());
+            let close = ui.add(
+                egui::Button::new(RichText::new("x").color(MUTED))
+                    .frame(false)
+                    .small(),
+            );
+            if close.on_hover_text("Close").clicked() {
+                closed = true;
+            }
         });
+    });
     closed
+}
+
+/// A row of joined buttons where one is chosen (a mode switch). Returns the index clicked,
+/// if it is not the chosen one already.
+pub fn segmented(
+    ui: &mut Ui,
+    enabled: bool,
+    options: &[&str],
+    chosen: Option<usize>,
+) -> Option<usize> {
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, label) in options.iter().enumerate() {
+            let selected = chosen == Some(i);
+            let text = if selected {
+                RichText::new(*label).color(Color32::WHITE)
+            } else {
+                RichText::new(*label).color(INK)
+            };
+            let last = i + 1 == options.len();
+            let radius = CornerRadius {
+                nw: if i == 0 { 6 } else { 0 },
+                sw: if i == 0 { 6 } else { 0 },
+                ne: if last { 6 } else { 0 },
+                se: if last { 6 } else { 0 },
+            };
+            let button = egui::Button::new(text)
+                .fill(if selected { ACCENT } else { CARD })
+                .stroke(Stroke::new(1.0, if selected { ACCENT } else { LINE }))
+                .corner_radius(radius)
+                .min_size(Vec2::new(104.0, 30.0));
+            if ui.add_enabled(enabled || selected, button).clicked() && !selected {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
 }
