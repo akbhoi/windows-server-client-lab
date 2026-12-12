@@ -14,6 +14,7 @@ use image::imageops::FilterType;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 /// Bigger pictures are scaled down: this keeps the file small enough to copy to 40 PCs.
 const MAX_SIDE: u32 = 3840;
@@ -58,11 +59,84 @@ struct Preview {
     height: u32,
 }
 
+/// What a background picture job sends back.
+enum JobResult {
+    Preview(PathBuf, Result<(egui::ColorImage, u32, u32), String>),
+    Saved(Result<(u32, u32), String>),
+}
+
+/// Reading, scaling and saving a large picture takes a second or more: it runs on its own
+/// thread so the window keeps responding.
+struct Job {
+    what: &'static str,
+    rx: Receiver<JobResult>,
+}
+
 #[derive(Default)]
 pub struct WallpaperPage {
     path: String,
     style: Style,
     preview: Option<Preview>,
+    job: Option<Job>,
+}
+
+fn spawn_job(
+    app: &mut LabApp,
+    what: &'static str,
+    work: impl FnOnce() -> JobResult + Send + 'static,
+) {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // The page may have been closed; then nobody needs the result.
+        let _ = tx.send(work());
+    });
+    app.wallpaper.job = Some(Job { what, rx });
+}
+
+/// Collects the result of a finished picture job. Called every frame.
+pub fn poll(app: &mut LabApp, ctx: &egui::Context) {
+    let Some(job) = &app.wallpaper.job else {
+        return;
+    };
+    let result = match job.rx.try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        Err(TryRecvError::Disconnected) => {
+            app.wallpaper.job = None;
+            app.note(LineKind::Error, "The picture could not be processed.");
+            return;
+        }
+    };
+    app.wallpaper.job = None;
+    match result {
+        JobResult::Preview(source, Ok((small, width, height))) => {
+            let texture =
+                ctx.load_texture("wallpaper-preview", small, egui::TextureOptions::LINEAR);
+            app.wallpaper.preview = Some(Preview {
+                source,
+                texture,
+                width,
+                height,
+            });
+        }
+        JobResult::Preview(_, Err(e)) | JobResult::Saved(Err(e)) => app.note(LineKind::Error, e),
+        JobResult::Saved(Ok((width, height))) => {
+            let shared = shared_file(&app.cfg);
+            app.note(
+                LineKind::Info,
+                format!(
+                    "Picture saved as {} ({width} x {height}).",
+                    shared.display()
+                ),
+            );
+            let args = format!("-Style {}", app.wallpaper.style.arg());
+            let task = app.script_task("Wallpaper: set", "Set-LabWallpaper.ps1", &args);
+            app.start(task);
+        }
+    }
 }
 
 /// Where the app puts the converted picture; the share makes it `\\<server>\Software\Wallpaper`.
@@ -109,39 +183,36 @@ pub fn convert_to_jpeg(source: &Path, target: &Path) -> Result<(u32, u32), Strin
     Ok((rgb.width(), rgb.height()))
 }
 
-fn load_preview(app: &mut LabApp, ctx: &egui::Context) {
+fn load_preview(app: &mut LabApp) {
     let path = PathBuf::from(app.wallpaper.path.trim().trim_matches('"'));
     app.wallpaper.preview = None;
     if path.as_os_str().is_empty() {
         return;
     }
-    match image::open(&path) {
-        Ok(picture) => {
-            let (width, height) = (picture.width(), picture.height());
-            let small = picture
-                .thumbnail(PREVIEW.x as u32, PREVIEW.y as u32)
-                .to_rgba8();
-            let size = [small.width() as usize, small.height() as usize];
-            let texture = ctx.load_texture(
-                "wallpaper-preview",
-                egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw()),
-                egui::TextureOptions::LINEAR,
-            );
-            app.wallpaper.preview = Some(Preview {
-                source: path,
-                texture,
-                width,
-                height,
-            });
-        }
-        Err(e) => app.note(
-            LineKind::Error,
-            format!(
-                "{} could not be read as a JPG, PNG or BMP picture: {e}",
-                path.display()
-            ),
-        ),
-    }
+    spawn_job(app, "Reading the picture", move || {
+        let result = read_preview(&path);
+        JobResult::Preview(path, result)
+    });
+}
+
+/// Reads a picture and makes the small preview image of it.
+fn read_preview(path: &Path) -> Result<(egui::ColorImage, u32, u32), String> {
+    let picture = image::open(path).map_err(|e| {
+        format!(
+            "{} could not be read as a JPG, PNG or BMP picture: {e}",
+            path.display()
+        )
+    })?;
+    let (width, height) = (picture.width(), picture.height());
+    let small = picture
+        .thumbnail(PREVIEW.x as u32, PREVIEW.y as u32)
+        .to_rgba8();
+    let size = [small.width() as usize, small.height() as usize];
+    Ok((
+        egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw()),
+        width,
+        height,
+    ))
 }
 
 pub fn page(app: &mut LabApp, ui: &mut Ui) {
@@ -162,8 +233,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         .input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
     if let Some(path) = dropped {
         app.wallpaper.path = path.display().to_string();
-        let ctx = ui.ctx().clone();
-        load_preview(app, &ctx);
+        load_preview(app);
     }
     if !Path::new(&app.cfg.software_root).is_dir() {
         theme::callout(
@@ -191,12 +261,18 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
                         .desired_width(520.0),
                 );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if theme::button(ui, true, "Show") || enter {
-                    let ctx = ui.ctx().clone();
-                    load_preview(app, &ctx);
+                let idle = app.wallpaper.job.is_none();
+                if theme::button(ui, idle, "Show") || (enter && idle) {
+                    load_preview(app);
                 }
             });
             ui.add_space(8.0);
+            if let Some(job) = &app.wallpaper.job {
+                ui.horizontal(|ui| {
+                    theme::busy_mark(ui, theme::ACCENT);
+                    ui.label(egui::RichText::new(format!("{}…", job.what)).color(theme::ACCENT));
+                });
+            }
             match &app.wallpaper.preview {
                 Some(preview) => {
                     ui.add(
@@ -225,7 +301,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
     let is_set = shared.is_file();
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        let ready = app.wallpaper.preview.is_some();
+        let ready = app.wallpaper.preview.is_some() && app.wallpaper.job.is_none();
         if theme::primary_button(ui, !busy && ready, "Use this picture on every PC") {
             apply(app, &shared);
         }
@@ -258,21 +334,10 @@ fn apply(app: &mut LabApp, shared: &Path) {
         return;
     };
     let source = preview.source.clone();
-    match convert_to_jpeg(&source, shared) {
-        Ok((width, height)) => {
-            app.note(
-                LineKind::Info,
-                format!(
-                    "Picture saved as {} ({width} x {height}).",
-                    shared.display()
-                ),
-            );
-            let args = format!("-Style {}", app.wallpaper.style.arg());
-            let task = app.script_task("Wallpaper: set", "Set-LabWallpaper.ps1", &args);
-            app.start(task);
-        }
-        Err(e) => app.note(LineKind::Error, e),
-    }
+    let target = shared.to_path_buf();
+    spawn_job(app, "Saving the picture for the PCs", move || {
+        JobResult::Saved(convert_to_jpeg(&source, &target))
+    });
 }
 
 #[cfg(test)]

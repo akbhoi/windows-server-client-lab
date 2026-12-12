@@ -222,20 +222,29 @@ pub fn button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
     ui.add_enabled(enabled, button).clicked()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Warning,
     Error,
     Info,
+    Success,
+}
+
+impl Tone {
+    /// Background and text colour of a box in this tone.
+    pub fn colors(self) -> (Color32, Color32) {
+        match self {
+            Tone::Warning => (AMBER_SOFT, AMBER),
+            Tone::Error => (RED_SOFT, RED),
+            Tone::Info => (ACCENT_SOFT, ACCENT),
+            Tone::Success => (GREEN_SOFT, GREEN),
+        }
+    }
 }
 
 /// A tinted box for a warning, an error or a hint.
 pub fn callout(ui: &mut Ui, tone: Tone, text: &str) {
-    let (fill, fg) = match tone {
-        Tone::Warning => (AMBER_SOFT, AMBER),
-        Tone::Error => (RED_SOFT, RED),
-        Tone::Info => (ACCENT_SOFT, ACCENT),
-    };
+    let (fill, fg) = tone.colors();
     Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(6))
@@ -305,4 +314,51 @@ pub fn checklist_item(ui: &mut Ui, checked: &mut bool, text: &str) -> bool {
 /// Muted helper text under a field or list.
 pub fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(MUTED).size(13.0));
+}
+
+/// A turning arc that shows something is running. Unlike `ui.spinner()`, it does not ask
+/// for a new frame itself: the app repaints 4 times a second while a task runs, which keeps
+/// the software renderer of a server without a graphics driver from drawing 60 frames a second.
+pub fn busy_mark(ui: &mut Ui, color: Color32) {
+    let size = 14.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let time = ui.input(|i| i.time);
+    let start = (time * 4.0) % std::f64::consts::TAU;
+    let points: Vec<egui::Pos2> = (0..=16)
+        .map(|i| {
+            let angle = start + f64::from(i) / 16.0 * 4.2;
+            rect.center() + Vec2::new(angle.cos() as f32, angle.sin() as f32) * (size / 2.0 - 1.5)
+        })
+        .collect();
+    ui.painter()
+        .add(egui::Shape::line(points, Stroke::new(2.0, color)));
+}
+
+/// A result box with a close button (x). Returns true when it was closed.
+pub fn result_box(ui: &mut Ui, tone: Tone, text: &str) -> bool {
+    let (fill, fg) = tone.colors();
+    let mut closed = false;
+    Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    let close = ui.add(
+                        egui::Button::new(RichText::new("x").color(fg))
+                            .frame(false)
+                            .small(),
+                    );
+                    if close.on_hover_text("Close").clicked() {
+                        closed = true;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+                        ui.add(egui::Label::new(RichText::new(text).color(fg)).wrap());
+                    });
+                });
+            });
+        });
+    closed
 }

@@ -323,7 +323,7 @@ pub struct TimeZoneEntry {
 }
 
 /// Reads this PC's network adapters, their IPv4 settings and the time zones. Changes nothing.
-const DETECT_SCRIPT: &str = r#"$ips = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '169.254.*' })
+pub(crate) const DETECT_SCRIPT: &str = r#"$ips = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '169.254.*' })
 $routes = @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
 $adapters = @(Get-NetAdapter -Physical | Sort-Object Name | ForEach-Object {
     $index = $_.ifIndex

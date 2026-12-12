@@ -1044,6 +1044,7 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
         "Lab PCs",
         "The seating plan of the lab. Click PCs to select them, then restart them or open their startup log.",
     );
+    auto_refresh_pcs(app, ui);
     pcs_toolbar(app, ui, busy);
     ui.add_space(8.0);
     pcs_summary(app, ui, &names);
@@ -1067,12 +1068,35 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
     pcs_problems(app, ui);
 }
 
+/// Reads which PCs are on, their addresses and their last startup problems. Only reads.
+fn status_task(app: &LabApp) -> PendingTask {
+    let mut task = app.script_task("PC status", "Get-LabStatus.ps1", "");
+    task.kind = TaskKind::Status;
+    task
+}
+
+/// While the PCs page is open, the status is read again every minute in the background.
+fn auto_refresh_pcs(app: &mut LabApp, ui: &Ui) {
+    // Not before the settings exist, and not while the user is in the setup wizard.
+    if app.saved_cfg.is_none() || app.pcs_auto_paused || app.runner.query_busy() {
+        return;
+    }
+    let due = app
+        .pcs_refreshed
+        .is_none_or(|when| when.elapsed() >= crate::PCS_REFRESH);
+    if due {
+        let task = status_task(app);
+        app.start_quiet(task);
+    } else if let Some(when) = app.pcs_refreshed {
+        ui.ctx()
+            .request_repaint_after(crate::PCS_REFRESH.saturating_sub(when.elapsed()));
+    }
+}
+
 fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool) {
     ui.horizontal(|ui| {
-        if theme::primary_button(ui, !busy, "Refresh status") {
-            let mut task = app.script_task("PC status", "Get-LabStatus.ps1", "");
-            task.kind = TaskKind::Status;
-            app.start(task);
+        if theme::primary_button(ui, !app.runner.query_busy(), "Refresh status") {
+            app.start(status_task(app));
         }
         if theme::button(ui, true, "Select all") {
             app.pc_selected = app.cfg.pc_names().into_iter().collect();
@@ -1109,7 +1133,12 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool) {
 fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
     ui.horizontal(|ui| {
         if app.pcs.is_empty() {
-            theme::hint(ui, "Press Refresh status to see which PCs are switched on.");
+            let text = if app.runner.query_kind_is(TaskKind::Status) {
+                "Reading which PCs are switched on…"
+            } else {
+                "Press Refresh status to see which PCs are switched on."
+            };
+            theme::hint(ui, text);
             return;
         }
         let known: Vec<&PcStatus> = names
@@ -1806,8 +1835,10 @@ pub fn websites(app: &mut LabApp, ui: &mut Ui) {
                 task,
             );
         }
-        if theme::button(ui, !busy, "Show filter status") {
-            let task = app.script_task("Web filter: status", "Set-LabWebFilter.ps1", "-Mode Show");
+        if theme::button(ui, !app.runner.query_busy(), "Show filter status") {
+            let mut task =
+                app.script_task("Web filter: status", "Set-LabWebFilter.ps1", "-Mode Show");
+            task.kind = TaskKind::Query;
             app.start(task);
         }
     });
@@ -1856,12 +1887,13 @@ fn adguard_card(app: &mut LabApp, ui: &mut Ui) {
                 if theme::button(ui, true, "Open AdGuard") {
                     open_url(app, ADGUARD_URL);
                 }
-                if theme::button(ui, !busy, "Show AdGuard status") {
-                    let task = app.script_task(
+                if theme::button(ui, !app.runner.query_busy(), "Show AdGuard status") {
+                    let mut task = app.script_task(
                         "AdGuard: status",
                         "Install-LabAdGuard.ps1",
                         "-Step Status",
                     );
+                    task.kind = TaskKind::Query;
                     app.start(task);
                 }
                 if theme::danger_button(ui, !busy, "Remove AdGuard") {
@@ -2000,6 +2032,18 @@ fn clean_list_text(text: &str) -> String {
     out
 }
 
+/// Lists the last line of every PC's Windows Update log. Only reads.
+pub(crate) fn update_progress_body(cfg: &LabConfig) -> String {
+    let logs = Path::new(&cfg.log_root)
+        .join("*-WindowsUpdate.log")
+        .to_string_lossy()
+        .into_owned();
+    format!(
+        "Get-ChildItem -Path {} | Sort-Object Name | ForEach-Object {{ '{{0}}: {{1}}' -f $_.BaseName, (Get-Content -LiteralPath $_.FullName -Tail 1) }}",
+        ps_quote(&logs)
+    )
+}
+
 // ========================================================================= Maintenance
 pub fn maintenance(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
@@ -2035,16 +2079,10 @@ fn maintenance_updates(app: &mut LabApp, ui: &mut Ui) {
                         plain_task("Windows updates", body),
                     );
                 }
-                if theme::button(ui, !busy, "2. Show update progress") {
-                    let logs = Path::new(&app.cfg.log_root)
-                        .join("*-WindowsUpdate.log")
-                        .to_string_lossy()
-                        .into_owned();
-                    let body = format!(
-                        "Get-ChildItem -Path {} | Sort-Object Name | ForEach-Object {{ '{{0}}: {{1}}' -f $_.BaseName, (Get-Content -LiteralPath $_.FullName -Tail 1) }}",
-                        ps_quote(&logs)
-                    );
-                    app.start(plain_task("Update progress", body));
+                if theme::button(ui, !app.runner.query_busy(), "2. Show update progress") {
+                    let mut task = plain_task("Update progress", update_progress_body(&app.cfg));
+                    task.kind = TaskKind::Query;
+                    app.start(task);
                 }
                 // Back to the mode the lab used before the updates (the allow-list unless the
                 // block-list was turned on last).
