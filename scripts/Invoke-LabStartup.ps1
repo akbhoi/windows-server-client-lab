@@ -9,7 +9,9 @@
        there, and puts "Student Files" and "Student Work" shortcuts on the public desktop.
        Files in the student files folder are NOT deleted at restart. Adds a RapidTyping shortcut
        when RapidTyping is installed in \\<server>\RapidTyping.
-    3. Removes every app listed under "Remove" in Config\software.json.
+    3. Removes every ticked app listed under "Remove" in Config\software.json, and turns off the
+       Windows features an entry names (WSL: Microsoft-Windows-Subsystem-Linux and
+       VirtualMachinePlatform; takes effect at the next restart).
     4. Installs every enabled app listed under "Apps" that is missing or too old. An app given as
        a .zip (Apache NetBeans) is unpacked into the folder in its options and registered under
        Installed apps; NetBeans is pointed at JAVA_HOME.
@@ -657,6 +659,26 @@ function Remove-App {
     }
 }
 
+function Disable-WindowsFeature {
+    # Turns off the Windows optional features a Remove entry names (Features), e.g. the two
+    # that WSL needs. Only a feature that is on is changed, so once it is off later starts
+    # only read the list. The change takes effect at the next restart.
+    param([Parameter(Mandatory)]$App)
+    if (-not $App.PSObject.Properties['Features']) { return }
+    $wanted = @($App.Features | Where-Object { $_ })
+    if ($wanted.Count -eq 0) { return }
+    # Unfiltered, then Where-Object: -FeatureName throws for a name this Windows lacks.
+    $on = @(Get-WindowsOptionalFeature -Online | Where-Object {
+            ($wanted -contains $_.FeatureName) -and ('Enabled', 'EnablePending' -contains [string]$_.State)
+        })
+    foreach ($feature in $on) {
+        Write-Log ('FEATURE  {0}: turning it off' -f $feature.FeatureName)
+        $result = Disable-WindowsOptionalFeature -Online -FeatureName $feature.FeatureName -NoRestart
+        $note = if ($result.RestartNeeded) { ' (restart needed to finish)' } else { '' }
+        Write-Log ('OFF      {0}{1}' -f $feature.FeatureName, $note)
+    }
+}
+
 try {
     . (Join-Path $PSScriptRoot 'LabCommon.ps1')
     $Lab = Get-LabConfig
@@ -688,8 +710,16 @@ try {
 
     foreach ($app in @($Software.Remove)) {
         if (-not $app) { continue }
+        # An unticked entry stays in the list but is not removed. Lists saved before
+        # Lab Manager 1.10 have no Enabled: their entries are all on.
+        if ($app.PSObject.Properties['Enabled'] -and -not $app.Enabled) {
+            Write-Log ('SKIP     {0} (removal switched off in the software list)' -f $app.Name)
+            continue
+        }
         try { Remove-App -App $app }
         catch { $failed++; Write-Log ('ERROR    {0}: {1}' -f $app.Name, $_.Exception.Message) }
+        try { Disable-WindowsFeature -App $app }
+        catch { $failed++; Write-Log ('ERROR    {0} (Windows features): {1}' -f $app.Name, $_.Exception.Message) }
     }
     foreach ($app in @($Software.Apps)) {
         if (-not $app) { continue }
