@@ -6,6 +6,11 @@
   folder of `mysql.exe` to the system PATH: MySQL Server's `bin` folder (newest version), or the
   MySQL Workbench folder, which has its own `mysql.exe`. A MySQL folder of an older version is
   taken out of PATH. Step 6 ("Create the student databases") does the same on the server.
+- New: a tidy desktop on the PCs. At every start the startup script removes every shortcut
+  (`.lnk`, `.url`) from the public desktop and the Default profile's desktop except Student Files,
+  Student Work, LibreOffice, NetBeans, MySQL Workbench and RapidTyping. The Recycle Bin stays;
+  other files on the desktop are not touched. The server is not changed (its desktop is shared
+  with the admins).
 
 ## 1.8.0 — 2026-12-12
 
