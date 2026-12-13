@@ -41,10 +41,24 @@ fn text_field(ui: &mut Ui, label: &str, value: &mut String, width: f32) {
 
 /// Checks a new password typed twice. Returns the problem, if any.
 fn check_new_password(first: &str, second: &str) -> Option<String> {
+    check_typed_twice(first, second, validate::password_problem)
+}
+
+/// The student password typed twice: only a minimum length, as the student group has its own
+/// relaxed password policy.
+fn check_student_password(first: &str, second: &str) -> Option<String> {
+    check_typed_twice(first, second, validate::student_password_problem)
+}
+
+fn check_typed_twice(
+    first: &str,
+    second: &str,
+    rule: fn(&str) -> Option<&'static str>,
+) -> Option<String> {
     if first != second {
         return Some("the two passwords are not the same".into());
     }
-    validate::password_problem(first).map(|p| format!("the password needs {p}"))
+    rule(first).map(|p| format!("the password needs {p}"))
 }
 
 fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -321,13 +335,15 @@ fn step_4(app: &mut LabApp, ui: &mut Ui) {
         password_field(ui, "Same password again:", &mut app.secrets.student_again);
         theme::hint(
             ui,
-            "Students never type the student password. Use one you use nowhere else.",
+            "PCs sign in as the student by themselves. If someone signs out, the student \
+             password is typed at the sign-in screen, so a simple one such as \"password\" is \
+             allowed (at least 4 characters; only the student group gets these relaxed rules).",
         );
         if theme::primary_button(ui, !busy, "Run step 4") {
             let problem = check_new_password(&app.secrets.admin, &app.secrets.admin_again)
                 .map(|p| format!("{} password: {p}", app.cfg.admin_user))
                 .or_else(|| {
-                    check_new_password(&app.secrets.student, &app.secrets.student_again)
+                    check_student_password(&app.secrets.student, &app.secrets.student_again)
                         .map(|p| format!("{} password: {p}", app.cfg.student_user))
                 });
             match problem {
@@ -2850,6 +2866,8 @@ mod tests {
         assert!(check_new_password("Lab#Seat2026", "Lab#Seat2026").is_none());
         assert!(check_new_password("Lab#Seat2026", "Lab#Seat2027").is_some());
         assert!(check_new_password("abc", "abc").is_some());
+        assert!(check_student_password("password", "password").is_none());
+        assert!(check_student_password("password", "Password").is_some());
     }
 
     #[test]

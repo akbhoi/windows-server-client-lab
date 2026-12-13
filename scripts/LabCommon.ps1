@@ -117,6 +117,60 @@ function Set-LabWorkbenchConnection {
     return $true
 }
 
+function Get-LabPathWithFolder {
+    # PATH text $Path with $Folder at the end unless it is there already. Entries inside $Replace
+    # (e.g. Program Files\MySQL) other than $Folder are taken out, and empty entries dropped; all
+    # other entries are kept unchanged (unexpanded). Compared case-insensitively, after expanding
+    # %VARIABLES% and ignoring a trailing backslash.
+    param([string]$Path, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Replace)
+    $prefix = $Replace.TrimEnd('\') + '\'
+    $target = $Folder.TrimEnd('\')
+    $kept = New-Object System.Collections.Generic.List[string]
+    $present = $false
+    foreach ($entry in ([string]$Path).Split(';')) {
+        if (-not $entry.Trim()) { continue }
+        $expanded = [Environment]::ExpandEnvironmentVariables($entry.Trim()).TrimEnd('\')
+        if ($expanded -eq $target) { $present = $true }
+        elseif ($expanded.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $kept.Add($entry)
+    }
+    if (-not $present) { $kept.Add($target) }
+    return ($kept -join ';')
+}
+
+function Add-LabMySqlPath {
+    # Puts the folder of the MySQL command-line client (mysql.exe) in the system PATH, so "mysql"
+    # works in every new command prompt. Uses MySQL Server's bin folder (newest version), or else
+    # the MySQL Workbench folder, which has its own mysql.exe. Other folders under Program
+    # Files\MySQL in PATH (an older version) are taken out; every other entry is kept as it was.
+    # Returns Folder and Changed, or $null when no mysql.exe is installed.
+    $root = Join-Path $env:ProgramFiles 'MySQL'
+    if (-not (Test-Path -LiteralPath $root)) { return $null }
+    $found = @()
+    foreach ($pattern in 'MySQL Server*', 'MySQL Workbench*') {
+        # Ordered by the version in the folder name (9.1 before 10.0, 8.0.9 before 8.0.11), not alphabetically.
+        $found = @(Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -like $pattern } |
+            Sort-Object { if ($_.Name -match '\d+\.\d+(\.\d+){0,2}') { [version]$Matches[0] } else { [version]'0.0' } }, Name |
+            ForEach-Object { (Join-Path $_.FullName 'bin\mysql.exe'), (Join-Path $_.FullName 'mysql.exe') } |
+            Where-Object { Test-Path -LiteralPath $_ })
+        if ($found.Count -gt 0) { break }
+    }
+    if ($found.Count -eq 0) { return $null }
+    $folder = Split-Path -Parent $found[-1]
+
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
+    if (-not $key) { throw 'The system environment variables key was not found in the registry.' }
+    try {
+        # Unexpanded, so entries like %SystemRoot%\system32 stay variables.
+        $old = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $new = Get-LabPathWithFolder -Path $old -Folder $folder -Replace $root
+        $changed = ($new -ne $old)
+        if ($changed) { $key.SetValue('Path', $new, [Microsoft.Win32.RegistryValueKind]::ExpandString) }
+    }
+    finally { $key.Close() }
+    return [pscustomobject]@{ Folder = $folder; Changed = $changed }
+}
+
 function Get-LabRapidTypingFolder {
     # Folder on the server for the RapidTyping classroom install (shared as RapidTyping): on the
     # same drive as SoftwareRoot, e.g. D:\RapidTyping. Same rule as LabConfig::rapid_typing_dir.

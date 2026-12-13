@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- New: `mysql` works in a command prompt on the PCs. At every start the startup script adds the
+  folder of `mysql.exe` to the system PATH: MySQL Server's `bin` folder (newest version), or the
+  MySQL Workbench folder, which has its own `mysql.exe`. A MySQL folder of an older version is
+  taken out of PATH. Step 6 ("Create the student databases") does the same on the server.
+- New: a tidy desktop on the PCs. At every start the startup script removes every shortcut
+  (`.lnk`, `.url`) from the public desktop and the Default profile's desktop except Student Files,
+  Student Work, LibreOffice, NetBeans, MySQL Workbench and RapidTyping. The Recycle Bin stays;
+  other files on the desktop are not touched. The server is not changed (its desktop is shared
+  with the admins).
+- New (step 8, Lab - Student Restrictions): no This PC, Network, user's files, Control Panel,
+  Libraries or "Learn about this picture" icons on the student desktop; the Recycle Bin is always
+  shown. Run step 8 (Group Policy) again; the PCs pick it up at the next sign-in.
+- Changed: the student password can be simple, e.g. `password`, so it is easy to type after
+  someone signs out. Step 4 (Accounts) now creates the fine-grained password policy
+  **Lab Students Password** for the student group only (no complexity, at least 4 characters, no
+  history, no lockout); every other account keeps the domain's rules. The app asks only for 4
+  characters for the student password. To change it: step 4 with the new password, then step 8.
+
 ## 1.8.0 — 2026-12-12
 
 - Changed: a new, lighter look (white sidebar and wizard rail, slate and blue colours with

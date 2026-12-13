@@ -14,6 +14,9 @@
     5. Turns on "Wake on Magic Packet" on the wired network card, so Lab Manager can switch the PC on.
     6. Saves this seat's MySQL Workbench connection (login labNN, no password) in the Default user
        profile, so the student finds it in Workbench after every reset.
+    7. Adds the folder of mysql.exe (MySQL Server's bin, or MySQL Workbench) to the system PATH.
+    8. Removes every desktop shortcut except Student Files, Student Work, LibreOffice, NetBeans,
+       MySQL Workbench and RapidTyping (public desktop and the Default profile's desktop).
     Writes a log to \\<server>\Logs$\<PC name>.log and C:\Windows\Temp\LabStartup.log.
 
     Settings: Config\lab.json and Config\software.json (edit them with Lab Manager).
@@ -137,6 +140,32 @@ function Add-AppShortcuts {
             New-DesktopShortcut -Name 'MySQL Workbench' -Target $workbench -WorkingDirectory (Split-Path -Parent $workbench)
         }
     }
+}
+
+function Clear-DesktopShortcuts {
+    # Removes every shortcut (.lnk, .url) from the public desktop and the Default profile's desktop
+    # (copied into the new student profile at sign-in), except the ones the lab wants. Installers
+    # and Edge updates add their own icons; this runs after the installs so those go too. Other
+    # files are left alone, and the Recycle Bin is not a file, so it stays.
+    $keep = 'Student Files', 'Student Work', 'LibreOffice*', '*NetBeans*', 'MySQL Workbench*', 'RapidTyping*'
+    $desktops = @([Environment]::GetFolderPath('CommonDesktopDirectory'), (Join-Path (Get-LabDefaultProfilePath) 'Desktop'))
+    foreach ($desktop in $desktops) {
+        if (-not (Test-Path -LiteralPath $desktop)) { continue }
+        foreach ($file in @(Get-ChildItem -LiteralPath $desktop -File -Force | Where-Object { $_.Extension -eq '.lnk' -or $_.Extension -eq '.url' })) {
+            $name = $file.BaseName
+            if (@($keep | Where-Object { $name -like $_ }).Count -gt 0) { continue }
+            Remove-Item -LiteralPath $file.FullName -Force
+            Write-Log ('FILES    desktop shortcut removed: {0}' -f $file.FullName)
+        }
+    }
+}
+
+function Add-MySqlPath {
+    # The MySQL command-line client in the system PATH, so "mysql" works in a command prompt. Run
+    # after the installs; the student signs in after this script, so the session sees the new PATH.
+    $result = Add-LabMySqlPath
+    if (-not $result) { Write-Log 'MYSQL    no mysql.exe under Program Files\MySQL; nothing added to PATH'; return }
+    if ($result.Changed) { Write-Log ('MYSQL    added to the system PATH: {0}' -f $result.Folder) }
 }
 
 function Set-WorkbenchConnection {
@@ -545,6 +574,10 @@ try {
     }
     try { Add-AppShortcuts }
     catch { $failed++; Write-Log ('ERROR    app shortcuts: {0}' -f $_.Exception.Message) }
+    try { Add-MySqlPath }
+    catch { $failed++; Write-Log ('ERROR    MySQL in PATH: {0}' -f $_.Exception.Message) }
+    try { Clear-DesktopShortcuts }
+    catch { $failed++; Write-Log ('ERROR    desktop clean-up: {0}' -f $_.Exception.Message) }
     # Last, as a changed setting takes effect when the network card next restarts.
     try { Enable-WakeOnLan }
     catch { $failed++; Write-Log ('ERROR    Wake-on-LAN: {0}' -f $_.Exception.Message) }

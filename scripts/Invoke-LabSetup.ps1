@@ -11,7 +11,8 @@
                       Needs $env:LAB_DSRM_PASSWORD.
       Network       - DNS forwarders (internet look-ups). The lab has no DHCP server of its own:
                       every PC gets a fixed address from Join-LabPC.ps1.
-      Accounts      - organisational units, groups (incl. Lab Teachers), the labadmin and student accounts.
+      Accounts      - organisational units, groups (incl. Lab Teachers), the labadmin and student accounts,
+                      and a relaxed password policy for the student group (e.g. "password" is allowed).
                       Needs $env:LAB_ADMIN_PASSWORD and $env:LAB_STUDENT_PASSWORD.
       Shares        - folders and shares on the data drive.
       GroupPolicy   - creates or updates all lab Group Policy objects (backs up all GPOs first).
@@ -177,6 +178,7 @@ function Invoke-Accounts {
         New-ADGroup -Name $group -GroupScope Global -Path $usersOu
         Write-Host ('Group {0} created.' -f $group)
     }
+    Set-LabStudentPasswordPolicy -Group $group
 
     $upnSuffix = [string]$Lab.Domain
     $netbiosName = [string]$Lab.NetBios
@@ -196,17 +198,57 @@ function Invoke-Accounts {
 
     $student = [string]$Lab.StudentUser
     $studentPw = ConvertTo-SecureString (Get-RequiredSecret 'LAB_STUDENT_PASSWORD') -AsPlainText -Force
-    if (@(Get-ADUser -Filter ('SamAccountName -eq "{0}"' -f $student)).Count -eq 0) {
+    # The student joins the group before the password is set, so the group's relaxed password
+    # policy (Set-LabStudentPasswordPolicy) already applies to it: a new account is made
+    # disabled and without a password, then gets both.
+    $isNew = (@(Get-ADUser -Filter ('SamAccountName -eq "{0}"' -f $student)).Count -eq 0)
+    if ($isNew) {
         New-ADUser -Name $student -SamAccountName $student -UserPrincipalName ('{0}@{1}' -f $student, $upnSuffix) -Path $usersOu `
-            -AccountPassword $studentPw -Enabled $true -PasswordNeverExpires $true -CannotChangePassword $true
+            -Enabled $false -PasswordNeverExpires $true -CannotChangePassword $true
+    }
+    Add-ADGroupMember -Identity $group -Members $student
+    Set-ADAccountPassword -Identity $student -NewPassword $studentPw -Reset
+    if ($isNew) {
+        Enable-ADAccount -Identity $student
         Write-Host ('Account {0} created.' -f $student)
     }
     else {
-        Set-ADAccountPassword -Identity $student -NewPassword $studentPw -Reset
         Write-Host ('Account {0} exists - password updated (run the Group Policy step again so automatic sign-in uses it).' -f $student)
     }
-    Add-ADGroupMember -Identity $group -Members $student
     Write-Host ('Accounts ready. From now on sign in to the server as {0}\{1}.' -f $netbiosName, $admin)
+}
+
+function Set-LabStudentPasswordPolicy {
+    # Fine-grained password policy for the student group only: no complexity, at least 4 characters
+    # (validate::STUDENT_PASSWORD_MIN in the app), no history and no lockout (the account itself
+    # never expires its password: PasswordNeverExpires),
+    # so a simple password such as "password" can be used and typed by young students after a
+    # sign-out. Every other account keeps the domain's password rules.
+    param([Parameter(Mandatory)][string]$Group)
+    $name = 'Lab Students Password'
+    $settings = @{
+        Precedence                  = 10
+        ComplexityEnabled           = $false
+        MinPasswordLength           = 4
+        PasswordHistoryCount        = 0
+        MinPasswordAge              = [TimeSpan]::Zero
+        LockoutThreshold            = 0
+        ReversibleEncryptionEnabled = $false
+    }
+    $existing = @(Get-ADFineGrainedPasswordPolicy -Filter ('Name -eq "{0}"' -f $name))
+    if ($existing.Count -eq 0) {
+        New-ADFineGrainedPasswordPolicy -Name $name @settings
+        Write-Host ('Password policy "{0}" created (no complexity, at least 4 characters).' -f $name)
+    }
+    else {
+        Set-ADFineGrainedPasswordPolicy -Identity $existing[0] @settings
+    }
+    # AppliesTo holds the distinguished names of the groups and users the policy applies to.
+    $appliesTo = @((Get-ADFineGrainedPasswordPolicy -Identity $name -Properties AppliesTo).AppliesTo)
+    if ($appliesTo -notcontains (Get-ADGroup -Identity $Group).DistinguishedName) {
+        Add-ADFineGrainedPasswordPolicySubject -Identity $name -Subjects $Group
+        Write-Host ('Password policy "{0}" applies to {1}.' -f $name, $Group)
+    }
 }
 
 # ------------------------------------------------------------------------------- Shares
@@ -542,6 +584,16 @@ function Invoke-GroupPolicy {
     Set-LabPolicy $r 'HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop' 'ScreenSaverIsSecure' String '0'
     Set-LabPolicy $r $explorer 'HideSCANetwork' DWord 1   # no network icon: students cannot pick a Wi-Fi network
     Set-LabPolicy $r 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop' 'NoChangingWallPaper' DWord 1
+    # No system icons on the desktop (This PC, Network, the user's files, Control Panel, Libraries,
+    # "Learn about this picture"); the Recycle Bin stays. These are Explorer's own "Desktop icon
+    # settings" values, so they go in as a Preferences item; students cannot open Settings to change them.
+    $hideIcons = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'
+    foreach ($clsid in '{20D04FE0-3AEA-1069-A2D8-08002B30309D}', '{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}',
+        '{59031a47-3f72-44a7-89c5-5595fe6b30ee}', '{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}',
+        '{031E4825-7B94-4dc3-B131-E946B44C8DD5}', '{2cc5ca98-6485-489a-920e-b3e88a6ccce3}') {
+        Set-LabPreference $r User $hideIcons $clsid DWord 1
+    }
+    Set-LabPreference $r User $hideIcons '{645FF040-5081-101B-9F08-00AA002F954E}' DWord 0   # Recycle Bin
 
     $edge = 'HKCU\Software\Policies\Microsoft\Edge'
     # Edge's site restrictions must match the web filter (Websites page): a new GPO starts

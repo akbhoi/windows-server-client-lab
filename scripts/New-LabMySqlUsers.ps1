@@ -9,7 +9,7 @@
     -Mode Create : creates the databases and logins, and sets every login's password back to
                    "password" (safe to run again). On the server, when it is a student seat, it
                    also saves the server seat's Workbench connection (the PCs get theirs from
-                   the startup script).
+                   the startup script), and adds mysql.exe's folder to the system PATH.
     -Mode Reset  : empties the databases (DROP + CREATE). Logins and permissions stay.
     -Seat N      : only that seat (default: all seats).
     -Apply       : also runs the SQL on the local MySQL server as root. The root password is
@@ -88,6 +88,18 @@ if ($Mode -eq 'Create' -and $serverSeat -and ($Seat -eq 0 -or $Seat -eq $count) 
     }
     catch {
         Write-Warning ('The server seat''s Workbench connection was not saved: {0}' -f $_.Exception.Message)
+    }
+}
+
+if ($Mode -eq 'Create' -and $env:COMPUTERNAME -eq [string]$Lab.ServerName) {
+    # The PCs' startup script does the same at every start. Reported, but never stops the logins.
+    try {
+        $pathResult = Add-LabMySqlPath
+        if (-not $pathResult) { Write-Warning 'No mysql.exe under Program Files\MySQL on this computer; nothing added to PATH.' }
+        elseif ($pathResult.Changed) { Write-Host ('{0} added to the system PATH (new sign-ins and command prompts see it).' -f $pathResult.Folder) }
+    }
+    catch {
+        Write-Warning ('MySQL was not added to the system PATH: {0}' -f $_.Exception.Message)
     }
 }
 
