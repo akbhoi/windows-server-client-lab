@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Changed: Apache NetBeans is installed from its binary `.zip`, as Apache no longer makes a
+  Windows `.exe` installer (only `netbeans-<version>-bin.zip`). On the Software page choose the
+  `.zip` for Apache NetBeans: it goes to the share like an installer, its version is read from
+  the file name (`netbeans-29-bin.zip` -> 29), and the install options become the folder to
+  unpack into, `%ProgramFiles%\NetBeans`. At startup the PCs unpack it there, list it in
+  Installed apps as "Apache NetBeans" with that version (so updates and the Remove list work as
+  for any app), point NetBeans at `JAVA_HOME` in `netbeans.conf`, and put a NetBeans icon on the
+  desktop. Any program shipped as a `.zip` can be installed the same way, into a folder directly
+  in Program Files.
+- Changed: the desktop clean-up also removes a kept icon (e.g. an old NetBeans) whose program is
+  no longer on the PC.
+
 ## 1.9.0 — 2026-12-13
 
 - New: MySQL Workbench opens ready to use on every seat. Each seat's MySQL login (`lab01` …)

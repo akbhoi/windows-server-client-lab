@@ -10,7 +10,9 @@
        Files in the student files folder are NOT deleted at restart. Adds a RapidTyping shortcut
        when RapidTyping is installed in \\<server>\RapidTyping.
     3. Removes every app listed under "Remove" in Config\software.json.
-    4. Installs every enabled app listed under "Apps" that is missing or too old.
+    4. Installs every enabled app listed under "Apps" that is missing or too old. An app given as
+       a .zip (Apache NetBeans) is unpacked into the folder in its options and registered under
+       Installed apps; NetBeans is pointed at JAVA_HOME.
     5. Turns on "Wake on Magic Packet" on the wired network card, so Lab Manager can switch the PC on.
     6. Saves this seat's MySQL Workbench connection (login labNN, no password) in the Default user
        profile, so the student finds it in Workbench after every reset.
@@ -123,9 +125,23 @@ function Add-RapidTypingShortcut {
     if (Test-Path -LiteralPath $exe) { New-DesktopShortcut -Name 'RapidTyping' -Target $exe -WorkingDirectory $folder }
 }
 
+function Test-OtherDesktopShortcut {
+    # True when a shortcut on the public desktop other than <Name>.lnk already starts $Target (the
+    # old NetBeans .exe installer made its own), so a second icon for the same program is not added.
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Target)
+    $desktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($link in @(Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' -File)) {
+        if ($link.Name -eq ($Name + '.lnk')) { continue }
+        if ($shell.CreateShortcut($link.FullName).TargetPath -eq $Target) { return $true }
+    }
+    return $false
+}
+
 function Add-AppShortcuts {
     # Desktop shortcuts for installed apps whose installers make none (LibreOffice is installed with
-    # CREATEDESKTOPLINK=0, MySQL Workbench only adds a Start menu entry). Run after the installs.
+    # CREATEDESKTOPLINK=0, MySQL Workbench only adds a Start menu entry, NetBeans from the .zip has
+    # no installer at all). Run after the installs.
     $office = Join-Path $env:ProgramFiles 'LibreOffice\program\soffice.exe'
     if (Test-Path -LiteralPath $office) {
         New-DesktopShortcut -Name 'LibreOffice' -Target $office -WorkingDirectory (Split-Path -Parent $office)
@@ -140,6 +156,15 @@ function Add-AppShortcuts {
             New-DesktopShortcut -Name 'MySQL Workbench' -Target $workbench -WorkingDirectory (Split-Path -Parent $workbench)
         }
     }
+    # NetBeans in Program Files\NetBeans (the .zip) or NetBeans-<version> (the old installer). The
+    # newest build wins: the .zip keeps the files' build dates, a folder name may have no version.
+    $netbeans = @(Get-ChildItem -LiteralPath $env:ProgramFiles -Directory | Where-Object { $_.Name -like 'NetBeans*' } |
+        ForEach-Object { Join-Path $_.FullName 'netbeans\bin\netbeans64.exe' } |
+        Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-Item -LiteralPath $_ } |
+        Sort-Object LastWriteTimeUtc) | Select-Object -Last 1
+    if ($netbeans -and -not (Test-OtherDesktopShortcut -Name 'NetBeans' -Target $netbeans.FullName)) {
+        New-DesktopShortcut -Name 'NetBeans' -Target $netbeans.FullName -WorkingDirectory $netbeans.DirectoryName
+    }
 }
 
 function Clear-DesktopShortcuts {
@@ -149,11 +174,17 @@ function Clear-DesktopShortcuts {
     # files are left alone, and the Recycle Bin is not a file, so it stays.
     $keep = 'Student Files', 'Student Work', 'LibreOffice*', '*NetBeans*', 'MySQL Workbench*', 'RapidTyping*'
     $desktops = @([Environment]::GetFolderPath('CommonDesktopDirectory'), (Join-Path (Get-LabDefaultProfilePath) 'Desktop'))
+    $shell = New-Object -ComObject WScript.Shell
     foreach ($desktop in $desktops) {
         if (-not (Test-Path -LiteralPath $desktop)) { continue }
         foreach ($file in @(Get-ChildItem -LiteralPath $desktop -File -Force | Where-Object { $_.Extension -eq '.lnk' -or $_.Extension -eq '.url' })) {
             $name = $file.BaseName
-            if (@($keep | Where-Object { $name -like $_ }).Count -gt 0) { continue }
+            if (@($keep | Where-Object { $name -like $_ }).Count -gt 0) {
+                # A kept icon whose program on this PC is gone (e.g. an old NetBeans that was
+                # removed) goes too. Network targets are left alone: the server may be off now.
+                $target = if ($file.Extension -eq '.lnk') { $shell.CreateShortcut($file.FullName).TargetPath } else { '' }
+                if (-not ($target -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $target))) { continue }
+            }
             Remove-Item -LiteralPath $file.FullName -Force
             Write-Log ('FILES    desktop shortcut removed: {0}' -f $file.FullName)
         }
@@ -459,6 +490,81 @@ function Remove-PerUserCopy {
     }
 }
 
+function Install-ZipApp {
+    # A program shipped as a .zip instead of an installer (Apache NetBeans: only the binary .zip is
+    # an Apache release). Unpacked into $Folder (the entry's install options, a folder directly in
+    # Program Files, which AppLocker allows), then registered under Installed apps with the entry's
+    # name and version, its folder and an uninstall command, so it is checked, updated and removed
+    # like any other app. An update unpacks next to the old copy first, then replaces it.
+    param([Parameter(Mandatory)]$App, [Parameter(Mandatory)][string]$Zip, [string]$Folder)
+    $Folder = ([string]$Folder).Trim().Trim('"').TrimEnd('\')
+    $programFiles = $env:ProgramFiles.TrimEnd('\')
+    $full = if ([IO.Path]::IsPathRooted($Folder)) { [IO.Path]::GetFullPath($Folder) } else { '' }
+    # Only a folder directly in Program Files: it is deleted and replaced on every update.
+    if (-not $full -or (Split-Path -Parent $full) -ne $programFiles) {
+        throw ('{0}: for a .zip, the install options must be the folder to unpack into, directly in Program Files (e.g. %ProgramFiles%\NetBeans), not "{1}".' -f $App.Name, $Folder)
+    }
+    $staging = $full + '.lab-new'
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    Write-Log ('UNZIP    {0} -> {1}' -f $Zip, $full)
+    [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $staging)
+    if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force }
+    Move-Item -LiteralPath $staging -Destination $full
+
+    # The name must fit the entry's Match pattern, or the check after the install fails.
+    $displayName = if ($App.Name -like $App.Match) { [string]$App.Name } else { ([string]$App.Match -replace '[*?]', '').Trim() }
+    $keyPath = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LabZip-' + ([string]$App.Name -replace '[^A-Za-z0-9]', '')
+    $uninstall = '"{0}" /c rd /s /q "{1}" && "{2}" delete "HKLM\{3}" /f /reg:64' -f `
+        (Join-Path $env:WINDIR 'System32\cmd.exe'), $full, (Join-Path $env:WINDIR 'System32\reg.exe'), $keyPath
+    $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $hklm.CreateSubKey($keyPath)
+        if (-not $key) { throw ('Could not create HKLM\{0}.' -f $keyPath) }
+        try {
+            $key.SetValue('DisplayName', $displayName)
+            $key.SetValue('DisplayVersion', [string]$App.Version)
+            $key.SetValue('Publisher', 'Lab Manager (unpacked from a .zip)')
+            $key.SetValue('InstallLocation', $full)
+            $key.SetValue('UninstallString', $uninstall)
+            $key.SetValue('QuietUninstallString', $uninstall)
+            $key.SetValue('NoModify', 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+            $key.SetValue('NoRepair', 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+        }
+        finally { $key.Close() }
+    }
+    finally { $hklm.Close() }
+}
+
+function Set-NetBeansJdk {
+    # NetBeans unpacked from the .zip does not know where Java is. Points netbeans_jdkhome in each
+    # Program Files\NetBeans*\netbeans\etc\netbeans.conf at JAVA_HOME when it is unset or names a
+    # JDK that is gone (e.g. after a Java update). A working setting is left alone.
+    $files = @(Get-ChildItem -LiteralPath $env:ProgramFiles -Directory | Where-Object { $_.Name -like 'NetBeans*' } |
+        ForEach-Object { Join-Path $_.FullName 'netbeans\etc\netbeans.conf' } | Where-Object { Test-Path -LiteralPath $_ })
+    foreach ($conf in $files) {
+        $lines = [IO.File]::ReadAllLines($conf)
+        $current = $null
+        foreach ($line in $lines) {
+            if ($line -match '^\s*netbeans_jdkhome\s*=\s*"?([^"]*)"?\s*$') { $current = $Matches[1] }
+        }
+        if ($current -and (Test-Path -LiteralPath (Join-Path $current 'bin\java.exe'))) { continue }
+        $setting = 'netbeans_jdkhome="{0}"' -f (Get-JavaHome)
+        $done = $false
+        $out = New-Object System.Collections.Generic.List[string]
+        foreach ($line in $lines) {
+            if ($line -match '^\s*#?\s*netbeans_jdkhome\s*=') {
+                if (-not $done) { $out.Add($setting); $done = $true }
+            }
+            else { $out.Add($line) }
+        }
+        if (-not $done) { $out.Add($setting) }
+        [IO.File]::WriteAllLines($conf, $out.ToArray())
+        Write-Log ('FILES    {0}: {1}' -f $conf, $setting)
+    }
+}
+
 function Install-App {
     param([Parameter(Mandatory)]$App)
     if (-not $App.Enabled) { Write-Log ('SKIP     {0} (switched off in the software list)' -f $App.Name); return }
@@ -491,6 +597,10 @@ function Install-App {
         }
         $code = Invoke-Checked -FilePath (Join-Path $env:WINDIR 'System32\msiexec.exe') `
             -Arguments ('/i "{0}" {1}' -f $installer, $arguments)
+    }
+    elseif ($installer -like '*.zip') {
+        Install-ZipApp -App $App -Zip $installer -Folder $arguments
+        $code = 0
     }
     else {
         $code = Invoke-Checked -FilePath $installer -Arguments $arguments
@@ -572,6 +682,8 @@ try {
         try { Install-App -App $app }
         catch { $failed++; Write-Log ('ERROR    {0}: {1}' -f $app.Name, $_.Exception.Message) }
     }
+    try { Set-NetBeansJdk }
+    catch { $failed++; Write-Log ('ERROR    NetBeans Java setting: {0}' -f $_.Exception.Message) }
     try { Add-AppShortcuts }
     catch { $failed++; Write-Log ('ERROR    app shortcuts: {0}' -f $_.Exception.Message) }
     try { Add-MySqlPath }

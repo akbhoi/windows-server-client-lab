@@ -25,8 +25,8 @@
       "Enabled": true,
       "Match": "Apache NetBeans*",
       "Version": "0",
-      "File": "NetBeans\\netbeans-setup.exe",
-      "Args": "--silent --javahome \"{JAVA_HOME}\"",
+      "File": "NetBeans\\netbeans-bin.zip",
+      "Args": "%ProgramFiles%\\NetBeans",
       "AfterFile": "",
       "AfterArgs": ""
     },
