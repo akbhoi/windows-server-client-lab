@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 — 2026-12-13
 
+- New: MySQL Workbench opens ready to use on every seat. Each seat's MySQL login (`lab01` …)
+  now has the password `password` ("Create the student databases" also resets existing logins
+  to it). At every start the startup script saves the seat's Workbench connection (server
+  address, login `labNN`, no saved password) in the Default user profile, so it survives the
+  student account reset; on the server seat, step 6 saves it. Run step 6 again after updating.
 - Fixed: on the PCs page, a long address such as `192.168.10.104` ran past the right edge of its
   tile at some window widths. The address is now set slightly smaller when it would not fit.
 - Changed: on the PCs page, the selected PC's details (status, address, last startup line,
