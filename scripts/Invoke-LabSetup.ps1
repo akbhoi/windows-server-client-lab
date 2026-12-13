@@ -11,7 +11,8 @@
                       Needs $env:LAB_DSRM_PASSWORD.
       Network       - DNS forwarders (internet look-ups). The lab has no DHCP server of its own:
                       every PC gets a fixed address from Join-LabPC.ps1.
-      Accounts      - organisational units, groups (incl. Lab Teachers), the labadmin and student accounts.
+      Accounts      - organisational units, groups (incl. Lab Teachers), the labadmin and student accounts,
+                      and a relaxed password policy for the student group (e.g. "password" is allowed).
                       Needs $env:LAB_ADMIN_PASSWORD and $env:LAB_STUDENT_PASSWORD.
       Shares        - folders and shares on the data drive.
       GroupPolicy   - creates or updates all lab Group Policy objects (backs up all GPOs first).
@@ -177,6 +178,7 @@ function Invoke-Accounts {
         New-ADGroup -Name $group -GroupScope Global -Path $usersOu
         Write-Host ('Group {0} created.' -f $group)
     }
+    Set-LabStudentPasswordPolicy -Group $group
 
     $upnSuffix = [string]$Lab.Domain
     $netbiosName = [string]$Lab.NetBios
@@ -196,17 +198,56 @@ function Invoke-Accounts {
 
     $student = [string]$Lab.StudentUser
     $studentPw = ConvertTo-SecureString (Get-RequiredSecret 'LAB_STUDENT_PASSWORD') -AsPlainText -Force
-    if (@(Get-ADUser -Filter ('SamAccountName -eq "{0}"' -f $student)).Count -eq 0) {
+    # The student joins the group before the password is set, so the group's relaxed password
+    # policy (Set-LabStudentPasswordPolicy) already applies to it: a new account is made
+    # disabled and without a password, then gets both.
+    $isNew = (@(Get-ADUser -Filter ('SamAccountName -eq "{0}"' -f $student)).Count -eq 0)
+    if ($isNew) {
         New-ADUser -Name $student -SamAccountName $student -UserPrincipalName ('{0}@{1}' -f $student, $upnSuffix) -Path $usersOu `
-            -AccountPassword $studentPw -Enabled $true -PasswordNeverExpires $true -CannotChangePassword $true
+            -Enabled $false -PasswordNeverExpires $true -CannotChangePassword $true
+    }
+    Add-ADGroupMember -Identity $group -Members $student
+    Set-ADAccountPassword -Identity $student -NewPassword $studentPw -Reset
+    if ($isNew) {
+        Enable-ADAccount -Identity $student
         Write-Host ('Account {0} created.' -f $student)
     }
     else {
-        Set-ADAccountPassword -Identity $student -NewPassword $studentPw -Reset
         Write-Host ('Account {0} exists - password updated (run the Group Policy step again so automatic sign-in uses it).' -f $student)
     }
-    Add-ADGroupMember -Identity $group -Members $student
     Write-Host ('Accounts ready. From now on sign in to the server as {0}\{1}.' -f $netbiosName, $admin)
+}
+
+function Set-LabStudentPasswordPolicy {
+    # Fine-grained password policy for the student group only: no complexity, at least 4 characters
+    # (validate::STUDENT_PASSWORD_MIN in the app), no history and no lockout (the account itself
+    # never expires its password: PasswordNeverExpires),
+    # so a simple password such as "password" can be used and typed by young students after a
+    # sign-out. Every other account keeps the domain's password rules.
+    param([Parameter(Mandatory)][string]$Group)
+    $name = 'Lab Students Password'
+    $settings = @{
+        Precedence                  = 10
+        ComplexityEnabled           = $false
+        MinPasswordLength           = 4
+        PasswordHistoryCount        = 0
+        MinPasswordAge              = [TimeSpan]::Zero
+        LockoutThreshold            = 0
+        ReversibleEncryptionEnabled = $false
+    }
+    $existing = @(Get-ADFineGrainedPasswordPolicy -Filter ('Name -eq "{0}"' -f $name))
+    if ($existing.Count -eq 0) {
+        New-ADFineGrainedPasswordPolicy -Name $name @settings
+        Write-Host ('Password policy "{0}" created (no complexity, at least 4 characters).' -f $name)
+    }
+    else {
+        Set-ADFineGrainedPasswordPolicy -Identity $existing[0] @settings
+    }
+    $subjects = @(Get-ADFineGrainedPasswordPolicySubject -Identity $name | ForEach-Object { $_.Name })
+    if ($subjects -notcontains $Group) {
+        Add-ADFineGrainedPasswordPolicySubject -Identity $name -Subjects $Group
+        Write-Host ('Password policy "{0}" applies to {1}.' -f $name, $Group)
+    }
 }
 
 # ------------------------------------------------------------------------------- Shares

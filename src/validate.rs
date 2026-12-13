@@ -122,6 +122,18 @@ pub fn is_simple_name(text: &str, max: usize) -> bool {
         && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// Shortest student password. The Accounts step gives the student group its own password policy
+/// (no complexity, MinPasswordLength 4 in `Set-LabStudentPasswordPolicy`), so e.g. "password" works.
+pub const STUDENT_PASSWORD_MIN: usize = 4;
+
+/// The student password: only a minimum length (see `STUDENT_PASSWORD_MIN`).
+pub fn student_password_problem(password: &str) -> Option<&'static str> {
+    if password.chars().count() < STUDENT_PASSWORD_MIN {
+        return Some("at least 4 characters");
+    }
+    None
+}
+
 /// Domain passwords: at least 7 characters and three of the four character kinds.
 pub fn password_problem(password: &str) -> Option<&'static str> {
     if password.chars().count() < 7 {
@@ -251,6 +263,10 @@ mod tests {
         assert!(password_problem("abc").is_some());
         assert!(password_problem("alllowercase").is_some());
         assert!(password_problem("Lab#Seat2026").is_none());
+        assert!(password_problem("password").is_some());
+        assert!(student_password_problem("password").is_none());
+        assert!(student_password_problem("abc").is_some());
+        assert_eq!(STUDENT_PASSWORD_MIN, 4);
     }
 
     #[test]

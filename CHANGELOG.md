@@ -14,6 +14,11 @@
 - New (step 8, Lab - Student Restrictions): no This PC, Network, user's files, Control Panel,
   Libraries or "Learn about this picture" icons on the student desktop; the Recycle Bin is always
   shown. Run step 8 (Group Policy) again; the PCs pick it up at the next sign-in.
+- Changed: the student password can be simple, e.g. `password`, so it is easy to type after
+  someone signs out. Step 4 (Accounts) now creates the fine-grained password policy
+  **Lab Students Password** for the student group only (no complexity, at least 4 characters, no
+  history, no lockout); every other account keeps the domain's rules. The app asks only for 4
+  characters for the student password. To change it: step 4 with the new password, then step 8.
 
 ## 1.8.0 — 2026-12-12
 
