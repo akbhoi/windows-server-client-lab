@@ -1201,17 +1201,26 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
         let actions = (ui.available_width() - details - gap).max(200.0);
         ui.horizontal_top(|ui| {
             let layout = egui::Layout::top_down(egui::Align::Min);
-            ui.allocate_ui_with_layout(Vec2::new(actions, 0.0), layout, |ui| {
+            let left = ui.allocate_ui_with_layout(Vec2::new(actions, 0.0), layout, |ui| {
                 ui.set_width(actions);
                 pcs_toolbar_actions(app, ui, busy, names);
             });
-            ui.add_space(gap / 2.0);
-            ui.separator();
-            ui.add_space(gap / 2.0);
-            ui.allocate_ui_with_layout(Vec2::new(details, 0.0), layout, |ui| {
+            ui.add_space(gap);
+            let right = ui.allocate_ui_with_layout(Vec2::new(details, 0.0), layout, |ui| {
                 ui.set_width(details);
                 pc_details(app, ui);
             });
+            // A divider as tall as the taller column. Not ui.separator(): in a horizontal
+            // layout it takes all the height left and the card grows to the window's bottom.
+            let x = left.response.rect.right() + gap / 2.0;
+            let top = left.response.rect.top();
+            let bottom = left
+                .response
+                .rect
+                .bottom()
+                .max(right.response.rect.bottom());
+            ui.painter()
+                .vline(x, top..=bottom, Stroke::new(1.0, theme::LINE));
         });
     });
 }
@@ -1367,7 +1376,7 @@ fn pc_details(app: &mut LabApp, ui: &mut Ui) {
     let empty = match (&name, app.pc_selected.len()) {
         (Some(_), _) => "Not checked yet: press Refresh status.".to_string(),
         (None, 0) => "Click one PC to see its details here.".to_string(),
-        (None, n) => format!("{n} PCs selected. Select one to see its details."),
+        (None, n) => format!("{n} selected. Pick one to see its details."),
     };
     let dash = "-".to_string();
     let rows: [(&str, String, egui::Color32); 5] = match &status {
@@ -1414,14 +1423,16 @@ fn pc_details(app: &mut LabApp, ui: &mut Ui) {
     };
     for (label, value, color) in rows {
         ui.horizontal(|ui| {
-            ui.add_sized(
-                Vec2::new(90.0, ui.spacing().interact_size.y),
-                egui::Label::new(
+            let size = Vec2::new(90.0, ui.spacing().interact_size.y);
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                ui.set_min_size(size);
+                ui.label(
                     RichText::new(label)
                         .color(theme::MUTED)
                         .size(theme::text::SMALL),
-                ),
-            );
+                );
+            });
             ui.add(egui::Label::new(RichText::new(value).color(color)).truncate());
         });
     }
