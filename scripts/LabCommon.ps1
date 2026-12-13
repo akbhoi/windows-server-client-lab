@@ -148,9 +148,11 @@ function Add-LabMySqlPath {
     if (-not (Test-Path -LiteralPath $root)) { return $null }
     $found = @()
     foreach ($pattern in 'MySQL Server*', 'MySQL Workbench*') {
+        # Ordered by the version in the folder name (9.1 before 10.0), not alphabetically.
         $found = @(Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -like $pattern } |
+            Sort-Object { if ($_.Name -match '(\d+)\.(\d+)') { [version]$Matches[0] } else { [version]'0.0' } }, Name |
             ForEach-Object { (Join-Path $_.FullName 'bin\mysql.exe'), (Join-Path $_.FullName 'mysql.exe') } |
-            Where-Object { Test-Path -LiteralPath $_ } | Sort-Object)
+            Where-Object { Test-Path -LiteralPath $_ })
         if ($found.Count -gt 0) { break }
     }
     if ($found.Count -eq 0) { return $null }
