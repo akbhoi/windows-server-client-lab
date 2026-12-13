@@ -14,6 +14,7 @@
     5. Turns on "Wake on Magic Packet" on the wired network card, so Lab Manager can switch the PC on.
     6. Saves this seat's MySQL Workbench connection (login labNN, no password) in the Default user
        profile, so the student finds it in Workbench after every reset.
+    7. Adds the folder of mysql.exe (MySQL Server's bin, or MySQL Workbench) to the system PATH.
     Writes a log to \\<server>\Logs$\<PC name>.log and C:\Windows\Temp\LabStartup.log.
 
     Settings: Config\lab.json and Config\software.json (edit them with Lab Manager).
@@ -137,6 +138,14 @@ function Add-AppShortcuts {
             New-DesktopShortcut -Name 'MySQL Workbench' -Target $workbench -WorkingDirectory (Split-Path -Parent $workbench)
         }
     }
+}
+
+function Add-MySqlPath {
+    # The MySQL command-line client in the system PATH, so "mysql" works in a command prompt. Run
+    # after the installs; the student signs in after this script, so the session sees the new PATH.
+    $result = Add-LabMySqlPath
+    if (-not $result) { Write-Log 'MYSQL    no mysql.exe under Program Files\MySQL; nothing added to PATH'; return }
+    if ($result.Changed) { Write-Log ('MYSQL    added to the system PATH: {0}' -f $result.Folder) }
 }
 
 function Set-WorkbenchConnection {
@@ -545,6 +554,8 @@ try {
     }
     try { Add-AppShortcuts }
     catch { $failed++; Write-Log ('ERROR    app shortcuts: {0}' -f $_.Exception.Message) }
+    try { Add-MySqlPath }
+    catch { $failed++; Write-Log ('ERROR    MySQL in PATH: {0}' -f $_.Exception.Message) }
     # Last, as a changed setting takes effect when the network card next restarts.
     try { Enable-WakeOnLan }
     catch { $failed++; Write-Log ('ERROR    Wake-on-LAN: {0}' -f $_.Exception.Message) }

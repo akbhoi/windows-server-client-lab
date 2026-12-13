@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- New: `mysql` works in a command prompt on the PCs. At every start the startup script adds the
+  folder of `mysql.exe` to the system PATH: MySQL Server's `bin` folder (newest version), or the
+  MySQL Workbench folder, which has its own `mysql.exe`. A MySQL folder of an older version is
+  taken out of PATH. Step 6 ("Create the student databases") does the same on the server.
+
 ## 1.8.0 — 2026-12-12
 
 - Changed: a new, lighter look (white sidebar and wizard rail, slate and blue colours with
