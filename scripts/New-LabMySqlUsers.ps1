@@ -3,9 +3,13 @@
     Creates (or resets) one MySQL database and login per lab seat.
 
 .DESCRIPTION
-    Seat NN gets database labNN and login labNN with password labNN. Seats 1 ... PcCount are
-    the lab PCs; seat PcCount+1 is the server seat (only when ServerIsStudentSeat is on).
-    -Mode Create : creates the databases and logins (safe to run again).
+    Seat NN gets database labNN and login labNN with password "password" (the same for every
+    seat; students type it when Workbench asks). Seats 1 ... PcCount are the lab PCs; seat
+    PcCount+1 is the server seat (only when ServerIsStudentSeat is on).
+    -Mode Create : creates the databases and logins, and sets every login's password back to
+                   "password" (safe to run again). On the server, when it is a student seat, it
+                   also saves the server seat's Workbench connection (the PCs get theirs from
+                   the startup script).
     -Mode Reset  : empties the databases (DROP + CREATE). Logins and permissions stay.
     -Seat N      : only that seat (default: all seats).
     -Apply       : also runs the SQL on the local MySQL server as root. The root password is
@@ -47,7 +51,9 @@ foreach ($i in $seats) {
         $hostList = @($clientHosts)
         if ($serverSeat -and $i -eq $count) { $hostList += 'localhost', '127.0.0.1' }   # the server seat may connect locally
         foreach ($h in $hostList) {
-            $lines.Add(("CREATE USER IF NOT EXISTS '{0}'@'{1}' IDENTIFIED BY '{0}';" -f $name, $h))
+            $lines.Add(("CREATE USER IF NOT EXISTS '{0}'@'{1}' IDENTIFIED BY '{2}';" -f $name, $h, $LabMySqlSeatPassword))
+            # Logins made before (password labNN), or changed by a student, get the lab password again.
+            $lines.Add(("ALTER USER '{0}'@'{1}' IDENTIFIED BY '{2}';" -f $name, $h, $LabMySqlSeatPassword))
             $lines.Add(("GRANT ALL PRIVILEGES ON {0}.* TO '{0}'@'{1}';" -f $name, $h))
         }
     }
@@ -59,6 +65,31 @@ foreach ($i in $seats) {
 $lines.Add('FLUSH PRIVILEGES;')
 Set-Content -LiteralPath $OutFile -Value $lines -Encoding ASCII
 Write-Host ('Written {0} ({1} seat(s)).' -f $OutFile, @($seats).Count)
+
+if ($Mode -eq 'Create' -and $serverSeat -and ($Seat -eq 0 -or $Seat -eq $count) -and
+    $env:COMPUTERNAME -eq [string]$Lab.ServerName) {
+    # The startup script does not run on the server, and the server's student profile is not reset:
+    # the connection goes into the Default profile (for a new student profile) and into a student
+    # profile that has no Workbench connections yet. Saved connections are never overwritten there.
+    # A failure here is reported but does not stop the logins from being created below.
+    try {
+        $profiles = @(Get-LabDefaultProfilePath)
+        $pattern = '^{0}(\..+)?$' -f [regex]::Escape([string]$Lab.StudentUser)
+        # Registered profiles only (same lookup as the startup script's profile reset).
+        $profiles += @(Get-CimInstance -ClassName Win32_UserProfile |
+                Where-Object { $_.LocalPath -and ((Split-Path -Leaf $_.LocalPath) -match $pattern) } |
+                ForEach-Object { $_.LocalPath })
+        foreach ($path in $profiles) {
+            $isDefault = ($path -eq $profiles[0])
+            if (Set-LabWorkbenchConnection -Lab $Lab -Seat $count -ProfilePath $path -OnlyIfMissing:(-not $isDefault)) {
+                Write-Host ('Workbench connection lab{0:D2} saved in {1}.' -f $count, $path)
+            }
+        }
+    }
+    catch {
+        Write-Warning ('The server seat''s Workbench connection was not saved: {0}' -f $_.Exception.Message)
+    }
+}
 
 if (-not $Apply) {
     Write-Host 'Open it in MySQL Workbench on the server (connected as root) and run it, or run again with -Apply.'

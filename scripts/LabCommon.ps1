@@ -41,6 +41,82 @@ function Test-LabServerSeat {
     return [bool]$setting.Value
 }
 
+# MySQL password of every seat login (labNN). Students type it when Workbench asks; it is never
+# saved in Workbench. Same value as LabConfig::MYSQL_SEAT_PASSWORD in the app.
+$LabMySqlSeatPassword = 'password'
+
+function Get-LabSeatNumber {
+    # Seat number of a computer: N for <PcPrefix>NN (1 ... PcCount), PcCount + 1 for the server when
+    # it is a student seat, 0 for any other computer.
+    param([Parameter(Mandatory)]$Lab, [Parameter(Mandatory)][string]$ComputerName)
+    $pattern = '^{0}(\d+)$' -f [regex]::Escape([string]$Lab.PcPrefix)
+    if ($ComputerName -match $pattern) {
+        $number = [int]$Matches[1]
+        if ($number -ge 1 -and $number -le [int]$Lab.PcCount) { return $number }
+        return 0
+    }
+    if ($ComputerName -eq [string]$Lab.ServerName -and (Test-LabServerSeat -Lab $Lab)) { return [int]$Lab.PcCount + 1 }
+    return 0
+}
+
+function Get-LabDefaultProfilePath {
+    # The Default user profile (C:\Users\Default): Windows copies it into every new profile.
+    $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+    $path = [Environment]::ExpandEnvironmentVariables([string](Get-ItemProperty -LiteralPath $key).Default)
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { throw ('Default user profile not found ({0}).' -f $path) }
+    return $path
+}
+
+function Get-LabWorkbenchXml {
+    # MySQL Workbench's saved connections file (%APPDATA%\MySQL\Workbench\connections.xml) with one
+    # connection: seat N's login labNN on the lab MySQL server (ServerIp, port 3306), default schema
+    # labNN. No password is stored, so Workbench asks for it on every connect.
+    param([Parameter(Mandatory)]$Lab, [Parameter(Mandatory)][ValidateRange(1, 99)][int]$Seat)
+    $login = 'lab{0:D2}' -f $Seat
+    $hostName = [System.Security.SecurityElement]::Escape(([string]$Lab.ServerIp).Trim())
+    if (-not $hostName) { throw 'ServerIp in lab.json is empty.' }
+    # A fixed id per seat, so the file is the same at every start and is only rewritten when it changed.
+    $id = '6c61622d-6d79-4573-716c-0000000000{0:D2}' -f $Seat
+    return @(
+        '<?xml version="1.0"?>',
+        '<data grt_format="2.0">',
+        '  <value _ptr_="0x10000001" type="list" content-type="object" content-struct-name="db.mgmt.Connection">',
+        ('    <value type="object" struct-name="db.mgmt.Connection" id="{0}" struct-checksum="0x96ba47d8">' -f $id),
+        '      <link type="object" struct-name="db.mgmt.Driver" key="driver">com.mysql.rdbms.mysql.driver.native</link>',
+        ('      <value type="string" key="hostIdentifier">Mysql@{0}:3306</value>' -f $hostName),
+        '      <value type="int" key="isDefault">0</value>',
+        '      <value _ptr_="0x10000002" type="dict" key="modules"/>',
+        '      <value _ptr_="0x10000003" type="dict" key="parameterValues">',
+        ('        <value type="string" key="hostName">{0}</value>' -f $hostName),
+        '        <value type="int" key="port">3306</value>',
+        ('        <value type="string" key="schema">{0}</value>' -f $login),
+        ('        <value type="string" key="userName">{0}</value>' -f $login),
+        '      </value>',
+        ('      <value type="string" key="name">My database ({0})</value>' -f $login),
+        '    </value>',
+        '  </value>',
+        '</data>'
+    ) -join "`r`n"
+}
+
+function Set-LabWorkbenchConnection {
+    # Writes the seat's Workbench connection into the profile folder $ProfilePath. Returns $true
+    # when the file was written, $false when it was already the same. -OnlyIfMissing keeps a file
+    # that exists (connections the user saved in a profile that is not reset).
+    param([Parameter(Mandatory)]$Lab, [Parameter(Mandatory)][int]$Seat,
+        [Parameter(Mandatory)][string]$ProfilePath, [switch]$OnlyIfMissing)
+    $folder = Join-Path $ProfilePath 'AppData\Roaming\MySQL\Workbench'
+    $file = Join-Path $folder 'connections.xml'
+    $exists = Test-Path -LiteralPath $file
+    if ($exists -and $OnlyIfMissing) { return $false }
+    $xml = Get-LabWorkbenchXml -Lab $Lab -Seat $Seat
+    if ($exists -and (Get-Content -LiteralPath $file -Raw) -eq $xml) { return $false }
+    $null = New-Item -ItemType Directory -Path $folder -Force
+    # No BOM: Workbench's XML reader (libxml2) does not need one, and the content is ASCII.
+    [System.IO.File]::WriteAllText($file, $xml, (New-Object System.Text.ASCIIEncoding))
+    return $true
+}
+
 function Get-LabRapidTypingFolder {
     # Folder on the server for the RapidTyping classroom install (shared as RapidTyping): on the
     # same drive as SoftwareRoot, e.g. D:\RapidTyping. Same rule as LabConfig::rapid_typing_dir.

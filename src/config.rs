@@ -107,6 +107,10 @@ pub const DEFAULT_PROGRAMS_JSON: &str = include_str!("../config/allowed-programs
 pub const DEFAULT_ALLOWED_SITES: &str = include_str!("../config/AllowedSites.txt");
 pub const DEFAULT_BLOCKED_SITES: &str = include_str!("../config/BlockedSites.txt");
 
+/// Password of every seat's MySQL login (labNN). Students type it when Workbench asks; Workbench
+/// never saves it. Same value as `$LabMySqlSeatPassword` in LabCommon.ps1.
+pub const MYSQL_SEAT_PASSWORD: &str = "password";
+
 /// Scripts shipped inside the exe and copied to `<SoftwareRoot>\Scripts`.
 pub const SCRIPTS: &[(&str, &str)] = &[
     ("LabCommon.ps1", include_str!("../scripts/LabCommon.ps1")),
@@ -463,6 +467,16 @@ mod tests {
             .allowed_program_folders
             .iter()
             .any(|f| f.contains("LibreOffice")));
+    }
+
+    #[test]
+    fn mysql_seat_password_matches_the_scripts() {
+        let common = SCRIPTS
+            .iter()
+            .find(|(name, _)| *name == "LabCommon.ps1")
+            .unwrap()
+            .1;
+        assert!(common.contains(&format!("$LabMySqlSeatPassword = '{MYSQL_SEAT_PASSWORD}'")));
     }
 
     #[test]

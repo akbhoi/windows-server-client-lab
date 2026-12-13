@@ -95,7 +95,7 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 |---|---|---|
 | `LabCommon.ps1` | — | `Get-LabConfig`, `Get-LabPcNames`, `Write-LabRemoteError`, `Get-LabMacTable`/`Save-LabMacTable`, `Get-LabNeighborMac` |
 | `Invoke-LabSetup.ps1 -Step …` | server | ListAdapters, ServerBasics, Domain, Network, Accounts, Shares, GroupPolicy, EdgeAllowList, EdgeOpen, Veyon, VeyonComputers, Office, RapidTyping, LabComputers (moves LAB-NN computer objects into Lab-Computers), Laps (schema, self-permission, LAPS policy in Lab - Computer Settings) |
-| `Invoke-LabStartup.ps1` | each PC (GPO startup, SYSTEM) | profile reset, AppIDSvc, student files + desktop shortcuts, wallpaper copy, Wi-Fi allow filters (saved networks + deny-all, marker `C:\ProgramData\Lab\wifi-allowed.txt`), Bluetooth off, software |
+| `Invoke-LabStartup.ps1` | each PC (GPO startup, SYSTEM) | profile reset, AppIDSvc, student files + desktop shortcuts, wallpaper copy, Wi-Fi allow filters (saved networks + deny-all, marker `C:\ProgramData\Lab\wifi-allowed.txt`), Bluetooth off, software, MySQL Workbench connection for the seat (`labNN`, no password) in the Default profile |
 | `New-LabAppLockerPolicy.ps1 -Mode Audit\|Enforce` | server | builds AppLocker XML, `Set-AppLockerPolicy -Ldap` into "Lab - AppLocker" |
 | `Set-LabWebFilter.ps1 -Mode AllowList\|BlockList\|Off\|Show` | server | DNS query resolution policy for the lab client subnets; `Show` ends with `LABFILTER:{json}` (`TaskKind::Filter`) |
 | `Get-LabStatus.ps1` | server | async ping, fixed IP (`Get-LabPcIp`), last log line, ERROR/FATAL/WARNING lines of the last start (`Problems`), last Windows Update log line (`UpdateLog`) → `LABSTATUS:` JSON |
@@ -110,7 +110,7 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 | `Join-LabPC.ps1 [-Number N] [-WhatIf]` | each PC, by hand, from `<SoftwareRoot>\JoinPC` | fixed IP (`Get-LabPcIp`), DNS = server, rename + `Add-Computer`, restart; elevates itself from a local temp copy |
 | `Start-LabJoinServer.ps1 [-Hours 4] [-Stop]` | server | scheduled task "Lab Join Server" (SYSTEM) running `Invoke-LabJoinServer.ps1`, firewall rule "Lab - Join server (HTTP)" (TCP 80, LocalSubnet), checks `http://127.0.0.1/join`; `-Stop` removes both |
 | `Invoke-LabJoinServer.ps1 [-Prefix] [-Hours]` | server (task) | `HttpListener` on `http://+:80/join/`, GET only, lab network only: `/join` = bootstrap (downloads the three kit files to `%TEMP%\LabJoin-<guid>`, runs Join-LabPC in a child `powershell.exe -ExecutionPolicy Bypass`), `/join/Scripts/Join-LabPC.ps1`, `/join/Scripts/LabCommon.ps1`, `/join/Config/lab.json` from the JoinPC kit; log `<LogRoot>\JoinServer.log`; stops after `-Hours` |
-| `New-LabMySqlUsers.ps1 -Mode Create\|Reset [-Seat N] [-Apply]` | server | SQL for labNN databases/logins; `-Apply` runs mysql.exe with a temporary option file |
+| `New-LabMySqlUsers.ps1 -Mode Create\|Reset [-Seat N] [-Apply]` | server | SQL for labNN databases/logins (password `password` for every seat, reset by Create); `-Apply` runs mysql.exe with a temporary option file; Create also saves the server seat's Workbench connection |
 
 ## Group Policy objects created by `-Step GroupPolicy`
 

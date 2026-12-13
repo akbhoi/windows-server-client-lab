@@ -442,8 +442,11 @@ fn step_6(app: &mut LabApp, ui: &mut Ui) {
             theme::hint(
                 ui,
                 &format!(
-                    "Seat NN uses login labNN with password labNN on host {}.",
-                    app.cfg.server_name
+                    "Seat NN uses login labNN with password \"{}\" on {}. Each PC's MySQL \
+                     Workbench shows that seat's connection; students type the password when \
+                     they connect.",
+                    config::MYSQL_SEAT_PASSWORD,
+                    app.cfg.server_ip
                 ),
             );
         },
@@ -2267,9 +2270,11 @@ fn maintenance_mysql(app: &mut LabApp, ui: &mut Ui) {
         None,
         "MySQL databases",
         if app.cfg.server_is_student_seat {
-            "Seat NN has database and login labNN. The last seat is the server seat."
+            "Seat NN has database and login labNN. The last seat is the server seat. \
+             \"Create or repair\" also sets every login's password back to the lab password."
         } else {
-            "Seat NN (PC number NN) has database and login labNN."
+            "Seat NN (PC number NN) has database and login labNN. \"Create or repair\" also \
+             sets every login's password back to the lab password."
         },
         |ui| {
             password_field(ui, "MySQL root password:", &mut app.secrets.mysql_root);
