@@ -542,6 +542,16 @@ function Invoke-GroupPolicy {
     Set-LabPolicy $r 'HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop' 'ScreenSaverIsSecure' String '0'
     Set-LabPolicy $r $explorer 'HideSCANetwork' DWord 1   # no network icon: students cannot pick a Wi-Fi network
     Set-LabPolicy $r 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop' 'NoChangingWallPaper' DWord 1
+    # No system icons on the desktop (This PC, Network, the user's files, Control Panel, Libraries,
+    # "Learn about this picture"); the Recycle Bin stays. These are Explorer's own "Desktop icon
+    # settings" values, so they go in as a Preferences item; students cannot open Settings to change them.
+    $hideIcons = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'
+    foreach ($clsid in '{20D04FE0-3AEA-1069-A2D8-08002B30309D}', '{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}',
+        '{59031a47-3f72-44a7-89c5-5595fe6b30ee}', '{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}',
+        '{031E4825-7B94-4dc3-B131-E946B44C8DD5}', '{2cc5ca98-6485-489a-920e-b3e88a6ccce3}') {
+        Set-LabPreference $r User $hideIcons $clsid DWord 1
+    }
+    Set-LabPreference $r User $hideIcons '{645FF040-5081-101B-9F08-00AA002F954E}' DWord 0   # Recycle Bin
 
     $edge = 'HKCU\Software\Policies\Microsoft\Edge'
     # Edge's site restrictions must match the web filter (Websites page): a new GPO starts

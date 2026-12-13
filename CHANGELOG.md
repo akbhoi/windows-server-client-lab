@@ -11,6 +11,9 @@
   Student Work, LibreOffice, NetBeans, MySQL Workbench and RapidTyping. The Recycle Bin stays;
   other files on the desktop are not touched. The server is not changed (its desktop is shared
   with the admins).
+- New (step 8, Lab - Student Restrictions): no This PC, Network, user's files, Control Panel,
+  Libraries or "Learn about this picture" icons on the student desktop; the Recycle Bin is always
+  shown. Run step 8 (Group Policy) again; the PCs pick it up at the next sign-in.
 
 ## 1.8.0 — 2026-12-12
 
