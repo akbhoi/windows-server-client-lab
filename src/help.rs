@@ -46,14 +46,15 @@ fn how_to(software_root: &str) -> [(&'static str, String, Option<Tab>); 6] {
         ),
         (
             "Add a new program",
-            "Software page: Add program, then \"Choose the installer file...\", tick \"Install \
-             this program\" and save. Then allow its folder on the Allowed programs page."
+            "Software page: Add program, then \"Choose the installer file...\", tick the program \
+             in the list and save. Then tick its folder (or add it) on the Allowed programs page."
                 .into(),
             Some(Tab::Software),
         ),
         (
             "Let students open a website",
-            "Websites page: add it to the allowed list and apply.".into(),
+            "Websites page: add it to the allowed list (or tick it if it is there) and apply."
+                .into(),
             Some(Tab::Websites),
         ),
         (
@@ -134,7 +135,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(question).strong());
                 if let Some(tab) = tab {
-                    if ui.small_button("Go there").clicked() {
+                    if crate::theme::button(ui, true, "Go there") {
                         go = Some(tab);
                     }
                 }

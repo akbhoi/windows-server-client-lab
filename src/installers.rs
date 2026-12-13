@@ -308,7 +308,7 @@ pub fn apply(entry: &mut AppEntry, imported: &Imported) -> Vec<(LineKind, String
         notes.push((
             LineKind::Info,
             format!(
-                "{} is paused: tick \"Install this program\" and save to install it on the PCs.",
+                "{} is paused: tick it in the list and save to install it on the PCs.",
                 entry.name
             ),
         ));

@@ -256,9 +256,8 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         |ui| {
             ui.horizontal(|ui| {
                 let field = ui.add(
-                    egui::TextEdit::singleline(&mut app.wallpaper.path)
-                        .hint_text("C:\\Users\\Public\\Pictures\\school.jpg")
-                        .desired_width(520.0),
+                    theme::field(&mut app.wallpaper.path, theme::FIELD + 160.0)
+                        .hint_text("C:\\Users\\Public\\Pictures\\school.jpg"),
                 );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let idle = app.wallpaper.job.is_none();
@@ -290,9 +289,8 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             ui.add_space(theme::space::S);
             ui.horizontal_wrapped(|ui| {
                 crate::tabs::field_label(ui, "How it fits the screen:");
-                for style in Style::ALL {
-                    ui.radio_value(&mut app.wallpaper.style, style, style.label());
-                }
+                let options = Style::ALL.map(|style| (style, style.label()));
+                theme::choice(ui, &mut app.wallpaper.style, &options);
             });
         },
     );

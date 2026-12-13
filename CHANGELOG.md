@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- New: tick lists. On the Software, Allowed programs and Websites pages every entry has a tick:
+  untick it to switch it off without deleting it, tick it again later without typing it again.
+  Unticked entries are saved (`"Enabled": false` in the software Remove list,
+  `DisabledProgramFolders` / `DisabledWindowsTools` in `allowed-programs.json`, `# off: site` in
+  the site lists), and the scripts skip them. Lists saved by 1.9 load unchanged: everything in
+  them stays on.
+- New: by default the PCs remove Google Chrome, Adobe Acrobat Reader, Eclipse Temurin JDK 21 and
+  WSL. The WSL entry also turns off the Windows features Microsoft-Windows-Subsystem-Linux and
+  VirtualMachinePlatform (once, when they are on; finished by the next restart). Each is a tick in
+  Software > Programs to remove. On a server set up with 1.9 these appear as unsaved changes
+  until you save; JDK 21 comes unticked while the list still installs Java 21.
+- Changed: the default Java is Eclipse Temurin 25 (LTS): `Java\temurin-jdk25.msi` on the share.
+  An existing server keeps its Java entry; choose the Temurin 25 .msi for it on the Software page,
+  then tick the JDK 21 removal.
+- New: suggested program folders on the Allowed programs page, unticked: Python, VS Code,
+  Notepad++, Code::Blocks, BlueJ, Arduino IDE, Scratch, GIMP, Inkscape, Audacity, VLC, 7-Zip
+  and Chrome. Tick one to allow it.
+- Changed: one layout for every list page: title, status, a save bar ("Save" or "Apply" with the
+  number of unsaved changes and "Undo the changes"), a row of tabs (Software: install / remove;
+  Allowed programs: folders / Windows tools / Store apps; Websites: allowed / blocked), then the
+  list with its add box and search. The same buttons, fields, disclosure sections and choices
+  are used on every page and in the wizard: no more small buttons (Go there, Copy, Reset, Mark
+  as done), one field height and width, the Wallpaper fit is a switch like the other choices,
+  Settings' check boxes carry their own label, and each card has one blue button.
+- Changed: the software lists refuse a program that is ticked in both lists also when the two
+  name patterns differ but match the same program (e.g. `Eclipse Temurin JDK*21*` and
+  `Eclipse Temurin JDK with Hotspot 21.*`).
+
 - Changed: Apache NetBeans is installed from its binary `.zip`, as Apache no longer makes a
   Windows `.exe` installer (only `netbeans-<version>-bin.zip`). On the Software page choose the
   `.zip` for Apache NetBeans: it goes to the share like an installer, its version is read from

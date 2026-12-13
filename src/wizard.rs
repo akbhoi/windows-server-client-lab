@@ -857,8 +857,7 @@ fn server(app: &mut LabApp, ui: &mut Ui) {
             tabs::settings_row(ui, "Server name", &mut app.cfg.server_name);
             adapter_row(app, ui);
             ui.label("Server IP address");
-            let ip =
-                ui.add(egui::TextEdit::singleline(&mut app.cfg.server_ip).desired_width(360.0));
+            let ip = ui.add(theme::field(&mut app.cfg.server_ip, theme::FIELD));
             if ip.changed() {
                 rebase_network(&mut app.cfg, &mut app.settings_text);
             }
@@ -880,22 +879,19 @@ fn server(app: &mut LabApp, ui: &mut Ui) {
         });
         tabs::server_seat_field(ui, &mut app.cfg);
         ui.add_space(theme::space::XS);
-        egui::CollapsingHeader::new("Advanced settings")
-            .id_salt("wizard-server-advanced")
-            .default_open(false)
-            .show(ui, |ui| {
-                let c = &mut app.cfg;
-                let t = &mut app.settings_text;
-                tabs::settings_grid(ui, "wizard-server-advanced-grid", |ui| {
-                    tabs::settings_row(ui, "Internet DNS (comma-separated)", &mut t.dns_forwarders);
-                    tabs::settings_row(
-                        ui,
-                        "AdGuard address (second server address)",
-                        &mut c.adguard_ip,
-                    );
-                    tabs::settings_row(ui, "Filtered PC address ranges", &mut t.filter_subnets);
-                });
+        theme::disclosure(ui, "wizard-server-advanced", "Advanced settings", |ui| {
+            let c = &mut app.cfg;
+            let t = &mut app.settings_text;
+            tabs::settings_grid(ui, "wizard-server-advanced-grid", |ui| {
+                tabs::settings_row(ui, "Internet DNS (comma-separated)", &mut t.dns_forwarders);
+                tabs::settings_row(
+                    ui,
+                    "AdGuard address (second server address)",
+                    &mut c.adguard_ip,
+                );
+                tabs::settings_row(ui, "Filtered PC address ranges", &mut t.filter_subnets);
             });
+        });
     });
     settings_problems_callout(app, ui);
 }
@@ -912,9 +908,8 @@ fn adapter_row(app: &mut LabApp, ui: &mut Ui) {
     ui.vertical(|ui| {
         if adapters.is_empty() {
             ui.add(
-                egui::TextEdit::singleline(&mut app.adapter)
-                    .hint_text("e.g. Ethernet (or press Detect)")
-                    .desired_width(360.0),
+                theme::field(&mut app.adapter, theme::FIELD)
+                    .hint_text("e.g. Ethernet (or press Detect)"),
             );
         } else {
             egui::ComboBox::from_id_salt("wizard-adapter")
@@ -954,7 +949,7 @@ fn time_zone_row(app: &mut LabApp, ui: &mut Ui) {
         .map(|d| d.time_zones.as_slice())
         .unwrap_or_default();
     if zones.is_empty() {
-        ui.add(egui::TextEdit::singleline(&mut app.cfg.time_zone).desired_width(360.0));
+        ui.add(theme::field(&mut app.cfg.time_zone, theme::FIELD));
     } else {
         let selected = zones
             .iter()
@@ -991,28 +986,31 @@ fn lab(app: &mut LabApp, ui: &mut Ui) {
         ui.add_space(theme::space::S);
         tabs::pc_address_fields(ui, c, &mut app.settings_text);
         ui.add_space(theme::space::XS);
-        egui::CollapsingHeader::new("Advanced settings")
-            .id_salt("wizard-lab-advanced")
-            .default_open(false)
-            .show(ui, |ui| {
-                let c = &mut app.cfg;
-                let t = &mut app.settings_text;
-                tabs::settings_grid(ui, "wizard-lab-advanced-grid", |ui| {
-                    tabs::settings_row(ui, "Student group", &mut c.student_group);
-                    tabs::settings_row(ui, "Student files folder on each PC", &mut c.student_files);
-                    tabs::settings_row(ui, "Software share folder", &mut c.software_root);
-                    tabs::settings_row(ui, "Student Work folder", &mut c.student_work_root);
-                    tabs::settings_row(ui, "Logs folder", &mut c.log_root);
-                    tabs::settings_row(ui, "Class folders in Student Work", &mut t.class_folders);
-                    tabs::settings_row(ui, "Edge home page", &mut c.home_page);
-                    ui.label("Reset the student account at every restart");
-                    ui.checkbox(&mut c.reset_student_profile, "");
-                    ui.end_row();
-                    ui.label("Block pen drives and other removable storage");
-                    ui.checkbox(&mut c.block_usb_storage, "");
-                    ui.end_row();
-                });
+        theme::disclosure(ui, "wizard-lab-advanced", "Advanced settings", |ui| {
+            let c = &mut app.cfg;
+            let t = &mut app.settings_text;
+            tabs::settings_grid(ui, "wizard-lab-advanced-grid", |ui| {
+                tabs::settings_row(ui, "Student group", &mut c.student_group);
+                tabs::settings_row(ui, "Student files folder on each PC", &mut c.student_files);
+                tabs::settings_row(ui, "Software share folder", &mut c.software_root);
+                tabs::settings_row(ui, "Student Work folder", &mut c.student_work_root);
+                tabs::settings_row(ui, "Logs folder", &mut c.log_root);
+                tabs::settings_row(ui, "Class folders in Student Work", &mut t.class_folders);
+                tabs::settings_row(ui, "Edge home page", &mut c.home_page);
+                ui.label("");
+                ui.checkbox(
+                    &mut c.reset_student_profile,
+                    "Reset the student account at every restart",
+                );
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(
+                    &mut c.block_usb_storage,
+                    "Block pen drives and other removable storage",
+                );
+                ui.end_row();
             });
+        });
     });
     settings_problems_callout(app, ui);
 }
@@ -1148,9 +1146,11 @@ fn step_page(app: &mut LabApp, ui: &mut Ui, step: u8) {
         if ui
             .add_enabled(
                 !app.runner.is_busy(),
-                egui::Button::new("Check what is already set up").small(),
+                egui::Button::new("Check what is already set up")
+                    .min_size(egui::Vec2::new(0.0, theme::CONTROL_HEIGHT)),
             )
             .on_hover_text("Looks on this server which steps are done. Changes nothing.")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             let task = check_task(app);
@@ -1197,14 +1197,22 @@ fn mark_done_button(app: &mut LabApp, ui: &mut Ui, step: u8) {
     }
     if app.progress.steps_done.contains(&step) {
         if ui
-            .small_button("Mark as not done")
+            .add(
+                egui::Button::new("Mark as not done")
+                    .min_size(egui::Vec2::new(0.0, theme::CONTROL_HEIGHT)),
+            )
             .on_hover_text("Takes the tick away, for example to run the step again.")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             set_step_done(app, step, false);
         }
     } else if ui
-        .small_button("I did this another way: mark as done")
+        .add(
+            egui::Button::new("I did this another way: mark as done")
+                .min_size(egui::Vec2::new(0.0, theme::CONTROL_HEIGHT)),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(
             "Only if this step was done outside Lab Manager and worked. \
              \"Check what is already set up\" on the Finished page can also find it.",
