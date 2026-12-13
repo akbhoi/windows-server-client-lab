@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: on the PCs page, a long address such as `192.168.10.104` ran past the right edge of its
+  tile at some window widths. The address is now set slightly smaller when it would not fit.
+- Changed: on the PCs page, the selected PC's details (status, address, last startup line,
+  updates, problems, startup log and Administrator password buttons) are in the right half of
+  the toolbar instead of a card that appeared above the tiles and pushed them down. The column
+  is always there with the same rows, so clicking a PC no longer moves the page.
 - New: `mysql` works in a command prompt on the PCs. At every start the startup script adds the
   folder of `mysql.exe` to the system PATH: MySQL Server's `bin` folder (newest version), or the
   MySQL Workbench folder, which has its own `mysql.exe`. A MySQL folder of an older version is
