@@ -1456,13 +1456,21 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
         Some(ip) => (ip, egui::FontId::monospace(theme::text::SMALL)),
         None => (state, egui::FontId::proportional(theme::text::SMALL)),
     };
-    painter.text(
-        egui::pos2(left, rect.top() + 66.0),
-        egui::Align2::LEFT_CENTER,
-        second,
-        font,
-        if error { theme::RED } else { theme::MUTED },
-    );
+    // A long address (e.g. 192.168.10.104) is set in a smaller size so it never runs past the
+    // tile's right edge; how wide it is depends on the monospace font Windows provides.
+    let color = if error { theme::RED } else { theme::MUTED };
+    let room = rect.right() - 10.0 - left;
+    let mut galley = painter.layout_no_wrap(second.to_owned(), font.clone(), color);
+    if galley.size().x > room {
+        let size = (font.size * room / galley.size().x).max(8.0);
+        galley = painter.layout_no_wrap(
+            second.to_owned(),
+            egui::FontId::new(size, font.family),
+            color,
+        );
+    }
+    let top = rect.top() + 66.0 - galley.size().y / 2.0;
+    painter.galley(egui::pos2(left, top), galley, color);
     let description = format!(
         "{name}, {state}{}",
         if error { ", startup error" } else { "" }
