@@ -164,12 +164,15 @@ fn zip_folder(file: &str) -> String {
 /// True when the install options already name a folder directly in Program Files, as the
 /// startup script needs for a .zip.
 fn is_zip_folder(args: &str) -> bool {
-    let rest = args
+    // The startup script accepts / for \ and a trailing slash (GetFullPath, TrimEnd).
+    let normalized = args.replace('/', "\\");
+    let rest = normalized
         .trim()
         .trim_matches('"')
         .strip_prefix("%ProgramFiles%\\")
-        .unwrap_or("");
-    !rest.is_empty() && !rest.contains(['\\', '/', '%', '"'])
+        .unwrap_or("")
+        .trim_end_matches('\\');
+    !rest.is_empty() && !rest.contains(['\\', '%', '"'])
 }
 
 /// Asks for an installer and copies it into the share for the program at `index`.
@@ -587,6 +590,9 @@ mod tests {
         assert!(notes.iter().any(|(_, n)| n.contains("unpack")));
         assert!(is_zip_folder(r"%ProgramFiles%\NetBeans"));
         assert!(is_zip_folder(r#""%ProgramFiles%\NetBeans""#));
+        assert!(is_zip_folder(r"%ProgramFiles%\NetBeans\"));
+        assert!(is_zip_folder(r"%ProgramFiles%/NetBeans"));
+        assert!(is_zip_folder(r"%ProgramFiles%/NetBeans/"));
         assert!(!is_zip_folder(r"%ProgramFiles%\"));
         assert!(!is_zip_folder(r"%ProgramFiles%\A\B"));
         assert!(!is_zip_folder(r"C:\Tools"));

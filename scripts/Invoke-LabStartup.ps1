@@ -133,7 +133,12 @@ function Test-OtherDesktopShortcut {
     $shell = New-Object -ComObject WScript.Shell
     foreach ($link in @(Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' -File)) {
         if ($link.Name -eq ($Name + '.lnk')) { continue }
-        if ($shell.CreateShortcut($link.FullName).TargetPath -eq $Target) { return $true }
+        try {
+            if ($shell.CreateShortcut($link.FullName).TargetPath -eq $Target) { return $true }
+        }
+        catch {
+            Write-Log ('WARNING  could not read the shortcut {0}: {1}' -f $link.FullName, $_.Exception.Message)
+        }
     }
     return $false
 }
@@ -182,7 +187,15 @@ function Clear-DesktopShortcuts {
             if (@($keep | Where-Object { $name -like $_ }).Count -gt 0) {
                 # A kept icon whose program on this PC is gone (e.g. an old NetBeans that was
                 # removed) goes too. Network targets are left alone: the server may be off now.
-                $target = if ($file.Extension -eq '.lnk') { $shell.CreateShortcut($file.FullName).TargetPath } else { '' }
+                $target = ''
+                if ($file.Extension -eq '.lnk') {
+                    try { $target = $shell.CreateShortcut($file.FullName).TargetPath }
+                    catch {
+                        # Unreadable: kept, as it is one of the lab's own names.
+                        Write-Log ('WARNING  could not read the shortcut {0}: {1}' -f $file.FullName, $_.Exception.Message)
+                        continue
+                    }
+                }
                 if (-not ($target -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $target))) { continue }
             }
             Remove-Item -LiteralPath $file.FullName -Force
@@ -515,7 +528,8 @@ function Install-ZipApp {
     # The name must fit the entry's Match pattern, or the check after the install fails.
     $displayName = if ($App.Name -like $App.Match) { [string]$App.Name } else { ([string]$App.Match -replace '[*?]', '').Trim() }
     $keyPath = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LabZip-' + ([string]$App.Name -replace '[^A-Za-z0-9]', '')
-    $uninstall = '"{0}" /c rd /s /q "{1}" && "{2}" delete "HKLM\{3}" /f /reg:64' -f `
+    # '&', not '&&': the key goes even when the folder is already gone or partly locked.
+    $uninstall = '"{0}" /c rd /s /q "{1}" & "{2}" delete "HKLM\{3}" /f /reg:64' -f `
         (Join-Path $env:WINDIR 'System32\cmd.exe'), $full, (Join-Path $env:WINDIR 'System32\reg.exe'), $keyPath
     $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
         [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
