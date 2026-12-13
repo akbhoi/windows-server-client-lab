@@ -1119,11 +1119,6 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
     pcs_summary(app, ui, &names);
     ui.add_space(theme::space::M);
     pcs_toolbar(app, ui, busy, &names);
-    if app.pc_selected.len() == 1 {
-        if let Some(name) = app.pc_selected.first().cloned() {
-            pc_details(app, ui, &name);
-        }
-    }
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
@@ -1197,32 +1192,54 @@ fn delete_files(app: &mut LabApp, selected: &[String], all: bool) {
     );
 }
 
+/// The toolbar: actions on the left, the selected PC's details on the right. The details column
+/// is always there with the same rows, so selecting a PC never moves the tiles below.
 fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
     theme::panel(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(
-                ui,
-                !app.runner.query_busy(),
-                &format!("{}  Refresh status", theme::icon::REFRESH),
-            ) {
-                app.start(status_task(app));
-            }
-            if theme::button(ui, true, "Select all") {
-                app.pc_selected = app.cfg.pc_names().into_iter().collect();
-            }
-            if theme::button(ui, !app.pc_selected.is_empty(), "Select none") {
-                app.pc_selected.clear();
-            }
+        let gap = theme::space::L;
+        let details = (ui.available_width() * 0.38).clamp(260.0, 420.0);
+        let actions = (ui.available_width() - details - gap).max(200.0);
+        ui.horizontal_top(|ui| {
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(Vec2::new(actions, 0.0), layout, |ui| {
+                ui.set_width(actions);
+                pcs_toolbar_actions(app, ui, busy, names);
+            });
+            ui.add_space(gap / 2.0);
+            ui.separator();
+            ui.add_space(gap / 2.0);
+            ui.allocate_ui_with_layout(Vec2::new(details, 0.0), layout, |ui| {
+                ui.set_width(details);
+                pc_details(app, ui);
+            });
         });
-        ui.add_space(theme::space::XS);
-        pc_actions(app, ui, busy, names);
-        ui.add_space(theme::space::XS);
-        theme::hint(
-            ui,
-            "Power on works for PCs that were switched on at least once since Refresh status \
-             recorded their network card, with Wake-on-LAN on in their BIOS and a network cable.",
-        );
     });
+}
+
+fn pcs_toolbar_actions(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String]) {
+    ui.horizontal_wrapped(|ui| {
+        if theme::primary_button(
+            ui,
+            !app.runner.query_busy(),
+            &format!("{}  Refresh status", theme::icon::REFRESH),
+        ) {
+            app.start(status_task(app));
+        }
+        if theme::button(ui, true, "Select all") {
+            app.pc_selected = app.cfg.pc_names().into_iter().collect();
+        }
+        if theme::button(ui, !app.pc_selected.is_empty(), "Select none") {
+            app.pc_selected.clear();
+        }
+    });
+    ui.add_space(theme::space::XS);
+    pc_actions(app, ui, busy, names);
+    ui.add_space(theme::space::XS);
+    theme::hint(
+        ui,
+        "Power on works for PCs that were switched on at least once since Refresh status \
+             recorded their network card, with Wake-on-LAN on in their BIOS and a network cable.",
+    );
 }
 
 /// The actions on the selected PCs, after "With N selected:".
@@ -1330,58 +1347,99 @@ fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
     });
 }
 
-/// Everything known about one selected PC, with its startup log one click away.
-fn pc_details(app: &mut LabApp, ui: &mut Ui, name: &str) {
-    let status = app.pcs.iter().find(|p| p.name == name).cloned();
+/// Everything known about the one selected PC, with its startup log one click away. The rows
+/// are the same whether or not one PC is selected, and each is one line (the full text shows on
+/// hover), so this column always has the same height.
+fn pc_details(app: &mut LabApp, ui: &mut Ui) {
+    let name = match app.pc_selected.len() {
+        1 => app.pc_selected.first().cloned(),
+        _ => None,
+    };
+    let status = name
+        .as_ref()
+        .and_then(|n| app.pcs.iter().find(|p| &p.name == n).cloned());
+    let title = name.clone().unwrap_or_else(|| "PC details".to_string());
+    ui.label(
+        RichText::new(title)
+            .font(theme::semibold(theme::text::SECTION))
+            .color(theme::INK),
+    );
+    let empty = match (&name, app.pc_selected.len()) {
+        (Some(_), _) => "Not checked yet: press Refresh status.".to_string(),
+        (None, 0) => "Click one PC to see its details here.".to_string(),
+        (None, n) => format!("{n} PCs selected. Select one to see its details."),
+    };
+    let dash = "-".to_string();
+    let rows: [(&str, String, egui::Color32); 5] = match &status {
+        None => [
+            ("Status", empty, theme::MUTED),
+            ("Address", dash.clone(), theme::MUTED),
+            ("Last startup", dash.clone(), theme::MUTED),
+            ("Updates", dash.clone(), theme::MUTED),
+            ("Problems", dash, theme::MUTED),
+        ],
+        Some(pc) => {
+            let or_dash = |t: &str| {
+                if t.is_empty() {
+                    "-".to_string()
+                } else {
+                    t.to_string()
+                }
+            };
+            let problems = match pc.problems.len() {
+                0 => ("None".to_string(), theme::MUTED),
+                1 => (pc.problems[0].clone(), theme::RED),
+                n => (
+                    format!("{} (and {} more)", pc.problems[0], n - 1),
+                    theme::RED,
+                ),
+            };
+            [
+                (
+                    "Status",
+                    if pc.online {
+                        "On"
+                    } else {
+                        "Off or not reachable"
+                    }
+                    .to_string(),
+                    theme::INK,
+                ),
+                ("Address", or_dash(&pc.ip), theme::INK),
+                ("Last startup", or_dash(&pc.last_log), theme::INK),
+                ("Updates", or_dash(&pc.update_log), theme::INK),
+                ("Problems", problems.0, problems.1),
+            ]
+        }
+    };
+    for (label, value, color) in rows {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                Vec2::new(90.0, ui.spacing().interact_size.y),
+                egui::Label::new(
+                    RichText::new(label)
+                        .color(theme::MUTED)
+                        .size(theme::text::SMALL),
+                ),
+            );
+            ui.add(egui::Label::new(RichText::new(value).color(color)).truncate());
+        });
+    }
+    ui.add_space(theme::space::XS);
+    let one = name.is_some();
     let mut open_log = false;
     let mut show_password = false;
-    theme::card(ui, None, name, "", |ui| {
-        match &status {
-            None => theme::hint(ui, "Not checked yet: press Refresh status."),
-            Some(pc) => {
-                egui::Grid::new("pc-details")
-                    .num_columns(2)
-                    .spacing([16.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Status").color(theme::MUTED));
-                        ui.label(if pc.online {
-                            "On"
-                        } else {
-                            "Off or not reachable"
-                        });
-                        ui.end_row();
-                        ui.label(RichText::new("Address").color(theme::MUTED));
-                        ui.label(&pc.ip);
-                        ui.end_row();
-                        if !pc.last_log.is_empty() {
-                            ui.label(RichText::new("Last startup line").color(theme::MUTED));
-                            ui.label(&pc.last_log);
-                            ui.end_row();
-                        }
-                        if !pc.update_log.is_empty() {
-                            ui.label(RichText::new("Windows updates").color(theme::MUTED));
-                            ui.label(&pc.update_log);
-                            ui.end_row();
-                        }
-                    });
-                for problem in &pc.problems {
-                    ui.label(
-                        RichText::new(problem)
-                            .color(theme::RED)
-                            .size(theme::text::SMALL),
-                    );
-                }
-            }
-        }
-        ui.add_space(theme::space::XS);
-        ui.horizontal_wrapped(|ui| {
-            open_log = theme::button(ui, true, "Open the startup log");
-            show_password =
-                theme::button(ui, !app.runner.is_busy(), "Show the Administrator password");
-        });
+    ui.horizontal_wrapped(|ui| {
+        open_log = theme::button(ui, one, "Open the startup log");
+        show_password = theme::button(
+            ui,
+            one && !app.runner.is_busy(),
+            "Show the Administrator password",
+        );
     });
+    let Some(name) = name else { return };
     if show_password {
-        let args = names_arg(&[name.to_string()]);
+        let args = names_arg(std::slice::from_ref(&name));
         let task = app.script_task("Administrator password", "Get-LabAdminPassword.ps1", &args);
         app.start(task);
     }
