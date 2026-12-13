@@ -243,8 +243,9 @@ function Set-LabStudentPasswordPolicy {
     else {
         Set-ADFineGrainedPasswordPolicy -Identity $existing[0] @settings
     }
-    $subjects = @(Get-ADFineGrainedPasswordPolicySubject -Identity $name | ForEach-Object { $_.Name })
-    if ($subjects -notcontains $Group) {
+    # AppliesTo holds the distinguished names of the groups and users the policy applies to.
+    $appliesTo = @((Get-ADFineGrainedPasswordPolicy -Identity $name -Properties AppliesTo).AppliesTo)
+    if ($appliesTo -notcontains (Get-ADGroup -Identity $Group).DistinguishedName) {
         Add-ADFineGrainedPasswordPolicySubject -Identity $name -Subjects $Group
         Write-Host ('Password policy "{0}" applies to {1}.' -f $name, $Group)
     }
