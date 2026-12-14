@@ -41,7 +41,7 @@ is an on-premises Active Directory domain with one shared student account.
 | yes | Solitaire Collection | Store apps: `Microsoft.MicrosoftSolitaireCollection` |
 | yes | Clipchamp video editor | Store apps: `Clipchamp.Clipchamp` |
 | yes | Microsoft Teams (free and work or school) | Store apps: `MicrosoftTeams`, `MSTeams` |
-| yes | Copilot and Microsoft 365 apps | Store apps: `Microsoft.Copilot`, `Microsoft.MicrosoftOfficeHub`, `Microsoft.M365Companions`, `Microsoft.Windows.AIHub`, `Microsoft.549981C3F5F10` |
+| yes | Copilot and the Microsoft 365 launcher app (not Office itself) | Store apps: `Microsoft.Copilot`, `Microsoft.MicrosoftOfficeHub`, `Microsoft.M365Companions`, `Microsoft.Windows.AIHub`, `Microsoft.549981C3F5F10` |
 | yes | Outlook, Mail, People and To Do | Store apps: `Microsoft.OutlookForWindows`, `microsoft.windowscommunicationsapps`, `Microsoft.People`, `Microsoft.Todos` |
 | yes | Phone Link | Store apps: `Microsoft.YourPhone`, `MicrosoftWindows.CrossDevice` |
 | yes | Widgets (news feed on the taskbar) | Store apps: `MicrosoftWindows.Client.WebExperience` |
@@ -95,6 +95,12 @@ The script refuses to remove these even if a line names them (`$KeptWindowsApps`
 | `Microsoft.NET.Native*` | framework used by other apps |
 | `Microsoft.WindowsAppRuntime*` | framework used by other apps |
 | `Microsoft.LanguageExperiencePack*` | Windows display language |
+
+Microsoft Office (Word, Excel, PowerPoint; Office LTSC 2024 or Microsoft 365 Apps) is a
+Click-to-Run desktop program, not a Store app, so no line here can remove it. The
+`Microsoft.MicrosoftOfficeHub` package is only the "Microsoft 365 (Office)" / "Microsoft 365
+Copilot" launcher app that links to Office on the web; `Microsoft.Office.OneNote` is the old
+OneNote for Windows 10 app, not OneNote in Office.
 
 Not touched at all, because they are not Store apps or the lab's scripts need them: the lab
 software (MySQL Server and Workbench, NetBeans, Eclipse Temurin, RapidTyping, Veyon,
