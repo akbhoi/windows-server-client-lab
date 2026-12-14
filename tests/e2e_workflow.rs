@@ -192,6 +192,10 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
     let helper_src = scratch.path.join("library.ini");
     fs::write(&helper_src, "share=library\r\n").expect("write helper file");
     let custom_root = scratch.path.join("LabScripts");
+    // Created here, not by add_script: on Windows a folder add_script creates is locked to
+    // Administrators and SYSTEM, which an unelevated test process cannot read back (the app
+    // itself always runs elevated). An existing folder is used as it is.
+    fs::create_dir_all(&custom_root).expect("create custom scripts folder");
     let script_name =
         custom_scripts::add_script(&custom_root, &script_src).expect("add custom script");
     custom_scripts::add_files(&custom_root, &script_name, &[helper_src]).expect("add helper");
