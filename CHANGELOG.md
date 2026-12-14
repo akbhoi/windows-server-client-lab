@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.12.0 — 2026-12-14
 
 - New: Software > **Windows apps to remove**. The PCs take the apps that come with Windows and
   the lab does not need off at their next restart: News, Weather and the other Bing apps, Xbox
