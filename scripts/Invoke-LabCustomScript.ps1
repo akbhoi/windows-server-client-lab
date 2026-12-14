@@ -27,11 +27,11 @@
     the same way. The temporary folder is deleted afterwards.
 
 .EXAMPLE
-    .\Invoke-LabCustomScript.ps1 -Name 'Install printer' -As Admin
+    .\Invoke-LabCustomScript.ps1 -Name 'Install fonts' -As Admin
 .EXAMPLE
     .\Invoke-LabCustomScript.ps1 -Name 'Map drive' -As User -ComputerName LAB-01, LAB-02
 .EXAMPLE
-    $env:LAB_CUSTOM_COMMAND = 'Get-Printer | Select-Object Name'
+    $env:LAB_CUSTOM_COMMAND = 'Get-Volume C | Select-Object SizeRemaining'
     .\Invoke-LabCustomScript.ps1 -Shell PowerShell -As Admin
 #>
 [CmdletBinding(DefaultParameterSetName = 'Script')]

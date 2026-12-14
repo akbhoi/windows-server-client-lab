@@ -950,7 +950,7 @@ fn command_card(app: &mut LabApp, ui: &mut Ui) {
             });
             ui.add_space(theme::space::S);
             let hint = match app.custom_scripts.shell {
-                Shell::PowerShell => "Get-Printer | Select-Object Name",
+                Shell::PowerShell => "Get-Volume C | Select-Object SizeRemaining",
                 Shell::Cmd => "ipconfig /all",
             };
             ui.add(
