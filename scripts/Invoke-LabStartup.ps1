@@ -952,10 +952,24 @@ function Remove-DefaultProfileOneDrive {
         }
     }
     finally {
-        # Open handles to the hive stop it unloading.
-        [GC]::Collect()
-        [GC]::WaitForPendingFinalizers()
-        $null = Invoke-Checked -FilePath $reg -Arguments ('unload HKLM\{0}' -f $mount)
+        # Open handles to the hive stop it unloading: ours (released by the garbage collector)
+        # or, for a moment, a scanner's. Tried up to five times before giving up.
+        $attempt = 0
+        while ($true) {
+            $attempt++
+            [GC]::Collect()
+            [GC]::WaitForPendingFinalizers()
+            try {
+                $null = Invoke-Checked -FilePath $reg -Arguments ('unload HKLM\{0}' -f $mount)
+                break
+            }
+            catch {
+                if ($attempt -ge 5) {
+                    throw ('the Default profile stayed loaded as HKLM\{0}: {1}' -f $mount, $_.Exception.Message)
+                }
+                Start-Sleep -Milliseconds 500
+            }
+        }
     }
 }
 
