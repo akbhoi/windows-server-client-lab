@@ -516,8 +516,8 @@ fn step_8(app: &mut LabApp, ui: &mut Ui) {
         "Creates or updates all lab policies: automatic student sign-in, student restrictions, Edge \
          limited to the allowed sites (left open when the web filter is in block-list mode or \
          off), Documents kept in the student files folder, allowed programs \
-         (audit mode at first), the startup script, remote management, the firewall and other \
-         security settings, Windows Update (no restarts during lessons, updates shared between \
+         (audit mode at first), the startup script, remote management, the firewall and \
+         Windows Security (virus protection, SmartScreen, core isolation), Windows Update (no restarts during lessons, updates shared between \
          the PCs) and the server seat (or, for a dedicated server, no student sign-in on it). All \
          existing policies are backed up first.",
         |ui| {

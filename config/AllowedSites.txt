@@ -21,7 +21,7 @@ cookielaw.org
 msftconnecttest.com
 msftncsi.com
 
-# --- Microsoft Defender virus-definition updates and cloud protection ---
+# --- Microsoft Defender virus-definition updates, cloud protection and SmartScreen ---
 # (always allowed by the web filter, even if removed here)
 definitionupdates.microsoft.com
 go.microsoft.com
@@ -33,3 +33,7 @@ crl.microsoft.com
 wdcp.microsoft.com
 wdcpalt.microsoft.com
 wd.microsoft.com
+smartscreen.microsoft.com
+smartscreen-prod.microsoft.com
+urs.microsoft.com
+checkappexec.microsoft.com

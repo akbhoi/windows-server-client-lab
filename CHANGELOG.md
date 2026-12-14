@@ -15,6 +15,19 @@
   Media Player and Get Help are listed unticked. Removing is one way: unticking later does not
   reinstall. Lists saved by 1.11 show the new lines as unsaved additions until you save.
   See `docs/WINDOWS-APPS.md`.
+- New: every part of Windows Security that Group Policy can turn on is now on for the lab PCs
+  (step 8, "Lab - Computer Settings"). Virus & threat protection: real-time, behaviour, script
+  and download scanning, potentially unwanted apps blocked, cloud protection with automatic
+  sample submission and block at first sight (cloud block level High), network protection, and
+  14 attack surface reduction rules (Office, Adobe Reader, scripts, email, USB, LSASS, vulnerable
+  drivers, WMI persistence, Safe Mode). App & browser control: SmartScreen for Windows and Edge
+  with no "Run anyway", unwanted-app blocking in Edge, enhanced phishing protection, exploit
+  protection locked. Device security: memory integrity and LSA protection (where the hardware
+  allows); the vulnerable driver block list stays enforced through memory integrity. The web filter's allow-list mode now always lets the
+  SmartScreen sites through. Run step 8 again to apply. Not turned on: tamper protection (only
+  in the Windows Security app or Intune, not by Group Policy), controlled folder access (it would
+  stop lab programs saving into the students' Documents), Smart App Control (only on a fresh
+  Windows install).
 
 ## 1.11.0 — 2026-12-14
 
