@@ -19,6 +19,10 @@ tick per line. Untick a line to keep those apps; add a Store app by its package 
   the list or the Windows build (including the monthly update number) changed since the last
   check without errors (marker `C:\ProgramData\Lab\windows-parts-removed.txt`). They finish at
   the next restart.
+- **OneDrive** is installed by Windows outside the Store, so its line also turns it off by
+  policy, takes its first-sign-in setup out of the Default profile and uninstalls the copy in
+  Program Files. A copy an administrator already has in their own profile is not uninstalled,
+  but the policy stops it syncing. These are checked at every start.
 - Every action is a line in the PC's startup log (`DEPROV`, `REMOVED`, `FEATURE`/`OFF`, `ERROR`).
 - **One way only.** Unticking a line stops the removal, it does not reinstall anything. The
   Store is closed on the lab PCs, so a removed app has to be put back by hand (Store or
@@ -49,6 +53,7 @@ is an on-premises Active Directory domain with one shared student account.
 | yes | Power Automate, Dev Home, Windows App, Journal, Whiteboard | Store apps: `Microsoft.PowerAutomateDesktop`, `Microsoft.Windows.DevHome`, `MicrosoftCorporationII.Windows365`, `Microsoft.MicrosoftJournal`, `Microsoft.Whiteboard`, `Microsoft.MicrosoftPowerBIForWindows` |
 | yes | Older apps (Skype, 3D, Mixed Reality, OneNote for Windows 10) | Store apps: `Microsoft.SkypeApp`, `Microsoft.Microsoft3DViewer`, `Microsoft.3DBuilder`, `Microsoft.Print3D`, `Microsoft.MixedReality.Portal`, `Microsoft.Office.OneNote`, `Microsoft.Office.Sway`, `Microsoft.Messaging`, `Microsoft.OneConnect` |
 | yes | Advertised apps (Spotify, Netflix, TikTok, games) | Store apps: `SpotifyAB.SpotifyMusic`, `4DF9E0F8.Netflix`, `Disney.37853FC22B2CE`, `BytedancePte.Ltd.TikTok`, `Facebook.Instagram*`, `FACEBOOK.FACEBOOK`, `AmazonVideo.PrimeVideo`, `Amazon.com.Amazon`, `king.com.*`, `AdobeSystemsIncorporated.AdobePhotoshopExpress` |
+| yes | OneDrive | Store apps: `Microsoft.OneDriveSync`<br>Also (`"OneDrive": true`): policy *Prevent the usage of OneDrive for file storage* (`DisableFileSyncNGSC` = 1), `OneDriveSetup` taken out of the Default profile's Run key (new and reset profiles do not install it), and the per-machine copy in Program Files uninstalled |
 | **no** (kept) | Media Player (plays music and videos) | Store apps: `Microsoft.ZuneMusic` |
 | **no** (kept) | Get Help | Store apps: `Microsoft.GetHelp` |
 | yes | Windows Media Player Legacy | Optional features: `Media.WindowsMediaPlayer` |
@@ -93,7 +98,7 @@ The script refuses to remove these even if a line names them (`$KeptWindowsApps`
 
 Not touched at all, because they are not Store apps or the lab's scripts need them: the lab
 software (MySQL Server and Workbench, NetBeans, Eclipse Temurin, RapidTyping, Veyon,
-LibreOffice, Office), Microsoft Edge itself, OneDrive, Windows PowerShell 5.1, WinRM, the print
+LibreOffice, Office), Microsoft Edge itself, Windows PowerShell 5.1, WinRM, the print
 spooler and Microsoft Print to PDF, .NET, VBScript (some .msi installers still use it), Remote
 Desktop Connection, the OpenSSH client and the classic Notepad. Media Player and Get Help are
 in the list but unticked: tick them to remove them too.

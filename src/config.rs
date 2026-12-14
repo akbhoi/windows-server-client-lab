@@ -110,6 +110,15 @@ pub struct WindowsAppEntry {
     /// Windows optional features (Get-WindowsOptionalFeature), turned off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// OneDrive is not (only) a Store app: the PCs also uninstall the per-machine copy, take
+    /// its first-sign-in setup out of the Default profile and turn it off by policy
+    /// (`Remove-LabOneDrive`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub one_drive: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -781,9 +790,20 @@ mod tests {
                 "{p} is removed but the lab keeps it"
             );
         }
+        let one_drive: Vec<&WindowsAppEntry> = software
+            .windows_apps
+            .iter()
+            .filter(|w| w.one_drive)
+            .collect();
+        assert_eq!(one_drive.len(), 1);
+        assert!(one_drive[0].enabled);
+        assert!(text.contains("\"OneDrive\":true"));
         for w in &software.windows_apps {
             assert!(
-                !(w.packages.is_empty() && w.capabilities.is_empty() && w.features.is_empty()),
+                !(w.packages.is_empty()
+                    && w.capabilities.is_empty()
+                    && w.features.is_empty()
+                    && !w.one_drive),
                 "{} removes nothing",
                 w.name
             );
@@ -823,7 +843,8 @@ mod tests {
         }
         assert_eq!(block.matches('\'').count(), KEPT_WINDOWS_APPS.len() * 2);
         assert!(startup.contains(".WindowsApps"));
-        for key in ["'Packages'", "'Capabilities'", "'Features'"] {
+        assert!(startup.contains("Remove-LabOneDrive"));
+        for key in ["'Packages'", "'Capabilities'", "'Features'", "'OneDrive'"] {
             assert!(startup.contains(key), "{key}");
         }
     }

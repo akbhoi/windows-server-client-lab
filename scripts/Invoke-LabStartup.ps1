@@ -14,7 +14,9 @@
        VirtualMachinePlatform; takes effect at the next restart). Then takes off the ticked
        Windows apps listed under "WindowsApps": Store apps are removed for every user and
        deprovisioned (new and reset profiles do not get them back), optional parts
-       (capabilities) are removed and Windows features turned off. The apps in
+       (capabilities) are removed and Windows features turned off. OneDrive is also
+       uninstalled from Program Files, taken out of the Default profile and turned off by
+       policy. The apps in
        $KeptWindowsApps (Windows Security, Store, Calculator, Notepad, Paint, ...) are never removed.
     4. Installs every enabled app listed under "Apps" that is missing or too old. An app given as
        a .zip (Apache NetBeans) is unpacked into the folder in its options and registered under
@@ -903,6 +905,60 @@ function Remove-LabCapabilities {
     if ($failed -gt 0) { throw ('{0} optional part(s) could not be removed' -f $failed) }
 }
 
+function Remove-LabOneDrive {
+    # OneDrive is installed by Windows outside the Store: per user at the first sign-in
+    # (OneDriveSetup in the Default profile's Run key) or once for the PC in Program Files.
+    # 1. Turns it off by policy ("Prevent the usage of OneDrive for file storage"), so a copy an
+    #    administrator already has in their own profile stops syncing and leaves File Explorer.
+    # 2. Takes OneDriveSetup out of the Default profile, so new profiles (the reset student
+    #    profile) do not install it at sign-in.
+    # 3. Uninstalls the per-machine copy (its entry in Installed apps).
+    $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OneDrive'
+    if (-not (Test-Path -LiteralPath $policy)) { $null = New-Item -Path $policy -Force }
+    $current = (Get-ItemProperty -LiteralPath $policy).PSObject.Properties['DisableFileSyncNGSC']
+    if (-not $current -or $current.Value -ne 1) {
+        $null = New-ItemProperty -LiteralPath $policy -Name 'DisableFileSyncNGSC' -PropertyType DWord -Value 1 -Force
+        Write-Log 'ONEDRIVE turned off by policy (DisableFileSyncNGSC)'
+    }
+
+    $hive = Join-Path $env:SystemDrive 'Users\Default\NTUSER.DAT'
+    if (Test-Path -LiteralPath $hive) { Remove-DefaultProfileOneDrive -Hive $hive }
+
+    $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
+    foreach ($entry in @(Get-InstalledApp -Match 'Microsoft OneDrive')) {
+        if (-not $entry.UninstallString) { continue }
+        Write-Log ('REMOVE   {0}' -f $entry.DisplayName)
+        $null = Invoke-Checked -FilePath $cmd -Arguments ('/s /c "{0}"' -f (Format-Command $entry.UninstallString))
+        Write-Log ('REMOVED  {0}' -f $entry.DisplayName)
+    }
+}
+
+function Remove-DefaultProfileOneDrive {
+    param([Parameter(Mandatory)][string]$Hive)
+    $reg = Join-Path $env:WINDIR 'System32\reg.exe'
+    $mount = 'LabDefaultProfile'
+    $null = Invoke-Checked -FilePath $reg -Arguments ('load HKLM\{0} "{1}"' -f $mount, $Hive)
+    try {
+        $run = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+            ('{0}\Software\Microsoft\Windows\CurrentVersion\Run' -f $mount), $true)
+        if ($run) {
+            try {
+                foreach ($name in @($run.GetValueNames() | Where-Object { $_ -like 'OneDrive*' })) {
+                    $run.DeleteValue($name)
+                    Write-Log ('ONEDRIVE new profiles no longer install it (Default profile: {0} removed)' -f $name)
+                }
+            }
+            finally { $run.Close() }
+        }
+    }
+    finally {
+        # Open handles to the hive stop it unloading.
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+        $null = Invoke-Checked -FilePath $reg -Arguments ('unload HKLM\{0}' -f $mount)
+    }
+}
+
 function Remove-LabWindowsApps {
     # The ticked entries of WindowsApps in software.json. Store apps are checked at every
     # start (a Windows update can bring one back). Optional parts and features are slow to
@@ -912,6 +968,7 @@ function Remove-LabWindowsApps {
     $packages = @()
     $capabilities = @()
     $features = @()
+    $oneDrive = $false
     foreach ($entry in @($Software.WindowsApps)) {
         if (-not $entry) { continue }
         if ($entry.PSObject.Properties['Enabled'] -and -not $entry.Enabled) {
@@ -921,8 +978,13 @@ function Remove-LabWindowsApps {
         $packages += Get-LabNameList -Entry $entry -Property 'Packages'
         $capabilities += Get-LabNameList -Entry $entry -Property 'Capabilities'
         $features += Get-LabNameList -Entry $entry -Property 'Features'
+        if ($entry.PSObject.Properties['OneDrive'] -and $entry.OneDrive) { $oneDrive = $true }
     }
     $problems = @()
+    if ($oneDrive) {
+        try { Remove-LabOneDrive }
+        catch { $problems += ('OneDrive: {0}' -f $_.Exception.Message) }
+    }
     if ($packages.Count -gt 0) {
         try { Remove-LabStoreApps -Patterns $packages }
         catch { $problems += $_.Exception.Message }

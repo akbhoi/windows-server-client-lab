@@ -272,6 +272,14 @@
       ]
     },
     {
+      "Name": "OneDrive",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.OneDriveSync"
+      ],
+      "OneDrive": true
+    },
+    {
       "Name": "Media Player (plays music and videos)",
       "Enabled": false,
       "Packages": [

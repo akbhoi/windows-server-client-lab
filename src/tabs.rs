@@ -2252,6 +2252,15 @@ fn windows_app_details(app: &mut LabApp, ui: &mut Ui) {
             });
             ui.add_space(theme::space::S);
         }
+        if entry.one_drive {
+            theme::hint(
+                ui,
+                "OneDrive: the PCs also uninstall the copy in Program Files, stop new profiles \
+                 (the student's) installing it at sign-in, and turn it off by policy, so a copy \
+                 an administrator already has stops syncing.",
+            );
+            ui.add_space(theme::space::S);
+        }
         theme::hint(
             ui,
             "Store apps are removed for every user and from new profiles, so a reset student \
@@ -2348,7 +2357,11 @@ fn software_problem(list: &config::SoftwareList) -> Option<String> {
         if entry.name.trim().is_empty() {
             return Some("Every line of Windows apps to remove needs a name. Not saved.".into());
         }
-        if entry.packages.is_empty() && entry.capabilities.is_empty() && entry.features.is_empty() {
+        if entry.packages.is_empty()
+            && entry.capabilities.is_empty()
+            && entry.features.is_empty()
+            && !entry.one_drive
+        {
             return Some(format!(
                 "\"{}\": name at least one Store app, optional feature or Windows feature. Not saved.",
                 entry.name

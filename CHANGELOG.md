@@ -6,7 +6,7 @@
   the lab does not need off at their next restart: News, Weather and the other Bing apps, Xbox
   and Game Bar, Solitaire, Clipchamp, Teams, Copilot, Outlook and Mail, Phone Link, Widgets,
   Tips, Feedback Hub, Maps, Clock, Sound Recorder, Sticky Notes, Movies & TV, Camera, Quick
-  Assist and older or advertised apps, plus optional parts (Windows Media Player Legacy, Math
+  Assist, OneDrive and older or advertised apps, plus optional parts (Windows Media Player Legacy, Math
   Input Panel, face sign-in, WordPad, Steps Recorder, XPS Viewer) and features (Work Folders,
   XPS Document Writer, Recall, SMB 1.0). Store apps are removed for every user and from new
   profiles, so the reset student profile does not get them back. One tick per line; untick to
