@@ -469,7 +469,7 @@ fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
 }
 
 /// Height of the PC details title row: the height of a status pill.
-const DETAILS_HEADER_HEIGHT: f32 = 26.0;
+const DETAILS_HEADER_HEIGHT: f32 = 38.0;
 
 /// Everything known about the one selected PC, with its startup log one click away. The rows
 /// are the same whether or not one PC is selected, and each is one line (the full text shows on
