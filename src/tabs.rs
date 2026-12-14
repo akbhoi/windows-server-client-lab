@@ -1,6 +1,6 @@
 //! The tabs of Lab Manager (the Wallpaper page is in wallpaper.rs).
 
-use crate::config::{self, AllowedPrograms, AppEntry, LabConfig, RemoveEntry};
+use crate::config::{self, AllowedPrograms, AppEntry, LabConfig, RemoveEntry, WindowsAppEntry};
 use crate::runner::{ps_quote, LineKind, TaskKind};
 use crate::theme::{self, BarAction, Tone};
 use crate::validate;
@@ -1675,8 +1675,13 @@ pub fn software(app: &mut LabApp, ui: &mut Ui) {
     let labels = [
         format!("Programs to install ({})", list.apps.len()),
         format!("Programs to remove ({})", list.remove.len()),
+        format!("Windows apps to remove ({})", list.windows_apps.len()),
     ];
-    new_builtins_note(ui, app.new_builtins.0, "programs to remove");
+    new_builtins_note(
+        ui,
+        app.new_builtins.0,
+        "programs and Windows apps to remove",
+    );
     let changes = software_changes(app);
     match theme::save_bar(ui, "Save the software list", changes > 0, changes) {
         Some(BarAction::Save) => save_software(app),
@@ -1694,8 +1699,10 @@ pub fn software(app: &mut LabApp, ui: &mut Ui) {
             let selected = app.software_selected;
             installers::share_box(app, ui, selected);
         }
-        (_, 0) => remove_list(app, ui),
-        _ => remove_details(app, ui),
+        (1, 0) => remove_list(app, ui),
+        (1, _) => remove_details(app, ui),
+        (_, 0) => windows_apps_list(app, ui),
+        _ => windows_app_details(app, ui),
     });
     ui.horizontal_wrapped(|ui| {
         theme::hint(
@@ -1733,6 +1740,7 @@ fn software_changes(app: &LabApp) -> usize {
         (Some(saved), Some(now)) => {
             theme::change_count(&saved.apps, &now.apps)
                 + theme::change_count(&saved.remove, &now.remove)
+                + theme::change_count(&saved.windows_apps, &now.windows_apps)
         }
         (None, Some(_)) => 1,
         _ => 0,
@@ -1949,7 +1957,7 @@ fn remove_list(app: &mut LabApp, ui: &mut Ui) {
                 app.software_remove_selected = list.remove.len() - 1;
             }
             ui.add_space(theme::space::S);
-            let config::SoftwareList { apps, remove } = list;
+            let config::SoftwareList { apps, remove, .. } = list;
             let mut delete = None;
             for (i, entry) in remove.iter_mut().enumerate() {
                 let conflict = entry.enabled
@@ -2070,6 +2078,219 @@ fn remove_details(app: &mut LabApp, ui: &mut Ui) {
     });
 }
 
+/// What a package name typed into the Windows apps add box becomes, or why it cannot be added.
+fn check_new_windows_app(list: &config::SoftwareList, input: &str) -> Result<String, String> {
+    let name = input.trim();
+    if name.is_empty() {
+        return Err(String::new());
+    }
+    if !validate::is_windows_app_name(name) {
+        return Err(
+            "Type the package name as Get-AppxPackage shows it, e.g. Microsoft.BingNews \
+             (letters, digits, . - _ and * only)."
+                .into(),
+        );
+    }
+    if config::is_kept_windows_app(name) {
+        return Err("The lab needs this app: it is always kept.".into());
+    }
+    if let Some(w) = list
+        .windows_apps
+        .iter()
+        .find(|w| w.packages.iter().any(|p| config::patterns_overlap(p, name)))
+    {
+        return Err(format!("Already covered by \"{}\".", w.name));
+    }
+    Ok(format!(
+        "Removes the Store app \"{name}\" for every user and from new profiles. * = any text."
+    ))
+}
+
+/// The muted text after a Windows apps entry: its first name and how many more.
+fn windows_app_note(entry: &WindowsAppEntry) -> String {
+    let names: Vec<&str> = entry
+        .packages
+        .iter()
+        .chain(&entry.capabilities)
+        .chain(&entry.features)
+        .map(String::as_str)
+        .collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first, rest @ ..] => format!("{first} + {} more", rest.len()),
+    }
+}
+
+fn windows_apps_list(app: &mut LabApp, ui: &mut Ui) {
+    let Some(list) = app.software.as_mut() else {
+        return;
+    };
+    theme::card(
+        ui,
+        None,
+        "Windows apps removed from every PC",
+        "Apps that come with Windows and the lab does not need. Untick a line to keep those \
+         apps on the PCs.",
+        |ui| {
+            let check = check_new_windows_app(list, &app.software_winapp_input);
+            let ok = check.as_deref().map_err(String::as_str);
+            let hint = "Store app package name, e.g. Microsoft.BingNews";
+            if theme::add_box(ui, &mut app.software_winapp_input, hint, ok) {
+                let name = app.software_winapp_input.trim().to_string();
+                list.windows_apps.push(WindowsAppEntry {
+                    name: name.clone(),
+                    enabled: true,
+                    packages: vec![name],
+                    ..Default::default()
+                });
+                app.software_winapp_input.clear();
+                app.software_winapp_selected = list.windows_apps.len() - 1;
+            }
+            ui.add_space(theme::space::S);
+            let mut delete = None;
+            for (i, entry) in list.windows_apps.iter_mut().enumerate() {
+                let note = windows_app_note(entry);
+                let row = theme::TickRow {
+                    name: &entry.name,
+                    note: &note,
+                    selectable: true,
+                    selected: app.software_winapp_selected == i,
+                    remove: Some("Delete from this list (the PCs then leave these apps alone)"),
+                    ..Default::default()
+                }
+                .show(ui, &mut entry.enabled);
+                if row.clicked || row.toggled {
+                    app.software_winapp_selected = i;
+                }
+                if row.removed {
+                    delete = Some(i);
+                }
+            }
+            if let Some(i) = delete {
+                list.windows_apps.remove(i);
+                app.software_winapp_selected = app
+                    .software_winapp_selected
+                    .min(list.windows_apps.len().saturating_sub(1));
+            }
+            if list.windows_apps.is_empty() {
+                theme::empty_state(
+                    ui,
+                    theme::icon::SOFTWARE,
+                    "No Windows apps are removed. Add a package name above.",
+                );
+            }
+        },
+    );
+}
+
+/// The editor for the selected Windows apps entry, and the apps the lab always keeps.
+fn windows_app_details(app: &mut LabApp, ui: &mut Ui) {
+    let Some(list) = app.software.as_mut() else {
+        return;
+    };
+    theme::card(ui, None, "Details", "", |ui| {
+        let Some(entry) = list.windows_apps.get_mut(app.software_winapp_selected) else {
+            theme::hint(ui, "Select a line on the left to edit it.");
+            return;
+        };
+        let mut packages = entry.packages.join(", ");
+        let mut capabilities = entry.capabilities.join(", ");
+        let mut features = entry.features.join(", ");
+        details_grid(ui, "winapp-edit", |ui| {
+            grid_field(ui, "Name", &mut entry.name, "");
+            if grid_field(
+                ui,
+                "Store apps",
+                &mut packages,
+                "Package names as Get-AppxPackage shows them (Name), separated by commas. \
+                 * = any text.",
+            )
+            .changed()
+            {
+                entry.packages = validate::split_list(&packages);
+            }
+            if grid_field(
+                ui,
+                "Optional features",
+                &mut capabilities,
+                "Names as Get-WindowsCapability shows them, without the ~~~~ part, separated by \
+                 commas (Settings > System > Optional features).",
+            )
+            .changed()
+            {
+                entry.capabilities = validate::split_list(&capabilities);
+            }
+            if grid_field(
+                ui,
+                "Windows features to turn off",
+                &mut features,
+                "Names as Get-WindowsOptionalFeature shows them, separated by commas.",
+            )
+            .changed()
+            {
+                entry.features = validate::split_list(&features);
+            }
+        });
+        let all: Vec<&str> = entry
+            .packages
+            .iter()
+            .chain(&entry.capabilities)
+            .chain(&entry.features)
+            .map(String::as_str)
+            .collect();
+        if all.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                for name in &all {
+                    ui.label(
+                        RichText::new(*name)
+                            .monospace()
+                            .color(theme::MUTED)
+                            .size(theme::text::SMALL),
+                    );
+                }
+            });
+            ui.add_space(theme::space::S);
+        }
+        theme::hint(
+            ui,
+            "Store apps are removed for every user and from new profiles, so a reset student \
+             profile does not get them back. Optional features and Windows features finish at \
+             the PC's next restart.",
+        );
+    });
+    ui.add_space(theme::space::S);
+    theme::callout(
+        ui,
+        Tone::Warning,
+        "Unticking a line later stops the removal but does not bring the apps back: the Store is \
+         closed on the lab PCs, so a removed app has to be reinstalled by hand.",
+    );
+    ui.add_space(theme::space::S);
+    theme::card(
+        ui,
+        None,
+        "Always kept",
+        "The lab needs these, so the PCs never remove them, even if a line above names them. \
+         Lab software (MySQL Workbench, NetBeans, Java, RapidTyping, Veyon, LibreOffice), \
+         PowerShell, remote management (WinRM), printing and Print to PDF are not Store apps \
+         and are not touched either.",
+        |ui| {
+            for (package, what) in config::KEPT_WINDOWS_APPS {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(*what);
+                    ui.label(
+                        RichText::new(*package)
+                            .monospace()
+                            .color(theme::MUTED)
+                            .size(theme::text::SMALL),
+                    );
+                });
+            }
+        },
+    );
+}
+
 fn software_problem(list: &config::SoftwareList) -> Option<String> {
     for entry in &list.apps {
         if entry.name.trim().is_empty()
@@ -2120,6 +2341,49 @@ fn software_problem(list: &config::SoftwareList) -> Option<String> {
                 "\"{}\" would be installed and removed at every start (it is in both lists). \
                  Untick it in one of them. Not saved.",
                 app.name
+            ));
+        }
+    }
+    for entry in &list.windows_apps {
+        if entry.name.trim().is_empty() {
+            return Some("Every line of Windows apps to remove needs a name. Not saved.".into());
+        }
+        if entry.packages.is_empty() && entry.capabilities.is_empty() && entry.features.is_empty() {
+            return Some(format!(
+                "\"{}\": name at least one Store app, optional feature or Windows feature. Not saved.",
+                entry.name
+            ));
+        }
+        if let Some(bad) = entry
+            .packages
+            .iter()
+            .chain(&entry.capabilities)
+            .find(|n| !validate::is_windows_app_name(n))
+        {
+            return Some(format!(
+                "\"{}\": \"{bad}\" is not a package or optional feature name (letters, digits, \
+                 . - _ and * only). Not saved.",
+                entry.name
+            ));
+        }
+        if let Some(kept) = entry
+            .packages
+            .iter()
+            .find(|p| config::is_kept_windows_app(p))
+        {
+            return Some(format!(
+                "\"{}\": {kept} would remove an app the lab always keeps. Not saved.",
+                entry.name
+            ));
+        }
+        if entry
+            .features
+            .iter()
+            .any(|f| !validate::is_simple_name(f, 100))
+        {
+            return Some(format!(
+                "\"{}\": a Windows feature name has letters, digits and - only. Not saved.",
+                entry.name
             ));
         }
     }
@@ -3335,6 +3599,47 @@ mod tests {
         // Feature names are checked.
         list.remove[0].features = vec!["Bad name; rm".into()];
         assert!(software_problem(&list).is_some());
+    }
+
+    #[test]
+    fn windows_apps_list_is_checked() {
+        let mut list: config::SoftwareList =
+            serde_json::from_str(config::DEFAULT_SOFTWARE_JSON).unwrap();
+        assert!(software_problem(&list).is_none());
+        // Adding: a new app is fine, a kept one, a covered one or a bad name is refused.
+        assert!(check_new_windows_app(&list, "Microsoft.MicrosoftPCManager").is_ok());
+        assert!(check_new_windows_app(&list, "Microsoft.WindowsCalculator").is_err());
+        assert!(check_new_windows_app(&list, "Microsoft.BingNews").is_err());
+        assert!(check_new_windows_app(&list, "king.com.CandyCrushSaga").is_err());
+        assert!(check_new_windows_app(&list, "Bing News").is_err());
+        assert!(check_new_windows_app(&list, "").is_err());
+        // Saving: a kept app typed into a line is refused, also as a pattern.
+        list.windows_apps[0]
+            .packages
+            .push("Microsoft.SecHealthUI".into());
+        assert!(software_problem(&list).unwrap().contains("always keeps"));
+        list.windows_apps[0].packages.pop();
+        list.windows_apps[0].packages.push("Microsoft.*".into());
+        assert!(software_problem(&list).is_some());
+        list.windows_apps[0].packages.pop();
+        list.windows_apps[0]
+            .capabilities
+            .push("Bad name; rm".into());
+        assert!(software_problem(&list).is_some());
+        list.windows_apps[0].capabilities.pop();
+        let empty = WindowsAppEntry {
+            name: "Nothing".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        list.windows_apps.push(empty);
+        assert!(software_problem(&list).unwrap().contains("Nothing"));
+        list.windows_apps.pop();
+        assert!(software_problem(&list).is_none());
+        assert_eq!(
+            windows_app_note(&list.windows_apps[0]),
+            "Microsoft.BingNews + 8 more"
+        );
     }
 
     #[test]

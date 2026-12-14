@@ -100,4 +100,248 @@
         "VirtualMachinePlatform"
       ]
     }
-  ]}
+  ],
+  "WindowsApps": [
+    {
+      "Name": "News, Weather and other Bing apps",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.BingNews",
+        "Microsoft.BingWeather",
+        "Microsoft.BingFinance",
+        "Microsoft.BingSports",
+        "Microsoft.BingTravel",
+        "Microsoft.BingFoodAndDrink",
+        "Microsoft.BingHealthAndFitness",
+        "Microsoft.BingTranslator",
+        "Microsoft.BingSearch"
+      ]
+    },
+    {
+      "Name": "Xbox apps and Game Bar",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.GamingApp",
+        "Microsoft.XboxApp",
+        "Microsoft.XboxGamingOverlay",
+        "Microsoft.XboxGameOverlay",
+        "Microsoft.XboxSpeechToTextOverlay",
+        "Microsoft.XboxIdentityProvider",
+        "Microsoft.Xbox.TCUI"
+      ]
+    },
+    {
+      "Name": "Solitaire Collection",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.MicrosoftSolitaireCollection"
+      ]
+    },
+    {
+      "Name": "Clipchamp video editor",
+      "Enabled": true,
+      "Packages": [
+        "Clipchamp.Clipchamp"
+      ]
+    },
+    {
+      "Name": "Microsoft Teams (free and work or school)",
+      "Enabled": true,
+      "Packages": [
+        "MicrosoftTeams",
+        "MSTeams"
+      ]
+    },
+    {
+      "Name": "Copilot and Microsoft 365 apps",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.Copilot",
+        "Microsoft.MicrosoftOfficeHub",
+        "Microsoft.M365Companions",
+        "Microsoft.Windows.AIHub",
+        "Microsoft.549981C3F5F10"
+      ]
+    },
+    {
+      "Name": "Outlook, Mail, People and To Do",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.OutlookForWindows",
+        "microsoft.windowscommunicationsapps",
+        "Microsoft.People",
+        "Microsoft.Todos"
+      ]
+    },
+    {
+      "Name": "Phone Link",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.YourPhone",
+        "MicrosoftWindows.CrossDevice"
+      ]
+    },
+    {
+      "Name": "Widgets (news feed on the taskbar)",
+      "Enabled": true,
+      "Packages": [
+        "MicrosoftWindows.Client.WebExperience"
+      ]
+    },
+    {
+      "Name": "Tips, Feedback Hub, Maps and Family",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.Getstarted",
+        "Microsoft.WindowsFeedbackHub",
+        "Microsoft.WindowsMaps",
+        "MicrosoftCorporationII.MicrosoftFamily"
+      ]
+    },
+    {
+      "Name": "Clock, Sound Recorder and Sticky Notes",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.WindowsAlarms",
+        "Microsoft.WindowsSoundRecorder",
+        "Microsoft.MicrosoftStickyNotes"
+      ]
+    },
+    {
+      "Name": "Movies & TV",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.ZuneVideo"
+      ]
+    },
+    {
+      "Name": "Camera",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.WindowsCamera"
+      ]
+    },
+    {
+      "Name": "Quick Assist (Veyon does remote help)",
+      "Enabled": true,
+      "Packages": [
+        "MicrosoftCorporationII.QuickAssist"
+      ]
+    },
+    {
+      "Name": "Power Automate, Dev Home, Windows App, Journal, Whiteboard",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.PowerAutomateDesktop",
+        "Microsoft.Windows.DevHome",
+        "MicrosoftCorporationII.Windows365",
+        "Microsoft.MicrosoftJournal",
+        "Microsoft.Whiteboard",
+        "Microsoft.MicrosoftPowerBIForWindows"
+      ]
+    },
+    {
+      "Name": "Older apps (Skype, 3D, Mixed Reality, OneNote for Windows 10)",
+      "Enabled": true,
+      "Packages": [
+        "Microsoft.SkypeApp",
+        "Microsoft.Microsoft3DViewer",
+        "Microsoft.3DBuilder",
+        "Microsoft.Print3D",
+        "Microsoft.MixedReality.Portal",
+        "Microsoft.Office.OneNote",
+        "Microsoft.Office.Sway",
+        "Microsoft.Messaging",
+        "Microsoft.OneConnect"
+      ]
+    },
+    {
+      "Name": "Advertised apps (Spotify, Netflix, TikTok, games)",
+      "Enabled": true,
+      "Packages": [
+        "SpotifyAB.SpotifyMusic",
+        "4DF9E0F8.Netflix",
+        "Disney.37853FC22B2CE",
+        "BytedancePte.Ltd.TikTok",
+        "Facebook.Instagram*",
+        "FACEBOOK.FACEBOOK",
+        "AmazonVideo.PrimeVideo",
+        "Amazon.com.Amazon",
+        "king.com.*",
+        "AdobeSystemsIncorporated.AdobePhotoshopExpress"
+      ]
+    },
+    {
+      "Name": "Media Player (plays music and videos)",
+      "Enabled": false,
+      "Packages": [
+        "Microsoft.ZuneMusic"
+      ]
+    },
+    {
+      "Name": "Get Help",
+      "Enabled": false,
+      "Packages": [
+        "Microsoft.GetHelp"
+      ]
+    },
+    {
+      "Name": "Windows Media Player Legacy",
+      "Enabled": true,
+      "Capabilities": [
+        "Media.WindowsMediaPlayer"
+      ]
+    },
+    {
+      "Name": "Math Input Panel",
+      "Enabled": true,
+      "Capabilities": [
+        "MathRecognizer"
+      ]
+    },
+    {
+      "Name": "Windows Hello face sign-in",
+      "Enabled": true,
+      "Capabilities": [
+        "Hello.Face.*"
+      ]
+    },
+    {
+      "Name": "WordPad, Steps Recorder and XPS Viewer",
+      "Enabled": true,
+      "Capabilities": [
+        "Microsoft.Windows.WordPad",
+        "App.StepsRecorder",
+        "XPS.Viewer"
+      ]
+    },
+    {
+      "Name": "Work Folders",
+      "Enabled": true,
+      "Features": [
+        "WorkFolders-Client"
+      ]
+    },
+    {
+      "Name": "Microsoft XPS Document Writer (printer)",
+      "Enabled": true,
+      "Features": [
+        "Printing-XPSServices-Features"
+      ]
+    },
+    {
+      "Name": "Recall (Copilot+ PCs)",
+      "Enabled": true,
+      "Features": [
+        "Recall"
+      ]
+    },
+    {
+      "Name": "SMB 1.0 file sharing (old and unsafe)",
+      "Enabled": true,
+      "Features": [
+        "SMB1Protocol"
+      ]
+    }
+  ]
+}

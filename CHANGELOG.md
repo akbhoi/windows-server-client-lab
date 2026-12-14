@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- New: Software > **Windows apps to remove**. The PCs take the apps that come with Windows and
+  the lab does not need off at their next restart: News, Weather and the other Bing apps, Xbox
+  and Game Bar, Solitaire, Clipchamp, Teams, Copilot, Outlook and Mail, Phone Link, Widgets,
+  Tips, Feedback Hub, Maps, Clock, Sound Recorder, Sticky Notes, Movies & TV, Camera, Quick
+  Assist and older or advertised apps, plus optional parts (Windows Media Player Legacy, Math
+  Input Panel, face sign-in, WordPad, Steps Recorder, XPS Viewer) and features (Work Folders,
+  XPS Document Writer, Recall, SMB 1.0). Store apps are removed for every user and from new
+  profiles, so the reset student profile does not get them back. One tick per line; untick to
+  keep, or add a package name. Windows Security, the Store, App Installer, Edge, Calculator,
+  Notepad, Paint, Snipping Tool, Photos, Terminal, media formats and frameworks are always kept.
+  Media Player and Get Help are listed unticked. Removing is one way: unticking later does not
+  reinstall. Lists saved by 1.11 show the new lines as unsaved additions until you save.
+  See `docs/WINDOWS-APPS.md`.
+
 ## 1.11.0 — 2026-12-14
 
 - New: Printers page. Share the printer that is plugged into the server by USB with every lab

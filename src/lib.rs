@@ -260,10 +260,12 @@ pub struct LabApp {
     pub programs_mode: &'static str,
     pub software_selected: usize,
     pub software_remove_selected: usize,
-    /// The tab chosen on the Software page (0 install, 1 remove) and the add box of the
-    /// remove list.
+    /// The tab chosen on the Software page (0 install, 1 remove, 2 Windows apps) and the add
+    /// boxes of the two remove lists.
     pub software_tab: usize,
     pub software_remove_input: String,
+    pub software_winapp_selected: usize,
+    pub software_winapp_input: String,
     pub programs: Option<AllowedPrograms>,
     /// The tab chosen on the Allowed programs page, and its add box and search.
     pub programs_tab: usize,
@@ -369,6 +371,8 @@ impl LabApp {
             software_remove_selected: 0,
             software_tab: 0,
             software_remove_input: String::new(),
+            software_winapp_selected: 0,
+            software_winapp_input: String::new(),
             programs: None,
             programs_tab: 0,
             programs_input: String::new(),
@@ -601,8 +605,10 @@ impl LabApp {
                 // shown as unsaved additions: nothing on the share changes until Save.
                 let mut shown = list.clone();
                 let missing = config::missing_removals(&list);
-                self.new_builtins.0 = missing.len();
+                let windows = config::missing_windows_apps(&list);
+                self.new_builtins.0 = missing.len() + windows.len();
                 shown.remove.extend(missing);
+                shown.windows_apps.extend(windows);
                 self.software_saved = Some(list);
                 self.software = Some(shown);
             }
