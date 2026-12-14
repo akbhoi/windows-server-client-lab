@@ -79,10 +79,17 @@ pub struct AppEntry {
 #[serde(rename_all = "PascalCase")]
 pub struct RemoveEntry {
     pub name: String,
+    /// Unticked: kept in the list, but the PCs leave the program alone. Lists saved before
+    /// this field existed have every entry on.
+    #[serde(default = "yes")]
+    pub enabled: bool,
     #[serde(rename = "Match")]
     pub match_pattern: String,
     #[serde(default)]
     pub uninstall_args: String,
+    /// Windows optional features the PCs turn off as well (e.g. the two WSL needs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -97,8 +104,92 @@ pub struct SoftwareList {
 #[serde(rename_all = "PascalCase")]
 pub struct AllowedPrograms {
     pub allowed_program_folders: Vec<String>,
+    /// Unticked folders: kept for the list on the page, not allowed (the AppLocker script
+    /// reads only `AllowedProgramFolders`).
+    #[serde(default)]
+    pub disabled_program_folders: Vec<String>,
     pub blocked_windows_tools: Vec<String>,
+    /// Unticked tools: kept for the list on the page, not blocked.
+    #[serde(default)]
+    pub disabled_windows_tools: Vec<String>,
     pub block_store_apps: bool,
+}
+
+/// True when a name in Installed apps could match both patterns (`*` = anything), so one list
+/// would install what the other removes. Each pattern is tried against the other with its
+/// wildcards left out: "Eclipse Temurin JDK*21*" and "Eclipse Temurin JDK with Hotspot 21.*"
+/// overlap.
+pub fn patterns_overlap(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim().to_lowercase(), b.trim().to_lowercase());
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    wildcard_match(&a, &b.replace('*', "")) || wildcard_match(&b, &a.replace('*', ""))
+}
+
+/// `*` matches any text, like PowerShell's -like (without ? and []).
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == text;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !text.starts_with(first) || text.len() < first.len() + last.len() || !text.ends_with(last) {
+        return false;
+    }
+    let mut rest = &text[first.len()..text.len() - last.len()];
+    for part in &parts[1..parts.len() - 1] {
+        match rest.find(part) {
+            Some(i) => rest = &rest[i + part.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The built-in removals a list saved by an older Lab Manager does not have yet. They are
+/// offered ticked, unless they would remove a program the list still installs.
+pub fn missing_removals(list: &SoftwareList) -> Vec<RemoveEntry> {
+    let Ok(defaults) = serde_json::from_str::<SoftwareList>(DEFAULT_SOFTWARE_JSON) else {
+        return Vec::new();
+    };
+    defaults
+        .remove
+        .into_iter()
+        .filter(|d| {
+            !list.remove.iter().any(|r| {
+                r.match_pattern.eq_ignore_ascii_case(&d.match_pattern)
+                    || r.name.eq_ignore_ascii_case(&d.name)
+            })
+        })
+        .map(|mut d| {
+            d.enabled = !list
+                .apps
+                .iter()
+                .any(|a| a.enabled && patterns_overlap(&a.match_pattern, &d.match_pattern));
+            d
+        })
+        .collect()
+}
+
+/// The built-in suggestions (program folders, unticked) a list saved by an older Lab Manager
+/// does not show yet.
+pub fn missing_folder_suggestions(programs: &AllowedPrograms) -> Vec<String> {
+    let Ok(defaults) = serde_json::from_str::<AllowedPrograms>(DEFAULT_PROGRAMS_JSON) else {
+        return Vec::new();
+    };
+    let known = |f: &String| {
+        programs
+            .allowed_program_folders
+            .iter()
+            .chain(&programs.disabled_program_folders)
+            .any(|k| k.eq_ignore_ascii_case(f))
+    };
+    defaults
+        .disabled_program_folders
+        .into_iter()
+        .filter(|f| !known(f))
+        .collect()
 }
 
 pub const DEFAULT_LAB_JSON: &str = include_str!("../config/lab.json");
@@ -488,6 +579,120 @@ mod tests {
     }
 
     #[test]
+    fn default_lists_install_java_25_and_remove_the_rest() {
+        let software: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
+        let java = software
+            .apps
+            .iter()
+            .find(|a| a.name.contains("Java"))
+            .unwrap();
+        assert!(java.enabled && java.match_pattern.contains("25") && java.file.contains("25"));
+        let names: Vec<&str> = software.remove.iter().map(|r| r.name.as_str()).collect();
+        for wanted in ["Google Chrome", "Adobe Acrobat Reader", "JDK 21", "WSL"] {
+            assert!(names.iter().any(|n| n.contains(wanted)), "missing {wanted}");
+        }
+        assert!(software.remove.iter().all(|r| r.enabled));
+        let wsl = software
+            .remove
+            .iter()
+            .find(|r| r.name.contains("WSL"))
+            .unwrap();
+        assert_eq!(
+            wsl.features,
+            [
+                "Microsoft-Windows-Subsystem-Linux",
+                "VirtualMachinePlatform"
+            ]
+        );
+        // Nothing the default list removes is also installed by it.
+        for r in &software.remove {
+            assert!(
+                !software
+                    .apps
+                    .iter()
+                    .any(|a| a.enabled && patterns_overlap(&a.match_pattern, &r.match_pattern)),
+                "{} is installed and removed",
+                r.name
+            );
+        }
+        let programs: AllowedPrograms = serde_json::from_str(DEFAULT_PROGRAMS_JSON).unwrap();
+        assert!(!programs.disabled_program_folders.is_empty());
+        assert!(programs
+            .disabled_program_folders
+            .iter()
+            .chain(&programs.allowed_program_folders)
+            .all(|p| crate::validate::is_valid_applocker_path(p)));
+    }
+
+    #[test]
+    fn lists_from_older_versions_load_with_everything_on() {
+        let software: SoftwareList = serde_json::from_str(
+            r#"{"Apps":[],"Remove":[{"Name":"Chrome","Match":"Google Chrome","UninstallArgs":""}]}"#,
+        )
+        .unwrap();
+        assert!(software.remove[0].enabled);
+        assert!(software.remove[0].features.is_empty());
+        // No Features key is written for an entry without features.
+        assert!(!serde_json::to_string(&software)
+            .unwrap()
+            .contains("Features"));
+        let programs: AllowedPrograms = serde_json::from_str(
+            r#"{"AllowedProgramFolders":["%PROGRAMFILES%\\A\\*"],"BlockedWindowsTools":[],"BlockStoreApps":true}"#,
+        )
+        .unwrap();
+        assert!(programs.disabled_program_folders.is_empty());
+        assert!(programs.disabled_windows_tools.is_empty());
+        // A tick switched off survives saving and reading again.
+        let mut off = software.clone();
+        off.remove[0].enabled = false;
+        let back: SoftwareList =
+            serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.remove[0].enabled);
+    }
+
+    #[test]
+    fn overlapping_name_patterns() {
+        assert!(patterns_overlap(
+            "Eclipse Temurin JDK*21*",
+            "Eclipse Temurin JDK with Hotspot 21.*"
+        ));
+        assert!(patterns_overlap("Google Chrome", "google chrome"));
+        assert!(patterns_overlap("Adobe Acrobat*", "Adobe Acrobat (64-bit)"));
+        assert!(!patterns_overlap(
+            "Eclipse Temurin JDK with Hotspot 25.*",
+            "Eclipse Temurin JDK with Hotspot 21.*"
+        ));
+        assert!(!patterns_overlap("LibreOffice*", "Google Chrome"));
+        assert!(!patterns_overlap("", "Google Chrome"));
+    }
+
+    #[test]
+    fn older_lists_get_the_new_built_in_entries_unsaved() {
+        let mut old: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
+        old.remove.clear();
+        // A lab that still installs Java 21: its removal is offered unticked.
+        old.apps[1].match_pattern = "Eclipse Temurin JDK*21*".into();
+        let missing = missing_removals(&old);
+        assert_eq!(missing.len(), 4);
+        let jdk21 = missing.iter().find(|r| r.name.contains("21")).unwrap();
+        assert!(!jdk21.enabled);
+        assert!(missing
+            .iter()
+            .filter(|r| !r.name.contains("21"))
+            .all(|r| r.enabled));
+        let defaults: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
+        assert!(missing_removals(&defaults).is_empty());
+
+        let mut programs: AllowedPrograms = serde_json::from_str(DEFAULT_PROGRAMS_JSON).unwrap();
+        assert!(missing_folder_suggestions(&programs).is_empty());
+        let python = programs.disabled_program_folders.remove(0);
+        programs.disabled_program_folders.clear();
+        programs.allowed_program_folders.push(python.clone());
+        let suggested = missing_folder_suggestions(&programs);
+        assert!(!suggested.is_empty() && !suggested.contains(&python));
+    }
+
+    #[test]
     fn json_keys_match_powershell_names() {
         // The scripts read these exact property names.
         let software: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
@@ -499,6 +704,20 @@ mod tests {
             "\"AfterFile\"",
             "\"AfterArgs\"",
             "\"Enabled\"",
+        ] {
+            assert!(text.contains(key), "missing {key}");
+        }
+        for key in ["\"UninstallArgs\"", "\"Features\""] {
+            assert!(text.contains(key), "missing {key}");
+        }
+        let programs: AllowedPrograms = serde_json::from_str(DEFAULT_PROGRAMS_JSON).unwrap();
+        let text = serde_json::to_string(&programs).unwrap();
+        for key in [
+            "\"AllowedProgramFolders\"",
+            "\"DisabledProgramFolders\"",
+            "\"BlockedWindowsTools\"",
+            "\"DisabledWindowsTools\"",
+            "\"BlockStoreApps\"",
         ] {
             assert!(text.contains(key), "missing {key}");
         }

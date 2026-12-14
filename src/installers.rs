@@ -1,5 +1,5 @@
 //! Choosing installer files instead of copying them by hand: the teacher picks an .msi or
-//! .exe, `Import-LabInstaller.ps1` copies it into the Software share under the name the
+//! .exe (or a program's .zip, such as Apache NetBeans), `Import-LabInstaller.ps1` copies it into the Software share under the name the
 //! software list expects and reads its version, and the result updates the list (Lowest
 //! version, and the name fields for a new program), so the PCs update at their next restart.
 
@@ -45,13 +45,13 @@ pub fn parse_result(output: &[String]) -> Result<Imported, String> {
     serde_json::from_str(&line[RESULT_PREFIX.len()..]).map_err(|e| e.to_string())
 }
 
-/// The Windows Open dialog for an .msi or .exe installer.
+/// The Windows Open dialog for an .msi or .exe installer, or a program's .zip.
 pub fn pick_installer(title: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         rfd::FileDialog::new()
             .set_title(title)
-            .add_filter("Installer (.msi, .exe)", &["msi", "exe"])
+            .add_filter("Installer (.msi, .exe, .zip)", &["msi", "exe", "zip"])
             .pick_file()
     }
     #[cfg(not(windows))]
@@ -106,8 +106,10 @@ pub fn destination(entry: &AppEntry, source: &Path) -> Result<String, String> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let ext = extension(&source_name);
-    if ext != "msi" && ext != "exe" {
-        return Err(format!("{source_name}: choose an .msi or .exe installer."));
+    if ext != "msi" && ext != "exe" && ext != "zip" {
+        return Err(format!(
+            "{source_name}: choose an .msi or .exe installer, or a .zip."
+        ));
     }
     let current = entry.file.trim();
     if current.is_empty() {
@@ -146,6 +148,31 @@ pub fn base_name(product: &str) -> String {
         words.pop();
     }
     words.join(" ")
+}
+
+/// The default folder a .zip is unpacked into: Program Files\<its folder on the share>
+/// (`NetBeans\netbeans-bin.zip` -> `%ProgramFiles%\NetBeans`), which matches the usual
+/// Allowed programs rule for that program.
+fn zip_folder(file: &str) -> String {
+    let folder = file
+        .split(['\\', '/'])
+        .find(|p| !p.is_empty() && !p.contains('.'))
+        .unwrap_or("Programs");
+    format!("%ProgramFiles%\\{folder}")
+}
+
+/// True when the install options already name a folder directly in Program Files, as the
+/// startup script needs for a .zip.
+fn is_zip_folder(args: &str) -> bool {
+    // The startup script accepts / for \ and a trailing slash (GetFullPath, TrimEnd).
+    let normalized = args.replace('/', "\\");
+    let rest = normalized
+        .trim()
+        .trim_matches('"')
+        .strip_prefix("%ProgramFiles%\\")
+        .unwrap_or("")
+        .trim_end_matches('\\');
+    !rest.is_empty() && !rest.contains(['\\', '%', '"'])
 }
 
 /// Asks for an installer and copies it into the share for the program at `index`.
@@ -223,6 +250,19 @@ pub fn apply(entry: &mut AppEntry, imported: &Imported) -> Vec<(LineKind, String
     if entry.args.trim().is_empty() && imported.kind == "msi" {
         entry.args = MSI_SILENT.into();
     }
+    if imported.kind == "zip" && !is_zip_folder(&entry.args) {
+        // A .zip is unpacked by the startup script into the folder in the options, directly in
+        // Program Files; installer switches left from an .exe or .msi make no sense for it.
+        entry.args = zip_folder(&entry.file);
+        notes.push((
+            LineKind::Info,
+            format!(
+                "{}: the PCs unpack this .zip into {} (Silent install options) and list it in \
+                 Installed apps as \"{}\". Its folder must be allowed on the Allowed programs page.",
+                entry.name, entry.args, entry.name
+            ),
+        ));
+    }
     if imported.version.is_empty() {
         notes.push((
             LineKind::Warning,
@@ -268,7 +308,7 @@ pub fn apply(entry: &mut AppEntry, imported: &Imported) -> Vec<(LineKind, String
         notes.push((
             LineKind::Info,
             format!(
-                "{} is paused: tick \"Install this program\" and save to install it on the PCs.",
+                "{} is paused: tick it in the list and save to install it on the PCs.",
                 entry.name
             ),
         ));
@@ -485,6 +525,11 @@ mod tests {
         );
         assert!(destination(&existing, Path::new(r"D:\readme.txt")).is_err());
         assert!(destination(&entry("X", r"..\x.msi"), source).is_err());
+        assert_eq!(
+            destination(&exe_now, Path::new(r"D:\netbeans-29-bin.zip")).unwrap(),
+            r"NetBeans\netbeans-setup.zip"
+        );
+        assert!(destination(&exe_now, Path::new(r"D:\netbeans.tar.gz")).is_err());
         assert!(destination(&entry("X", r"C:\x.msi"), source).is_err());
     }
 
@@ -524,5 +569,34 @@ mod tests {
         assert_eq!(existing.args, "/qn ALLUSERS=1");
         assert_eq!(existing.version, "25.2.1.2");
         assert_eq!(base_name("7-Zip 24.08 (x64)"), "7-Zip");
+    }
+
+    #[test]
+    fn zip_entries_get_a_program_files_folder() {
+        let mut netbeans = entry("Apache NetBeans", r"NetBeans\netbeans-setup.zip");
+        netbeans.args = "--silent --javahome \"{JAVA_HOME}\"".into();
+        let notes = apply(
+            &mut netbeans,
+            &Imported {
+                file: r"NetBeans\netbeans-setup.zip".into(),
+                version: "29".into(),
+                product_name: String::new(),
+                kind: "zip".into(),
+            },
+        );
+        assert_eq!(netbeans.args, r"%ProgramFiles%\NetBeans");
+        assert_eq!(netbeans.version, "29");
+        assert_eq!(netbeans.name, "Apache NetBeans");
+        assert!(notes.iter().any(|(_, n)| n.contains("unpack")));
+        assert!(is_zip_folder(r"%ProgramFiles%\NetBeans"));
+        assert!(is_zip_folder(r#""%ProgramFiles%\NetBeans""#));
+        assert!(is_zip_folder(r"%ProgramFiles%\NetBeans\"));
+        assert!(is_zip_folder(r"%ProgramFiles%/NetBeans"));
+        assert!(is_zip_folder(r"%ProgramFiles%/NetBeans/"));
+        assert!(!is_zip_folder(r"%ProgramFiles%\"));
+        assert!(!is_zip_folder(r"%ProgramFiles%\A\B"));
+        assert!(!is_zip_folder(r"C:\Tools"));
+        assert!(!is_zip_folder("/qn /norestart"));
+        assert_eq!(zip_folder("Tools/x.zip"), r"%ProgramFiles%\Tools");
     }
 }

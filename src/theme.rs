@@ -355,7 +355,312 @@ pub fn danger_filled_button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
 /// A secondary action: white with a grey border.
 pub fn button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
     let button = egui::Button::new(text).min_size(Vec2::new(0.0, CONTROL_HEIGHT));
-    ui.add_enabled(enabled, button).clicked()
+    ui.add_enabled(enabled, button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// Width of a one-line field: `FIELD` for names, addresses and paths, `FIELD_SHORT` for
+/// passwords and other short values.
+pub const FIELD: f32 = 360.0;
+pub const FIELD_SHORT: f32 = 240.0;
+
+/// A one-line field as tall as a button, so fields and buttons line up in a row.
+pub fn field(value: &mut String, width: f32) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(value)
+        .desired_width(width)
+        .min_size(Vec2::new(0.0, CONTROL_HEIGHT))
+        .align(egui::Align2::LEFT_CENTER)
+}
+
+/// A section that opens and closes ("Advanced …"), with the same title style everywhere.
+pub fn disclosure(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    add: impl FnOnce(&mut Ui),
+) -> egui::CollapsingResponse<()> {
+    egui::CollapsingHeader::new(
+        RichText::new(title)
+            .font(semibold(text::BODY))
+            .color(SIDE_TEXT),
+    )
+    .id_salt(id)
+    .show(ui, add)
+}
+
+/// The tabs of a page with more than one list, under the page's save bar: the chosen one is
+/// blue and underlined. Returns true when another tab was chosen.
+pub fn tabs(ui: &mut Ui, labels: &[String], chosen: &mut usize) -> bool {
+    let mut changed = false;
+    let line = ui.painter().add(egui::Shape::Noop);
+    let row = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::L;
+            for (i, label) in labels.iter().enumerate() {
+                let selected = *chosen == i;
+                let galley = ui.painter().layout_no_wrap(
+                    label.clone(),
+                    semibold(text::BODY),
+                    Color32::PLACEHOLDER,
+                );
+                let size = Vec2::new(galley.size().x, CONTROL_HEIGHT + 4.0);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let color = if selected {
+                    ACCENT
+                } else if response.hovered() {
+                    INK
+                } else {
+                    SIDE_TEXT
+                };
+                let top = rect.center().y - galley.size().y / 2.0 - 1.0;
+                ui.painter()
+                    .galley(egui::pos2(rect.left(), top), galley, color);
+                if selected {
+                    let bar = egui::Rect::from_min_max(
+                        egui::pos2(rect.left(), rect.bottom() - 3.0),
+                        rect.right_bottom(),
+                    );
+                    ui.painter().rect_filled(bar, CornerRadius::same(1), ACCENT);
+                }
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if response.clicked() && !selected {
+                    *chosen = i;
+                    changed = true;
+                }
+            }
+        })
+        .response
+        .rect;
+    let width = ui.available_width().max(row.width());
+    ui.painter().set(
+        line,
+        egui::Shape::hline(
+            row.left()..=row.left() + width,
+            row.bottom() - 0.5,
+            Stroke::new(1.0, LINE),
+        ),
+    );
+    ui.add_space(space::M);
+    changed
+}
+
+/// What the save bar of a list page was asked to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarAction {
+    Save,
+    Undo,
+}
+
+/// The bar at the top of a list page: the save (or apply) button, "Undo the changes" while
+/// something is unsaved, and how many changes are waiting. It is always there, so the page
+/// does not jump when the first change is made.
+pub fn save_bar(ui: &mut Ui, label: &str, enabled: bool, changes: usize) -> Option<BarAction> {
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        let label = match changes {
+            0 => label.to_string(),
+            1 => format!("{label} (1 change)"),
+            n => format!("{label} ({n} changes)"),
+        };
+        if primary_button(ui, enabled, &label) {
+            action = Some(BarAction::Save);
+        }
+        if changes > 0 {
+            if button(ui, true, "Undo the changes") {
+                action = Some(BarAction::Undo);
+            }
+            ui.label(
+                RichText::new("Not saved yet: the lab PCs still use the saved list.").color(AMBER),
+            );
+        } else {
+            hint(ui, "No unsaved changes.");
+        }
+    });
+    ui.add_space(space::M);
+    action
+}
+
+/// Changes between the saved and the shown version of a list: entries added, removed or
+/// edited (an edit counts once), or 1 when only the order changed.
+pub fn change_count<T: PartialEq>(saved: &[T], now: &[T]) -> usize {
+    let added = now.iter().filter(|e| !saved.contains(e)).count();
+    let removed = saved.iter().filter(|e| !now.contains(e)).count();
+    match added.max(removed) {
+        0 if saved != now => 1,
+        n => n,
+    }
+}
+
+/// Height of a row in a tick list.
+pub const ROW_HEIGHT: f32 = CONTROL_HEIGHT;
+
+/// What happened on one row of a tick list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowResponse {
+    /// The tick was set or cleared.
+    pub toggled: bool,
+    /// The bin was clicked.
+    pub removed: bool,
+    /// The row was clicked outside the tick and the bin (to select it).
+    pub clicked: bool,
+}
+
+/// One row of a tick list: [tick] name  note ……… [bin]. An unticked entry stays in the list but
+/// is not used, so it can be ticked again later without typing it again. The same row is used
+/// on the Software, Allowed programs and Websites pages.
+#[derive(Default)]
+pub struct TickRow<'a> {
+    pub name: &'a str,
+    /// Muted text after the name.
+    pub note: &'a str,
+    /// The name is a path or a domain: shown in the code font.
+    pub mono: bool,
+    /// Rows that open details when clicked (Software): the chosen one is tinted. Other lists
+    /// switch the tick when the row is clicked.
+    pub selectable: bool,
+    pub selected: bool,
+    /// Shown in red after the name, e.g. "not a website address".
+    pub problem: Option<&'a str>,
+    /// The entry cannot be switched off or removed: this text replaces the bin.
+    pub locked: Option<&'a str>,
+    /// Tooltip of the bin; no bin when None.
+    pub remove: Option<&'a str>,
+}
+
+impl TickRow<'_> {
+    pub fn show(self, ui: &mut Ui, on: &mut bool) -> RowResponse {
+        let mut out = RowResponse::default();
+        let width = ui.available_width();
+        let (rect, row) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
+        let hovered = ui.rect_contains_pointer(rect);
+        let fill = if self.selected {
+            ACCENT_SOFT
+        } else if hovered {
+            SUBTLE
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(radius::CONTROL), fill);
+        let inner = rect.shrink2(Vec2::new(space::S, 0.0));
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(inner).layout(layout),
+            |ui| {
+                if let Some(locked) = self.locked {
+                    ui.label(RichText::new(locked).color(MUTED).size(text::SMALL));
+                } else if let Some(tip) = self.remove {
+                    out.removed = icon_button(ui, icon::REMOVE, tip);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let mut value = *on || self.locked.is_some();
+                    let check = ui.add_enabled(
+                        self.locked.is_none(),
+                        egui::Checkbox::without_text(&mut value),
+                    );
+                    if check.changed() {
+                        *on = value;
+                        out.toggled = true;
+                    }
+                    let color = if self.problem.is_some() {
+                        RED
+                    } else if value {
+                        INK
+                    } else {
+                        MUTED
+                    };
+                    let mut name = RichText::new(self.name).color(color);
+                    if self.mono {
+                        name = name.monospace();
+                    }
+                    ui.add(egui::Label::new(name).truncate().selectable(false));
+                    if let Some(problem) = self.problem {
+                        ui.label(RichText::new(problem).color(RED).size(text::SMALL));
+                    }
+                    if !self.note.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(self.note).color(MUTED).size(text::SMALL),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                    }
+                });
+            },
+        );
+        let row = row.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if row.clicked() {
+            if self.selectable {
+                out.clicked = true;
+            } else if self.locked.is_none() {
+                *on = !*on;
+                out.toggled = true;
+            }
+        }
+        out
+    }
+}
+
+/// A heading between the rows of a tick list, e.g. "Khan Academy".
+pub fn list_heading(ui: &mut Ui, text: &str) {
+    ui.add_space(space::S);
+    ui.label(RichText::new(text).font(semibold(text::BODY)).color(MUTED));
+}
+
+/// The add box above a tick list: a field and a blue "+ Add". Returns true when the entry
+/// should be added (the button, or Enter in the field). `problem` is shown under the field.
+pub fn add_box(ui: &mut Ui, input: &mut String, hint_text: &str, ok: Result<&str, &str>) -> bool {
+    let mut add = false;
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 110.0).clamp(FIELD_SHORT, 520.0);
+        let field = ui.add(field(input, width).hint_text(hint_text));
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let can_add = ok.is_ok();
+        if (primary_button(ui, can_add, &format!("{} Add", icon::ADD)) || enter) && can_add {
+            add = true;
+            field.request_focus();
+        }
+    });
+    match ok {
+        Ok(text) if !text.is_empty() => hint(ui, text),
+        Err(problem) if !problem.is_empty() => {
+            ui.label(RichText::new(problem).color(RED).size(text::SMALL));
+        }
+        _ => {}
+    }
+    add
+}
+
+/// The search field above a long list.
+pub fn search_box(ui: &mut Ui, search: &mut String) {
+    ui.add(field(search, FIELD_SHORT).hint_text(format!("{}  Search this list", icon::SEARCH)));
+}
+
+/// A choice of a few options shown side by side (the segmented switch), for a value that is
+/// not a mode of the lab, e.g. how a picture fits the screen. Returns true when it changed.
+pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    let chosen = options.iter().position(|(v, _)| v == value);
+    match segmented(ui, true, &labels, chosen) {
+        Some(i) => {
+            *value = options[i].0;
+            true
+        }
+        None => false,
+    }
+}
+
+/// A small action on the dark activity console ("Clear", "Copy all").
+pub fn console_button(ui: &mut Ui, text: &str) -> bool {
+    ui.add(
+        egui::Button::new(RichText::new(text).color(CONSOLE_TEXT).size(text::SMALL))
+            .fill(Color32::from_white_alpha(18))
+            .stroke(Stroke::NONE),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .clicked()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -589,6 +894,7 @@ pub mod icon {
 pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> bool {
     ui.add(egui::Button::new(RichText::new(icon).size(16.0).color(MUTED)).frame(false))
         .on_hover_text(tooltip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
 

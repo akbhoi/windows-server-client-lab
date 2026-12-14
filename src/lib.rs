@@ -241,15 +241,24 @@ pub struct LabApp {
     pub software: Option<SoftwareList>,
     /// The software list as last read or saved.
     pub software_saved: Option<SoftwareList>,
-    /// The allowed-programs lists as last read or saved: folders, tools, Store apps.
-    pub programs_saved: (String, String, bool),
+    /// The allowed-programs lists as last read or saved.
+    pub programs_saved: Option<AllowedPrograms>,
     /// The allowed-programs mode chosen on the page ("Audit" or "Enforce").
     pub programs_mode: &'static str,
     pub software_selected: usize,
     pub software_remove_selected: usize,
+    /// The tab chosen on the Software page (0 install, 1 remove) and the add box of the
+    /// remove list.
+    pub software_tab: usize,
+    pub software_remove_input: String,
     pub programs: Option<AllowedPrograms>,
-    pub programs_allowed_text: String,
-    pub programs_blocked_text: String,
+    /// The tab chosen on the Allowed programs page, and its add box and search.
+    pub programs_tab: usize,
+    pub programs_input: String,
+    pub programs_search: String,
+    /// Built-in entries the lists from an older Lab Manager did not have (software removals,
+    /// program folders); shown as unsaved additions until saved.
+    pub new_builtins: (usize, usize),
     pub allowed_sites: String,
     pub blocked_sites: String,
     pub websites: websites::WebsitesPage,
@@ -339,13 +348,17 @@ impl LabApp {
             progress,
             software: None,
             software_saved: None,
-            programs_saved: (String::new(), String::new(), false),
+            programs_saved: None,
             programs_mode: "Audit",
             software_selected: 0,
             software_remove_selected: 0,
+            software_tab: 0,
+            software_remove_input: String::new(),
             programs: None,
-            programs_allowed_text: String::new(),
-            programs_blocked_text: String::new(),
+            programs_tab: 0,
+            programs_input: String::new(),
+            programs_search: String::new(),
+            new_builtins: (0, 0),
             allowed_sites: String::new(),
             blocked_sites: String::new(),
             websites: websites::WebsitesPage::default(),
@@ -457,7 +470,7 @@ impl LabApp {
         self.software != self.software_saved
             || self.allowed_sites != self.websites.saved.0
             || self.blocked_sites != self.websites.saved.1
-            || tabs::programs_unsaved(self)
+            || tabs::programs_changes(self) > 0
     }
 
     /// True when the settings on screen differ from the saved ones, which the scripts use.
@@ -564,26 +577,32 @@ impl LabApp {
             return;
         }
         let mut errors = Vec::new();
+        self.new_builtins = (0, 0);
         match config::load_json::<SoftwareList>(&dir.join("software.json")) {
             Ok(list) => {
-                self.software_saved = Some(list.clone());
-                self.software = Some(list);
+                // Built-in removals that this list (from an older Lab Manager) lacks are
+                // shown as unsaved additions: nothing on the share changes until Save.
+                let mut shown = list.clone();
+                let missing = config::missing_removals(&list);
+                self.new_builtins.0 = missing.len();
+                shown.remove.extend(missing);
+                self.software_saved = Some(list);
+                self.software = Some(shown);
             }
             Err(e) => errors.push(e),
         }
         match config::load_json::<AllowedPrograms>(&dir.join("allowed-programs.json")) {
             Ok(p) => {
-                self.programs_allowed_text = p.allowed_program_folders.join("\n");
-                self.programs_blocked_text = p.blocked_windows_tools.join("\n");
-                self.programs_saved = (
-                    self.programs_allowed_text.clone(),
-                    self.programs_blocked_text.clone(),
-                    p.block_store_apps,
-                );
-                self.programs = Some(p);
+                let mut shown = p.clone();
+                let missing = config::missing_folder_suggestions(&p);
+                self.new_builtins.1 = missing.len();
+                shown.disabled_program_folders.extend(missing);
+                self.programs_saved = Some(p);
+                self.programs = Some(shown);
             }
             Err(e) => errors.push(e),
         }
+
         match config::read_text(&dir.join("AllowedSites.txt")) {
             Ok(t) => {
                 self.websites.saved.0 = t.clone();
@@ -960,7 +979,7 @@ impl LabApp {
                 } else {
                     "Show all"
                 };
-                if ui.small_button(toggle).clicked() {
+                if theme::console_button(ui, toggle) {
                     self.console_open = !self.console_open;
                 }
                 if !self.console_open {
@@ -977,10 +996,10 @@ impl LabApp {
                     }
                     return;
                 }
-                if ui.small_button("Clear").clicked() {
+                if theme::console_button(ui, "Clear") {
                     self.runner.log.clear();
                 }
-                if ui.small_button("Copy all").clicked() {
+                if theme::console_button(ui, "Copy all") {
                     let text: Vec<&str> = self.runner.log.iter().map(|l| l.text.as_str()).collect();
                     ui.ctx().copy_text(text.join("\n"));
                 }
@@ -1081,7 +1100,7 @@ impl LabApp {
                     theme::Tone::Error,
                     &format!("This cannot be undone. Type {word} to confirm."),
                 );
-                ui.add(egui::TextEdit::singleline(&mut confirm.typed).desired_width(200.0));
+                ui.add(theme::field(&mut confirm.typed, theme::FIELD_SHORT));
             }
             ui.add_space(theme::space::M);
             ui.horizontal(|ui| {

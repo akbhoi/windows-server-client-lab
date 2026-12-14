@@ -10,6 +10,21 @@
     "%PROGRAMFILES%\\Veyon\\*",
     "%PROGRAMFILES%\\WindowsApps\\*"
   ],
+  "DisabledProgramFolders": [
+    "%PROGRAMFILES%\\Python3*\\*",
+    "%PROGRAMFILES%\\Microsoft VS Code\\*",
+    "%PROGRAMFILES%\\Notepad++\\*",
+    "%PROGRAMFILES%\\CodeBlocks\\*",
+    "%PROGRAMFILES%\\BlueJ\\*",
+    "%PROGRAMFILES%\\Arduino IDE\\*",
+    "%PROGRAMFILES%\\Scratch 3\\*",
+    "%PROGRAMFILES%\\GIMP*\\*",
+    "%PROGRAMFILES%\\Inkscape\\*",
+    "%PROGRAMFILES%\\Audacity\\*",
+    "%PROGRAMFILES%\\VideoLAN\\*",
+    "%PROGRAMFILES%\\7-Zip\\*",
+    "%PROGRAMFILES%\\Google\\Chrome\\*"
+  ],
   "BlockedWindowsTools": [
     "%SYSTEM32%\\cmd.exe",
     "%WINDIR%\\SysWOW64\\cmd.exe",
@@ -41,5 +56,6 @@
     "%SYSTEM32%\\ftp.exe",
     "%SYSTEM32%\\wsl.exe"
   ],
+  "DisabledWindowsTools": [],
   "BlockStoreApps": true
 }

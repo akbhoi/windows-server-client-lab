@@ -9,7 +9,7 @@ use crate::runner::{LineKind, TaskKind};
 use crate::tabs::{filter_task, lists_problem};
 use crate::theme::{self, Tone};
 use crate::{config, validate, LabApp};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 
 /// Which of the two lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub struct WebsitesPage {
     search: (String, String),
     /// Show the list as editable text (for pasting many lines) instead of rows.
     as_text: (bool, bool),
+    /// The tab chosen by hand (0 allowed, 1 blocked); None shows the list in use.
+    tab: Option<usize>,
     /// The filter mode was asked from the server in this session.
     pub checked: bool,
 }
@@ -51,17 +53,23 @@ pub struct WebsitesPage {
 /// The section heading that new sites are added under.
 const ADDED_HEADING: &str = "# --- Added in Lab Manager ---";
 
+/// Start of a site that is switched off: a comment for the scripts (they ignore everything
+/// after #), an unticked row on this page.
+const OFF_PREFIX: &str = "# off:";
+
 /// One line of a list file, as the page shows it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Row {
     /// A section heading such as "# --- Khan Academy ---".
     Heading(String),
     /// A site; `name` is the cleaned domain, or the line as typed when it is not valid.
+    /// `on` is false for a site switched off (`# off: example.org`).
     Site {
         line: usize,
         name: String,
         note: String,
         valid: bool,
+        on: bool,
     },
 }
 
@@ -70,8 +78,12 @@ pub enum Row {
 pub fn rows(text: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     for (line, raw) in text.lines().enumerate() {
-        let trimmed = raw.trim();
-        if let Some(comment) = trimmed.strip_prefix('#') {
+        let mut trimmed = raw.trim();
+        let off = trimmed.starts_with(OFF_PREFIX);
+        if off {
+            trimmed = trimmed[OFF_PREFIX.len()..].trim();
+        }
+        if let Some(comment) = trimmed.strip_prefix('#').filter(|_| !off) {
             if comment.contains("---") {
                 let heading = comment.trim().trim_matches('-').trim();
                 if !heading.is_empty() {
@@ -97,14 +109,51 @@ pub fn rows(text: &str) -> Vec<Row> {
             name,
             note,
             valid,
+            on: !off,
         });
     }
     rows
 }
 
-/// The domains in a list.
+/// The domains in a list that are switched on (what the filter uses).
 fn domains(text: &str) -> Vec<String> {
     validate::parse_site_list(text).0
+}
+
+/// The domains in a list that are switched off.
+fn off_domains(text: &str) -> Vec<String> {
+    rows(text)
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Site {
+                name,
+                on: false,
+                valid: true,
+                ..
+            } => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Switches the site on one line (by its number in the file) on or off. The line keeps its
+/// note; a site switched off becomes a comment the scripts skip.
+pub fn set_line_on(text: &mut String, line: usize, on: bool) {
+    let mut out = String::with_capacity(text.len() + OFF_PREFIX.len());
+    for (i, l) in text.lines().enumerate() {
+        let trimmed = l.trim();
+        if i != line {
+            out.push_str(l);
+        } else if on {
+            out.push_str(trimmed.strip_prefix(OFF_PREFIX).unwrap_or(trimmed).trim());
+        } else if trimmed.starts_with(OFF_PREFIX) {
+            out.push_str(trimmed);
+        } else {
+            out.push_str(&format!("{OFF_PREFIX} {trimmed}"));
+        }
+        out.push('\n');
+    }
+    *text = out;
 }
 
 /// What a typed or pasted address becomes in the list, or why it cannot be added.
@@ -127,6 +176,11 @@ pub fn check_new_site(text: &str, input: &str) -> Result<String, String> {
         if name.ends_with(&format!(".{listed}")) {
             return Err(format!("{name} is already covered by {listed}."));
         }
+    }
+    if off_domains(text).contains(&name) {
+        return Err(format!(
+            "{name} is in this list but switched off: tick it below."
+        ));
     }
     Ok(name)
 }
@@ -159,7 +213,7 @@ pub fn remove_line(text: &mut String, line: usize) {
     *text = out;
 }
 
-/// Sites added and removed between two versions of a list.
+/// Sites added, removed or switched on or off between two versions of a list.
 pub fn change_count(saved: &str, now: &str) -> usize {
     let (old, new) = (domains(saved), domains(now));
     old.iter().filter(|d| !new.contains(d)).count()
@@ -237,35 +291,37 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
     ui.add_space(theme::space::M);
     apply_bar(app, ui);
     let mode = current_mode(app);
-    let (main, other) = if mode == "BlockList" {
-        (List::Blocked, List::Allowed)
-    } else {
-        (List::Allowed, List::Blocked)
-    };
-    let in_use = mode == main.mode();
-    let subtitle = if in_use {
-        "In use now."
-    } else {
-        "Used when the allow-list is on."
-    };
-    theme::card(ui, None, main.title(), subtitle, |ui| {
-        list_editor(app, ui, main)
+    let mut tab = app
+        .websites
+        .tab
+        .unwrap_or(usize::from(mode == List::Blocked.mode()));
+    let labels = [List::Allowed, List::Blocked].map(|list| {
+        let used = if mode == list.mode() { ", in use" } else { "" };
+        format!(
+            "{} ({}{used})",
+            list.title(),
+            domains(text_of(app, list)).len()
+        )
     });
-    let other_used = match other {
-        List::Allowed => "used when the allow-list is on",
-        List::Blocked => "used when the block-list is on",
+    if theme::tabs(ui, &labels, &mut tab) {
+        app.websites.tab = Some(tab);
+    }
+    let list = if tab == 1 {
+        List::Blocked
+    } else {
+        List::Allowed
     };
-    let count = domains(text_of(app, other)).len();
-    egui::CollapsingHeader::new(
-        RichText::new(format!("{} ({count}, {other_used})", other.title()))
-            .font(theme::semibold(theme::text::BODY))
-            .color(theme::INK),
-    )
-    .id_salt(("other-list", other.mode()))
-    .show(ui, |ui| {
-        theme::card(ui, None, other.title(), "", |ui| {
-            list_editor(app, ui, other)
-        });
+    let subtitle = match (mode == list.mode(), list) {
+        (true, _) => "In use now. Untick a site to switch it off without deleting it.",
+        (false, List::Allowed) => {
+            "Used when the allow-list is on. Untick a site to switch it off without deleting it."
+        }
+        (false, List::Blocked) => {
+            "Used when the block-list is on. Untick a site to switch it off without deleting it."
+        }
+    };
+    theme::card(ui, None, list.title(), subtitle, |ui| {
+        list_editor(app, ui, list)
     });
 }
 
@@ -379,47 +435,27 @@ fn list_editor(app: &mut LabApp, ui: &mut Ui, list: List) {
     let mut as_text = *as_text;
 
     let check = check_new_site(text_of(app, list), &input);
-    ui.horizontal(|ui| {
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut input)
-                .hint_text("Add a website: paste an address, e.g. https://www.example.org/page")
-                .desired_width(420.0),
-        );
-        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let can_add = check.is_ok();
-        if (theme::primary_button(ui, can_add, &format!("{} Add", theme::icon::ADD))
-            || (enter && can_add))
-            && can_add
-        {
-            if let Ok(name) = &check {
-                add_site(text_of(app, list), name);
-                input.clear();
-                field.request_focus();
-            }
+    let hint_text = match &check {
+        Ok(name) => {
+            format!("Adds {name}, which also covers its sub-sites (www.{name} and others).")
         }
-    });
-    match &check {
-        Ok(name) => theme::hint(
-            ui,
-            &format!("Adds {name}, which also covers its sub-sites (www.{name} and others)."),
-        ),
-        Err(problem) if !problem.is_empty() => {
-            ui.label(
-                RichText::new(problem)
-                    .color(theme::RED)
-                    .size(theme::text::SMALL),
-            );
+        Err(_) => String::new(),
+    };
+    let ok = match &check {
+        Ok(_) => Ok(hint_text.as_str()),
+        Err(problem) => Err(problem.as_str()),
+    };
+    let hint = "Add a website: paste an address, e.g. https://www.example.org/page";
+    if theme::add_box(ui, &mut input, hint, ok) {
+        if let Ok(name) = &check {
+            add_site(text_of(app, list), name);
+            input.clear();
         }
-        Err(_) => {}
     }
     ui.add_space(theme::space::S);
     ui.horizontal(|ui| {
         if !as_text {
-            ui.add(
-                egui::TextEdit::singleline(&mut search)
-                    .hint_text(format!("{}  Search this list", theme::icon::SEARCH))
-                    .desired_width(240.0),
-            );
+            theme::search_box(ui, &mut search);
         }
         ui.checkbox(&mut as_text, "Edit as text");
     });
@@ -427,8 +463,8 @@ fn list_editor(app: &mut LabApp, ui: &mut Ui, list: List) {
     if as_text {
         theme::hint(
             ui,
-            "One domain per line; text after # is a comment. Full addresses are cut down to the \
-             domain when you apply.",
+            "One domain per line; text after # is a comment, and \"# off: example.org\" is a site \
+             switched off. Full addresses are cut down to the domain when you apply.",
         );
         ui.add(
             egui::TextEdit::multiline(text_of(app, list))
@@ -455,11 +491,13 @@ fn editor_fields(page: &mut WebsitesPage, blocked: bool) -> (&mut String, &mut S
     }
 }
 
-/// The rows of one list, grouped under their headings, each site with a remove button.
+/// The rows of one list, grouped under their headings: a tick to switch a site on or off and
+/// a bin to delete it.
 fn site_rows(app: &mut LabApp, ui: &mut Ui, list: List, search: &str) {
     let rows = rows(text_of(app, list));
     let search = search.trim().to_ascii_lowercase();
     let mut remove: Option<usize> = None;
+    let mut switch: Option<(usize, bool)> = None;
     let mut heading: Option<&str> = None;
     let mut shown = 0;
     for row in &rows {
@@ -470,6 +508,7 @@ fn site_rows(app: &mut LabApp, ui: &mut Ui, list: List, search: &str) {
                 name,
                 note,
                 valid,
+                on,
             } => {
                 if !search.is_empty()
                     && !name.contains(&search)
@@ -478,53 +517,32 @@ fn site_rows(app: &mut LabApp, ui: &mut Ui, list: List, search: &str) {
                     continue;
                 }
                 if let Some(text) = heading.take() {
-                    ui.add_space(theme::space::S);
-                    ui.label(
-                        RichText::new(text)
-                            .font(theme::semibold(theme::text::BODY))
-                            .color(theme::MUTED),
-                    );
+                    theme::list_heading(ui, text);
                 }
                 shown += 1;
-                ui.horizontal(|ui| {
-                    let color = if *valid { theme::INK } else { theme::RED };
-                    ui.label(RichText::new(name).monospace().color(color));
-                    if !valid {
-                        ui.label(
-                            RichText::new("not a website address")
-                                .color(theme::RED)
-                                .size(theme::text::SMALL),
-                        );
-                    }
-                    if !note.is_empty() {
-                        ui.label(
-                            RichText::new(note)
-                                .color(theme::MUTED)
-                                .size(theme::text::SMALL),
-                        );
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if locked(app, list, name) {
-                            ui.label(
-                                RichText::new("needed by the lab")
-                                    .color(theme::MUTED)
-                                    .size(theme::text::SMALL),
-                            )
-                            .on_hover_text(
-                                "The lab network itself: removing it stops sign-in, \
-                                     policies and shares on the PCs.",
-                            );
-                        } else if theme::icon_button(
-                            ui,
-                            theme::icon::REMOVE,
-                            &format!("Remove {name} from this list"),
-                        ) {
-                            remove = Some(*line);
-                        }
-                    });
-                });
+                let tip = format!("Delete {name} from this list");
+                let mut value = *on;
+                let response = theme::TickRow {
+                    name,
+                    note,
+                    mono: true,
+                    problem: (!valid).then_some("not a website address"),
+                    locked: locked(app, list, name).then_some("needed by the lab"),
+                    remove: Some(&tip),
+                    ..Default::default()
+                }
+                .show(ui, &mut value);
+                if response.toggled {
+                    switch = Some((*line, value));
+                }
+                if response.removed {
+                    remove = Some(*line);
+                }
             }
         }
+    }
+    if let Some((line, on)) = switch {
+        set_line_on(text_of(app, list), line, on);
     }
     if shown == 0 {
         theme::empty_state(
@@ -542,39 +560,28 @@ fn site_rows(app: &mut LabApp, ui: &mut Ui, list: List, search: &str) {
     }
 }
 
-/// "Apply to the lab", enabled while the lists on screen differ from the saved ones. It is
-/// always there, so the page does not jump when the first change is made.
+/// The page's save bar: "Apply to the lab", enabled while the lists on screen differ from the
+/// saved ones, and "Undo the changes".
 fn apply_bar(app: &mut LabApp, ui: &mut Ui) {
     let allowed_changed = app.allowed_sites != app.websites.saved.0;
     let blocked_changed = app.blocked_sites != app.websites.saved.1;
     let changed = allowed_changed || blocked_changed;
-    let changes = change_count(&app.websites.saved.0, &app.allowed_sites)
-        + change_count(&app.websites.saved.1, &app.blocked_sites);
-    let label = match changes {
-        _ if !changed => "Apply to the lab".to_string(),
-        0 => "Apply to the lab".to_string(),
-        1 => "Apply to the lab (1 change)".to_string(),
-        n => format!("Apply to the lab ({n} changes)"),
+    let changes = match change_count(&app.websites.saved.0, &app.allowed_sites)
+        + change_count(&app.websites.saved.1, &app.blocked_sites)
+    {
+        // Only comments or the order changed: still something to save.
+        0 if changed => 1,
+        n => n,
     };
     let busy = app.runner.is_busy();
-    ui.horizontal(|ui| {
-        if theme::primary_button(ui, changed && !busy, &label) {
-            apply(app, allowed_changed, blocked_changed);
+    match theme::save_bar(ui, "Apply to the lab", changed && !busy, changes) {
+        Some(theme::BarAction::Save) => apply(app, allowed_changed, blocked_changed),
+        Some(theme::BarAction::Undo) => {
+            app.allowed_sites = app.websites.saved.0.clone();
+            app.blocked_sites = app.websites.saved.1.clone();
         }
-        if changed {
-            if theme::button(ui, true, "Undo the changes") {
-                app.allowed_sites = app.websites.saved.0.clone();
-                app.blocked_sites = app.websites.saved.1.clone();
-            }
-            ui.label(
-                RichText::new("Not applied yet: the lab PCs still use the saved lists.")
-                    .color(theme::AMBER),
-            );
-        } else {
-            theme::hint(ui, "No changes to apply.");
-        }
-    });
-    ui.add_space(theme::space::M);
+        None => {}
+    }
 }
 
 /// Saves the lists, then updates the filter only when the list in use changed.
@@ -744,7 +751,8 @@ mod tests {
                 line: 3,
                 name: "lab.internal".into(),
                 note: String::new(),
-                valid: true
+                valid: true,
+                on: true
             }
         );
         assert_eq!(rows[2], Row::Heading("Khan".into()));
@@ -754,7 +762,8 @@ mod tests {
                 line: 6,
                 name: "khanacademy.org".into(),
                 note: "videos".into(),
-                valid: true
+                valid: true,
+                on: true
             }
         );
         assert!(matches!(
@@ -820,6 +829,32 @@ mod tests {
         assert!(!text.contains("khanacademy"));
         assert!(text.contains("lab.internal\n"));
         assert!(text.contains("# --- Khan ---\nbad name here\n"));
+    }
+
+    #[test]
+    fn a_site_switched_off_stays_in_the_list() {
+        let mut text = LIST.to_string();
+        set_line_on(&mut text, 6, false);
+        assert!(text.contains("# off: khanacademy.org  # videos\n"));
+        // The scripts strip everything after #, so the filter no longer sees it.
+        assert!(!domains(&text).contains(&"khanacademy.org".to_string()));
+        assert_eq!(change_count(LIST, &text), 1);
+        assert!(matches!(
+            rows(&text)[3],
+            Row::Site { line: 6, on: false, valid: true, ref name, ref note } if name == "khanacademy.org" && note == "videos"
+        ));
+        assert!(check_new_site(&text, "khanacademy.org")
+            .unwrap_err()
+            .contains("switched off"));
+        // Switched off twice changes nothing; on again restores the line.
+        set_line_on(&mut text, 6, false);
+        assert_eq!(text.matches(OFF_PREFIX).count(), 1);
+        set_line_on(&mut text, 6, true);
+        assert_eq!(text, LIST);
+        // clean_list_text keeps a switched-off site as it is.
+        let mut off = LIST.to_string();
+        set_line_on(&mut off, 3, false);
+        assert!(clean_list_text(&off).contains("\n# off: lab.internal\n"));
     }
 
     #[test]

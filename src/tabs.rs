@@ -2,7 +2,7 @@
 
 use crate::config::{self, AllowedPrograms, AppEntry, LabConfig, RemoveEntry};
 use crate::runner::{ps_quote, LineKind, TaskKind};
-use crate::theme::{self, Tone};
+use crate::theme::{self, BarAction, Tone};
 use crate::validate;
 use crate::{installers, After, LabApp, PcStatus, PendingTask, SettingsText, Tab};
 use eframe::egui::{self, CornerRadius, RichText, Sense, Stroke, Ui, Vec2};
@@ -24,18 +24,14 @@ pub(crate) fn field_label(ui: &mut Ui, label: &str) {
 fn password_field(ui: &mut Ui, label: &str, value: &mut String) {
     ui.horizontal(|ui| {
         field_label(ui, label);
-        ui.add(
-            egui::TextEdit::singleline(value)
-                .password(true)
-                .desired_width(240.0),
-        );
+        ui.add(theme::field(value, theme::FIELD_SHORT).password(true));
     });
 }
 
 fn text_field(ui: &mut Ui, label: &str, value: &mut String, width: f32) {
     ui.horizontal(|ui| {
         field_label(ui, label);
-        ui.add(egui::TextEdit::singleline(value).desired_width(width));
+        ui.add(theme::field(value, width));
     });
 }
 
@@ -194,9 +190,7 @@ fn step_1(app: &mut LabApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 field_label(ui, "Network adapter name:");
                 ui.add(
-                    egui::TextEdit::singleline(&mut app.adapter)
-                        .hint_text("e.g. Ethernet")
-                        .desired_width(180.0),
+                    theme::field(&mut app.adapter, theme::FIELD_SHORT).hint_text("e.g. Ethernet"),
                 );
                 if theme::button(ui, !busy, "List network adapters") {
                     let task = app.script_task(
@@ -422,7 +416,7 @@ fn step_6(app: &mut LabApp, ui: &mut Ui) {
         |ui| {
             ui.horizontal(|ui| {
                 field_label(ui, "MySQL Server installer (.msi):");
-                ui.add(egui::TextEdit::singleline(&mut app.mysql_installer).desired_width(320.0));
+                ui.add(theme::field(&mut app.mysql_installer, theme::FIELD));
                 if theme::button(ui, !busy, "Browse...") {
                     if let Some(path) = installers::pick_installer("MySQL Server installer") {
                         app.mysql_installer = path.to_string_lossy().into_owned();
@@ -479,7 +473,7 @@ fn step_7(app: &mut LabApp, ui: &mut Ui) {
         |ui| {
             ui.horizontal(|ui| {
                 field_label(ui, "Veyon installer (.exe):");
-                ui.add(egui::TextEdit::singleline(&mut app.veyon_installer).desired_width(320.0));
+                ui.add(theme::field(&mut app.veyon_installer, theme::FIELD));
                 if theme::button(ui, !busy, "Browse...") {
                     if let Some(path) = installers::pick_installer("Veyon installer") {
                         app.veyon_installer = path.to_string_lossy().into_owned();
@@ -628,9 +622,12 @@ fn step_9(app: &mut LabApp, ui: &mut Ui) {
             ui.add_space(theme::space::S);
             join_command_box(app, ui);
             ui.add_space(theme::space::XS);
-            egui::CollapsingHeader::new("Name and address of every PC")
-                .id_salt("step9-addresses")
-                .show(ui, |ui| pc_address_grid(app, ui));
+            theme::disclosure(
+                ui,
+                "step9-addresses",
+                "Name and address of every PC",
+                |ui| pc_address_grid(app, ui),
+            );
             outside_ou_box(app, ui);
             theme::hint(
                 ui,
@@ -703,7 +700,7 @@ fn join_command_box(app: &mut LabApp, ui: &mut Ui) {
     );
     ui.horizontal(|ui| {
         ui.label(RichText::new(&command).monospace());
-        if ui.small_button("Copy").clicked() {
+        if theme::button(ui, true, "Copy") {
             ui.ctx().copy_text(command.clone());
             app.note(LineKind::Success, format!("Copied: {command}"));
         }
@@ -1608,7 +1605,7 @@ fn pcs_problems(app: &LabApp, ui: &mut Ui) {
     }
     if !app.pcs.is_empty() {
         let updates = app.pcs.iter().any(|p| !p.update_log.is_empty());
-        egui::CollapsingHeader::new("Last log lines of every PC").show(ui, |ui| {
+        theme::disclosure(ui, "pc-log-lines", "Last log lines of every PC", |ui| {
             egui::Grid::new("pc-log-lines")
                 .striped(true)
                 .num_columns(if updates { 4 } else { 3 })
@@ -1668,33 +1665,44 @@ pub fn software(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Software on the lab PCs",
-        "Each PC checks this list at every start and installs, updates or removes programs from \
+        "Each PC checks these lists at every start and installs, updates or removes programs from \
          the Software share.",
     );
     lists_problem(app, ui);
-    if app.software.is_none() {
+    let Some(list) = app.software.as_ref() else {
         return;
+    };
+    let labels = [
+        format!("Programs to install ({})", list.apps.len()),
+        format!("Programs to remove ({})", list.remove.len()),
+    ];
+    new_builtins_note(ui, app.new_builtins.0, "programs to remove");
+    let changes = software_changes(app);
+    match theme::save_bar(ui, "Save the software list", changes > 0, changes) {
+        Some(BarAction::Save) => save_software(app),
+        Some(BarAction::Undo) => {
+            app.software = app.software_saved.clone();
+            app.new_builtins.0 = 0;
+        }
+        None => {}
     }
-    let mut save = false;
-    theme::two_columns(ui, |ui, column| {
-        if column == 0 {
-            software_lists(app, ui);
-        } else {
-            save = software_details(app, ui);
+    theme::tabs(ui, &labels, &mut app.software_tab);
+    theme::two_columns(ui, |ui, column| match (app.software_tab, column) {
+        (0, 0) => install_list(app, ui),
+        (0, _) => {
+            install_details(app, ui);
             let selected = app.software_selected;
             installers::share_box(app, ui, selected);
         }
+        (_, 0) => remove_list(app, ui),
+        _ => remove_details(app, ui),
     });
-    if save {
-        save_software(app);
-    }
-    ui.add_space(theme::space::XS);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         theme::hint(
             ui,
             "Each PC installs, updates and removes programs at its next restart.",
         );
-        if ui.small_button("Restart PCs on the PCs page").clicked() {
+        if theme::button(ui, true, "Restart PCs on the PCs page") {
             app.switch_tab(Tab::Pcs);
         }
     });
@@ -1703,189 +1711,363 @@ pub fn software(app: &mut LabApp, ui: &mut Ui) {
     rapid_typing(app, ui);
 }
 
-fn software_lists(app: &mut LabApp, ui: &mut Ui) {
+/// Says that built-in entries were added to a list saved by an older Lab Manager.
+fn new_builtins_note(ui: &mut Ui, count: usize, what: &str) {
+    if count == 0 {
+        return;
+    }
+    theme::callout(
+        ui,
+        Tone::Info,
+        &format!(
+            "This version of Lab Manager suggests {count} more {what}. They are in the lists \
+             below but not saved yet: check the ticks, then save to keep them, or undo."
+        ),
+    );
+    ui.add_space(theme::space::S);
+}
+
+/// Changes between the saved software list and the one on the page.
+fn software_changes(app: &LabApp) -> usize {
+    match (&app.software_saved, &app.software) {
+        (Some(saved), Some(now)) => {
+            theme::change_count(&saved.apps, &now.apps)
+                + theme::change_count(&saved.remove, &now.remove)
+        }
+        (None, Some(_)) => 1,
+        _ => 0,
+    }
+}
+
+fn install_list(app: &mut LabApp, ui: &mut Ui) {
     let Some(list) = app.software.as_mut() else {
         return;
     };
-    theme::card(ui, None, "Programs to install, in this order", "", |ui| {
-        for (i, entry) in list.apps.iter().enumerate() {
-            ui.horizontal(|ui| {
-                let (text, fg, bg) = if entry.enabled {
-                    ("on", theme::GREEN, theme::GREEN_SOFT)
-                } else {
-                    ("paused", theme::MUTED, theme::LINE)
+    theme::card(
+        ui,
+        None,
+        "Installed on every PC, in this order",
+        "Untick a program to pause it: the PCs then leave it as it is. Click a row to edit it.",
+        |ui| {
+            for (i, entry) in list.apps.iter_mut().enumerate() {
+                let version = match entry.version.trim() {
+                    "" | "0" => "any version".to_string(),
+                    v => format!("{v} or newer"),
                 };
-                theme::pill(ui, text, fg, bg);
-                if ui
-                    .selectable_label(app.software_selected == i, &entry.name)
-                    .clicked()
-                {
+                let row = theme::TickRow {
+                    name: &entry.name,
+                    note: &version,
+                    selectable: true,
+                    selected: app.software_selected == i,
+                    ..Default::default()
+                }
+                .show(ui, &mut entry.enabled);
+                if row.clicked || row.toggled {
                     app.software_selected = i;
                 }
-            });
-        }
-        ui.add_space(theme::space::XS);
-        ui.horizontal_wrapped(|ui| {
-            if theme::button(ui, true, "Add program") {
-                list.apps.push(AppEntry {
-                    name: "New program".into(),
-                    enabled: false,
-                    version: "0".into(),
-                    ..Default::default()
-                });
-                app.software_selected = list.apps.len() - 1;
             }
-            let i = app.software_selected;
-            let has = i < list.apps.len();
-            if theme::button(ui, has && i > 0, "Move up") {
-                list.apps.swap(i, i - 1);
-                app.software_selected -= 1;
-            }
-            if theme::button(ui, has && i + 1 < list.apps.len(), "Move down") {
-                list.apps.swap(i, i + 1);
-                app.software_selected += 1;
-            }
-            if theme::button(ui, has, "Delete (PCs uninstall it)") {
-                let removed = list.apps.remove(i);
-                // Only a usable name pattern can be uninstalled; a new, never-saved entry has none.
-                let pattern = removed.match_pattern.trim();
-                if !pattern.is_empty()
-                    && pattern != "*"
-                    && !list
-                        .remove
-                        .iter()
-                        .any(|r| r.match_pattern == removed.match_pattern)
-                {
-                    list.remove.push(RemoveEntry {
-                        name: removed.name,
-                        match_pattern: removed.match_pattern,
-                        uninstall_args: String::new(),
+            ui.add_space(theme::space::S);
+            ui.horizontal_wrapped(|ui| {
+                if theme::button(ui, true, &format!("{} Add program", theme::icon::ADD)) {
+                    list.apps.push(AppEntry {
+                        name: installers::NEW_PROGRAM.into(),
+                        enabled: false,
+                        version: "0".into(),
+                        ..Default::default()
                     });
+                    app.software_selected = list.apps.len() - 1;
                 }
-                app.software_selected = i.saturating_sub(1);
-            }
-        });
-        theme::hint(
-            ui,
-            "Deleting a program here also adds it to the Remove list, so the PCs uninstall it.",
-        );
-    });
-
-    theme::card(ui, None, "Programs to remove from the PCs", "", |ui| {
-        let mut delete: Option<usize> = None;
-        for (i, entry) in list.remove.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut entry.name)
-                        .desired_width(130.0)
-                        .hint_text("label"),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut entry.match_pattern)
-                        .desired_width(150.0)
-                        .hint_text("name pattern"),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut entry.uninstall_args)
-                        .desired_width(70.0)
-                        .hint_text("options"),
-                );
-                if ui
-                    .small_button("Keep")
-                    .on_hover_text("Stop removing this program")
-                    .clicked()
-                {
-                    delete = Some(i);
+                let i = app.software_selected;
+                let has = i < list.apps.len();
+                if theme::button(ui, has && i > 0, "Move up") {
+                    list.apps.swap(i, i - 1);
+                    app.software_selected -= 1;
+                }
+                if theme::button(ui, has && i + 1 < list.apps.len(), "Move down") {
+                    list.apps.swap(i, i + 1);
+                    app.software_selected += 1;
+                }
+                if theme::button(ui, has, "Delete (PCs uninstall it)") {
+                    let removed = list.apps.remove(i);
+                    // Only a usable name pattern can be uninstalled; a new, never-saved entry has none.
+                    let pattern = removed.match_pattern.trim();
+                    if !pattern.is_empty()
+                        && pattern != "*"
+                        && !list
+                            .remove
+                            .iter()
+                            .any(|r| r.match_pattern == removed.match_pattern)
+                    {
+                        list.remove.push(RemoveEntry {
+                            name: removed.name,
+                            enabled: true,
+                            match_pattern: removed.match_pattern,
+                            ..Default::default()
+                        });
+                    }
+                    app.software_selected = i.saturating_sub(1);
                 }
             });
-        }
-        if let Some(i) = delete {
-            list.remove.remove(i);
-        }
-        if theme::button(ui, true, "Add a program to remove") {
-            list.remove.push(RemoveEntry::default());
-        }
-    });
+            theme::hint(
+                ui,
+                "Deleting a program here also adds it to Programs to remove, so the PCs uninstall it.",
+            );
+        },
+    );
 }
 
-/// The editor for the selected program. Returns true when "Save" was pressed.
-fn software_details(app: &mut LabApp, ui: &mut Ui) -> bool {
+/// A label and a field in a details grid.
+fn grid_field(ui: &mut Ui, label: &str, value: &mut String, tip: &str) -> egui::Response {
+    ui.label(label);
+    let mut response = ui.add(theme::field(value, theme::FIELD_SHORT + 20.0));
+    if !tip.is_empty() {
+        response = response.on_hover_text(tip);
+    }
+    ui.end_row();
+    response
+}
+
+fn details_grid(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([10.0, 7.0])
+        .min_col_width(170.0)
+        .show(ui, add);
+}
+
+/// The editor for the selected program to install.
+fn install_details(app: &mut LabApp, ui: &mut Ui) {
     let Some(list) = app.software.as_mut() else {
-        return false;
+        return;
     };
-    let mut save = false;
     theme::card(ui, None, "Details", "", |ui| {
-        if let Some(entry) = list.apps.get_mut(app.software_selected) {
-            ui.checkbox(
-                &mut entry.enabled,
-                "Install this program (untick to pause it)",
-            );
-            ui.add_space(theme::space::XS);
-            let row = |ui: &mut Ui, label: &str, value: &mut String, tip: &str| {
-                ui.label(label);
-                let response = ui.add(egui::TextEdit::singleline(value).desired_width(260.0));
-                if !tip.is_empty() {
-                    response.on_hover_text(tip);
-                }
-                ui.end_row();
-            };
-            egui::Grid::new("app-edit")
-                .num_columns(2)
-                .spacing([10.0, 7.0])
-                .min_col_width(170.0)
-                .show(ui, |ui| {
-                    row(ui, "Name", &mut entry.name, "");
-                    row(
-                        ui,
-                        "Lowest version",
-                        &mut entry.version,
-                        "0 = any version. PCs with an older version update at their next restart. Choosing an installer below fills this in.",
-                    );
-                    row(
-                        ui,
-                        "Installer file",
-                        &mut entry.file,
-                        "Path inside the Software share, e.g. Java\\temurin-jdk21.msi",
-                    );
-                });
-            // What only matters when adding a new kind of installer.
-            egui::CollapsingHeader::new("Advanced: how it is installed and recognised")
-                .id_salt("app-edit-advanced")
-                .show(ui, |ui| {
-                    egui::Grid::new("app-edit-advanced-grid")
-                        .num_columns(2)
-                        .spacing([10.0, 7.0])
-                        .min_col_width(170.0)
-                        .show(ui, |ui| {
-                            row(
-                                ui,
-                                "Name in Installed apps",
-                                &mut entry.match_pattern,
-                                "Pattern for the name in Settings > Apps > Installed apps. * = anything.",
-                            );
-                            row(ui, "Silent install options", &mut entry.args, "");
-                            row(ui, "Run afterwards", &mut entry.after_file, "");
-                            row(ui, "with options", &mut entry.after_args, "");
-                        });
-                    theme::hint(
-                        ui,
-                        "{SHARE} = the Software share, {JAVA_HOME} = the Java folder; \
-                         %ProgramFiles% and similar are filled in on each PC.",
-                    );
-                });
-        } else {
+        let Some(entry) = list.apps.get_mut(app.software_selected) else {
             theme::hint(ui, "Select a program on the left to edit it.");
+            return;
+        };
+        details_grid(ui, "app-edit", |ui| {
+            grid_field(ui, "Name", &mut entry.name, "");
+            grid_field(
+                ui,
+                "Lowest version",
+                &mut entry.version,
+                "0 = any version. PCs with an older version update at their next restart. \
+                 Choosing an installer below fills this in.",
+            );
+            grid_field(
+                ui,
+                "Installer file",
+                &mut entry.file,
+                "Path inside the Software share, e.g. Java\\temurin-jdk25.msi",
+            );
+        });
+        // What only matters when adding a new kind of installer.
+        theme::disclosure(
+            ui,
+            "app-edit-advanced",
+            "Advanced: how it is installed and recognised",
+            |ui| {
+                details_grid(ui, "app-edit-advanced-grid", |ui| {
+                    grid_field(
+                        ui,
+                        "Name in Installed apps",
+                        &mut entry.match_pattern,
+                        "Pattern for the name in Settings > Apps > Installed apps. * = anything.",
+                    );
+                    grid_field(ui, "Silent install options", &mut entry.args, "");
+                    grid_field(ui, "Run afterwards", &mut entry.after_file, "");
+                    grid_field(ui, "with options", &mut entry.after_args, "");
+                });
+                theme::hint(
+                    ui,
+                    "{SHARE} = the Software share, {JAVA_HOME} = the Java folder; \
+                     %ProgramFiles% and similar are filled in on each PC.",
+                );
+            },
+        );
+        if entry.match_pattern.contains("Temurin") {
+            theme::hint(
+                ui,
+                "Java: download the Eclipse Temurin JDK .msi for Windows x64 from adoptium.net \
+                 (version 25, LTS), then choose it under \"Installer on the share\".",
+            );
         }
         ui.add_space(theme::space::S);
         theme::callout(
             ui,
             Tone::Info,
-            "New program? Also allow its folder on the Allowed programs page, or students cannot open it.",
+            "New program? Also allow its folder on the Allowed programs page, or students cannot \
+             open it.",
         );
-        ui.add_space(theme::space::S);
-        save = theme::primary_button(ui, true, "Save the software list");
     });
-    save
+}
+
+/// What a name typed into the remove list's add box becomes, or why it cannot be added.
+fn check_new_removal(list: &config::SoftwareList, input: &str) -> Result<String, String> {
+    let name = input.trim();
+    if name.is_empty() {
+        return Err(String::new());
+    }
+    if name.chars().all(|c| c == '*') {
+        return Err("Type a program's name, not only *.".into());
+    }
+    if let Some(r) = list
+        .remove
+        .iter()
+        .find(|r| r.match_pattern.eq_ignore_ascii_case(name))
+    {
+        return Err(format!("{} is already in this list.", r.name));
+    }
+    Ok(format!(
+        "Removes every program called \"{name}\" in Settings > Apps > Installed apps. Use * for \
+         any text, e.g. Adobe Acrobat*."
+    ))
+}
+
+fn remove_list(app: &mut LabApp, ui: &mut Ui) {
+    let Some(list) = app.software.as_mut() else {
+        return;
+    };
+    theme::card(
+        ui,
+        None,
+        "Removed from every PC",
+        "Untick a program to keep it on the PCs without deleting it from this list.",
+        |ui| {
+            let check = check_new_removal(list, &app.software_remove_input);
+            let ok = check.as_deref().map_err(String::as_str);
+            let hint = "Name in Installed apps, e.g. Google Chrome";
+            if theme::add_box(ui, &mut app.software_remove_input, hint, ok) {
+                let name = app.software_remove_input.trim().to_string();
+                list.remove.push(RemoveEntry {
+                    name: name.trim_end_matches('*').trim().to_string(),
+                    enabled: true,
+                    match_pattern: name,
+                    ..Default::default()
+                });
+                app.software_remove_input.clear();
+                app.software_remove_selected = list.remove.len() - 1;
+            }
+            ui.add_space(theme::space::S);
+            let config::SoftwareList { apps, remove } = list;
+            let mut delete = None;
+            for (i, entry) in remove.iter_mut().enumerate() {
+                let conflict = entry.enabled
+                    && apps.iter().any(|a| {
+                        a.enabled
+                            && config::patterns_overlap(&a.match_pattern, &entry.match_pattern)
+                    });
+                let note = if entry.features.is_empty() {
+                    entry.match_pattern.clone()
+                } else {
+                    format!("{}  + Windows features", entry.match_pattern)
+                };
+                let row = theme::TickRow {
+                    name: &entry.name,
+                    note: &note,
+                    selectable: true,
+                    selected: app.software_remove_selected == i,
+                    problem: conflict.then_some("also in Programs to install"),
+                    remove: Some("Delete from this list (the PCs then leave the program alone)"),
+                    ..Default::default()
+                }
+                .show(ui, &mut entry.enabled);
+                if row.clicked || row.toggled {
+                    app.software_remove_selected = i;
+                }
+                if row.removed {
+                    delete = Some(i);
+                }
+            }
+            for entry in remove.iter().filter(|r| !r.enabled) {
+                if let Some(app) = apps.iter().find(|a| {
+                    a.enabled && config::patterns_overlap(&a.match_pattern, &entry.match_pattern)
+                }) {
+                    theme::hint(
+                        ui,
+                        &format!(
+                            "{} can only be ticked once \"{}\" is no longer installed: change or \
+                             untick it in Programs to install first.",
+                            entry.name, app.name
+                        ),
+                    );
+                }
+            }
+            if let Some(i) = delete {
+                remove.remove(i);
+                app.software_remove_selected = app
+                    .software_remove_selected
+                    .min(remove.len().saturating_sub(1));
+            }
+            if remove.is_empty() {
+                theme::empty_state(
+                    ui,
+                    theme::icon::SOFTWARE,
+                    "Nothing is removed from the PCs. Add a program above.",
+                );
+            }
+        },
+    );
+}
+
+/// The editor for the selected program to remove.
+fn remove_details(app: &mut LabApp, ui: &mut Ui) {
+    let Some(list) = app.software.as_mut() else {
+        return;
+    };
+    theme::card(ui, None, "Details", "", |ui| {
+        let Some(entry) = list.remove.get_mut(app.software_remove_selected) else {
+            theme::hint(ui, "Select a program on the left to edit it.");
+            return;
+        };
+        let mut features = entry.features.join(", ");
+        details_grid(ui, "remove-edit", |ui| {
+            grid_field(ui, "Name", &mut entry.name, "");
+            grid_field(
+                ui,
+                "Name in Installed apps",
+                &mut entry.match_pattern,
+                "Pattern for the name in Settings > Apps > Installed apps. * = anything.",
+            );
+            grid_field(
+                ui,
+                "Uninstall options",
+                &mut entry.uninstall_args,
+                "Only for an .exe uninstaller without a silent mode of its own, e.g. \
+                 --force-uninstall for Google Chrome. .msi programs need none.",
+            );
+            if grid_field(
+                ui,
+                "Windows features to turn off",
+                &mut features,
+                "Names as Get-WindowsOptionalFeature shows them, separated by commas.",
+            )
+            .changed()
+            {
+                entry.features = validate::split_list(&features);
+            }
+        });
+        if !entry.features.is_empty() {
+            theme::hint(
+                ui,
+                "The PCs turn these Windows features off once, when they are on; the change \
+                 finishes at the PC's next restart.",
+            );
+        }
+        if entry
+            .features
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case("VirtualMachinePlatform"))
+        {
+            ui.add_space(theme::space::S);
+            theme::callout(
+                ui,
+                Tone::Warning,
+                "VirtualMachinePlatform is also used by Windows Sandbox, Android apps and other \
+                 virtual machines: turning it off stops those too.",
+            );
+        }
+    });
 }
 
 fn software_problem(list: &config::SoftwareList) -> Option<String> {
@@ -1909,16 +2091,34 @@ fn software_problem(list: &config::SoftwareList) -> Option<String> {
     }
     for entry in &list.remove {
         let pattern = entry.match_pattern.trim();
-        if pattern.is_empty() || pattern == "*" {
+        if pattern.is_empty() || pattern.chars().all(|c| c == '*') {
             return Some(
                 "Every program to remove needs a specific name pattern (not empty, not just *). Not saved."
                     .into(),
             );
         }
-        // Installed and removed at every start, forever: refuse the contradiction.
-        if let Some(app) = list.apps.iter().find(|a| a.match_pattern.trim() == pattern) {
+        if entry
+            .features
+            .iter()
+            .any(|f| !validate::is_simple_name(f, 100))
+        {
             return Some(format!(
-                "\"{}\" is in both lists. Remove it from the Remove list to install it again. Not saved.",
+                "\"{}\": a Windows feature name has letters, digits, - and _ only. Not saved.",
+                entry.name
+            ));
+        }
+        if !entry.enabled {
+            continue;
+        }
+        // Installed and removed at every start, forever: refuse the contradiction.
+        if let Some(app) = list
+            .apps
+            .iter()
+            .find(|a| a.enabled && config::patterns_overlap(&a.match_pattern, pattern))
+        {
+            return Some(format!(
+                "\"{}\" would be installed and removed at every start (it is in both lists). \
+                 Untick it in one of them. Not saved.",
                 app.name
             ));
         }
@@ -1938,6 +2138,7 @@ pub(crate) fn save_software(app: &mut LabApp) {
     match config::save_json(&path, list) {
         Ok(()) => {
             app.software_saved = Some(list.clone());
+            app.new_builtins.0 = 0;
             app.note(
                 LineKind::Success,
                 format!(
@@ -1951,13 +2152,42 @@ pub(crate) fn save_software(app: &mut LabApp) {
 }
 
 // ============================================================================ Programs
-/// True when the allowed-programs lists on screen differ from the saved ones.
-pub(crate) fn programs_unsaved(app: &LabApp) -> bool {
-    let store = app.programs.as_ref().is_some_and(|p| p.block_store_apps);
-    app.programs.is_some()
-        && (app.programs_allowed_text != app.programs_saved.0
-            || app.programs_blocked_text != app.programs_saved.1
-            || store != app.programs_saved.2)
+/// The folders and tools as (rule, ticked) pairs in a stable order, for counting changes.
+fn program_rules(p: &AllowedPrograms) -> Vec<(String, bool, bool)> {
+    let mut rules: Vec<(String, bool, bool)> = p
+        .allowed_program_folders
+        .iter()
+        .map(|f| (f.clone(), true, true))
+        .chain(
+            p.disabled_program_folders
+                .iter()
+                .map(|f| (f.clone(), true, false)),
+        )
+        .chain(
+            p.blocked_windows_tools
+                .iter()
+                .map(|t| (t.clone(), false, true)),
+        )
+        .chain(
+            p.disabled_windows_tools
+                .iter()
+                .map(|t| (t.clone(), false, false)),
+        )
+        .collect();
+    rules.sort();
+    rules
+}
+
+/// Changes between the saved allowed-programs lists and the ones on the page.
+pub(crate) fn programs_changes(app: &LabApp) -> usize {
+    match (&app.programs_saved, &app.programs) {
+        (Some(saved), Some(now)) => {
+            theme::change_count(&program_rules(saved), &program_rules(now))
+                + usize::from(saved.block_store_apps != now.block_store_apps)
+        }
+        (None, Some(_)) => 1,
+        _ => 0,
+    }
 }
 
 pub fn programs(app: &mut LabApp, ui: &mut Ui) {
@@ -1969,9 +2199,18 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
          Administrators are never restricted.",
     );
     lists_problem(app, ui);
-    if app.programs.is_none() {
+    let Some(p) = app.programs.as_ref() else {
         return;
-    }
+    };
+    let labels = [
+        format!(
+            "Allowed folders ({} of {})",
+            p.allowed_program_folders.len(),
+            p.allowed_program_folders.len() + p.disabled_program_folders.len()
+        ),
+        format!("Blocked Windows tools ({})", p.blocked_windows_tools.len()),
+        "Store apps".to_string(),
+    ];
     let (tone, mode) = match app.progress.app_locker_mode.as_str() {
         "Enforce" => (
             Tone::Success,
@@ -1997,6 +2236,7 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
         );
         ui.add_space(theme::space::S);
     }
+    new_builtins_note(ui, app.new_builtins.1, "program folders (unticked)");
     ui.horizontal_wrapped(|ui| {
         ui.label("Apply as:");
         let modes = ["Test (only log)", "Block"];
@@ -2004,75 +2244,187 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
         if let Some(i) = theme::segmented(ui, true, &modes, chosen) {
             app.programs_mode = if i == 1 { "Enforce" } else { "Audit" };
         }
-        ui.add_space(theme::space::S);
-        let label = if programs_unsaved(app) {
-            "Save and apply to the lab"
-        } else {
-            "Apply to the lab"
-        };
-        if theme::primary_button(ui, !busy, label) && save_programs(app) {
-            apply_programs(app);
-        }
-        if programs_unsaved(app) && theme::button(ui, true, "Undo the changes") {
-            app.programs_allowed_text = app.programs_saved.0.clone();
-            app.programs_blocked_text = app.programs_saved.1.clone();
-            if let Some(p) = app.programs.as_mut() {
-                p.block_store_apps = app.programs_saved.2;
-            }
-        }
     });
-    ui.add_space(theme::space::XS);
     theme::hint(
         ui,
         "Test first: on a lab PC signed in as admin, Event Viewer > Applications and Services \
          Logs > Microsoft > Windows > AppLocker shows what would be blocked (events 8003 and \
          8022). PCs use new rules after their next restart.",
     );
-    ui.add_space(theme::space::M);
-    theme::two_columns(ui, |ui, column| {
-        if column == 0 {
-            theme::card(
-                ui,
-                None,
-                "Allowed program folders",
-                "One per line. Start with %PROGRAMFILES%\\, which means both Program Files \
-                 folders. * = anything.",
-                |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut app.programs_allowed_text)
-                            .code_editor()
-                            .desired_rows(14)
-                            .desired_width(f32::INFINITY),
-                    );
-                },
-            );
-        } else {
-            blocked_tools_card(ui, &mut app.programs_blocked_text);
+    ui.add_space(theme::space::S);
+    let changes = programs_changes(app);
+    let label = if changes > 0 {
+        "Save and apply to the lab"
+    } else {
+        "Apply to the lab"
+    };
+    match theme::save_bar(ui, label, !busy, changes) {
+        Some(BarAction::Save) => {
+            if save_programs(app) {
+                apply_programs(app);
+            }
         }
-    });
-    if let Some(p) = app.programs.as_mut() {
-        ui.checkbox(
-            &mut p.block_store_apps,
-            "Block Microsoft Store apps (Calculator, Photos, Paint, Notepad, Terminal and others)",
-        );
+        Some(BarAction::Undo) => {
+            app.programs = app.programs_saved.clone();
+            app.new_builtins.1 = 0;
+        }
+        None => {}
+    }
+    theme::tabs(ui, &labels, &mut app.programs_tab);
+    match app.programs_tab {
+        0 => theme::card(
+            ui,
+            None,
+            "Program folders students may open",
+            "Ticked folders are allowed. Untick one to block it again without deleting it. \
+             %PROGRAMFILES% means both Program Files folders; * = anything.",
+            |ui| rule_list(app, ui, true),
+        ),
+        1 => theme::card(
+            ui,
+            None,
+            "Windows tools students may not open",
+            "Ticked tools are blocked. Untick one to let students open it.",
+            |ui| rule_list(app, ui, false),
+        ),
+        _ => theme::card(
+            ui,
+            None,
+            "Microsoft Store apps",
+            "Store apps live outside the allowed folders, so they need a rule of their own.",
+            |ui| {
+                if let Some(p) = app.programs.as_mut() {
+                    theme::TickRow {
+                        name: "Block Microsoft Store apps",
+                        note: "Calculator, Photos, Paint, Notepad, Terminal and others",
+                        ..Default::default()
+                    }
+                    .show(ui, &mut p.block_store_apps);
+                }
+            },
+        ),
     }
 }
 
-fn blocked_tools_card(ui: &mut Ui, text: &mut String) {
-    theme::card(
-        ui,
-        None,
-        "Windows tools students may not open",
-        "One per line, e.g. %SYSTEM32%\\notepad.exe",
-        |ui| {
-            ui.add(
-                egui::TextEdit::multiline(text)
-                    .code_editor()
-                    .desired_rows(14)
-                    .desired_width(f32::INFINITY),
-            );
-        },
-    );
+/// What a path typed into the add box becomes, or why it cannot be added.
+fn check_new_rule(p: &AllowedPrograms, folders: bool, input: &str) -> Result<String, String> {
+    let path = input.trim();
+    if path.is_empty() {
+        return Err(String::new());
+    }
+    if !validate::is_valid_applocker_path(path) {
+        return Err(
+            "Start with %PROGRAMFILES%\\, %WINDIR%\\, %SYSTEM32%\\, %OSDRIVE%\\ or %REMOVABLE%\\ \
+             and name a folder or file."
+                .into(),
+        );
+    }
+    let (on, off) = if folders {
+        (&p.allowed_program_folders, &p.disabled_program_folders)
+    } else {
+        (&p.blocked_windows_tools, &p.disabled_windows_tools)
+    };
+    if on.iter().any(|r| r.eq_ignore_ascii_case(path)) {
+        return Err(format!("{path} is already in this list."));
+    }
+    if off.iter().any(|r| r.eq_ignore_ascii_case(path)) {
+        return Err(format!(
+            "{path} is in this list but unticked: tick it below."
+        ));
+    }
+    Ok(if folders {
+        format!("Students may open the programs in {path}.")
+    } else {
+        format!("Students may not open {path}.")
+    })
+}
+
+/// The allowed folders (`folders`) or the blocked tools, ticked and unticked, in name order.
+fn rule_list(app: &mut LabApp, ui: &mut Ui, folders: bool) {
+    let Some(p) = app.programs.as_mut() else {
+        return;
+    };
+    let check = check_new_rule(p, folders, &app.programs_input);
+    let ok = check.as_deref().map_err(String::as_str);
+    let hint = if folders {
+        "Add a folder, e.g. %PROGRAMFILES%\\GeoGebra\\*"
+    } else {
+        "Add a tool, e.g. %SYSTEM32%\\notepad.exe"
+    };
+    if theme::add_box(ui, &mut app.programs_input, hint, ok) {
+        let path = app.programs_input.trim().to_string();
+        if folders {
+            p.allowed_program_folders.push(path);
+        } else {
+            p.blocked_windows_tools.push(path);
+        }
+        app.programs_input.clear();
+    }
+    ui.add_space(theme::space::S);
+    theme::search_box(ui, &mut app.programs_search);
+    ui.add_space(theme::space::XS);
+    let (on, off) = if folders {
+        (
+            &mut p.allowed_program_folders,
+            &mut p.disabled_program_folders,
+        )
+    } else {
+        (&mut p.blocked_windows_tools, &mut p.disabled_windows_tools)
+    };
+    let mut rows: Vec<(String, bool)> = on
+        .iter()
+        .map(|r| (r.clone(), true))
+        .chain(off.iter().map(|r| (r.clone(), false)))
+        .collect();
+    rows.sort_by_key(|(r, _)| r.to_lowercase());
+    let search = app.programs_search.trim().to_lowercase();
+    let mut shown = 0;
+    let (mut flip, mut delete) = (None, None);
+    for (rule, ticked) in &rows {
+        if !search.is_empty() && !rule.to_lowercase().contains(&search) {
+            continue;
+        }
+        shown += 1;
+        let mut value = *ticked;
+        let row = theme::TickRow {
+            name: rule,
+            mono: true,
+            problem: (!validate::is_valid_applocker_path(rule)).then_some("not a valid rule"),
+            remove: Some("Delete from this list"),
+            ..Default::default()
+        }
+        .show(ui, &mut value);
+        if row.toggled {
+            flip = Some((rule.clone(), value));
+        }
+        if row.removed {
+            delete = Some(rule.clone());
+        }
+    }
+    if let Some((rule, ticked)) = flip {
+        let (from, to) = if ticked {
+            (&mut *off, &mut *on)
+        } else {
+            (&mut *on, &mut *off)
+        };
+        from.retain(|r| r != &rule);
+        to.push(rule);
+    }
+    if let Some(rule) = delete {
+        on.retain(|r| r != &rule);
+        off.retain(|r| r != &rule);
+    }
+    if shown == 0 {
+        theme::empty_state(
+            ui,
+            theme::icon::PROGRAMS,
+            if search.is_empty() {
+                "This list is empty. Add one above."
+            } else {
+                "Nothing in this list matches the search."
+            },
+        );
+    }
 }
 
 /// Writes the rules in the mode chosen on the page; blocking is confirmed first.
@@ -2103,11 +2455,10 @@ fn apply_programs(app: &mut LabApp) {
 }
 
 fn save_programs(app: &mut LabApp) -> bool {
-    let allowed = validate::non_empty_lines(&app.programs_allowed_text);
-    let blocked = validate::non_empty_lines(&app.programs_blocked_text);
-    let bad: Vec<&String> = allowed
-        .iter()
-        .chain(&blocked)
+    let Some(programs) = app.programs.clone() else {
+        return false;
+    };
+    let bad: Vec<&String> = program_rules_iter(&programs)
         .filter(|p| !validate::is_valid_applocker_path(p))
         .collect();
     if !bad.is_empty() {
@@ -2124,32 +2475,20 @@ fn save_programs(app: &mut LabApp) -> bool {
         );
         return false;
     }
-    if allowed.is_empty() {
+    if programs.allowed_program_folders.is_empty() {
         app.note(
             LineKind::Error,
-            "Not saved: at least one allowed program folder is needed.",
+            "Not saved: at least one allowed program folder must be ticked.",
         );
         return false;
     }
-    let block_store = app.programs.as_ref().is_none_or(|p| p.block_store_apps);
-    let programs = AllowedPrograms {
-        allowed_program_folders: allowed,
-        blocked_windows_tools: blocked,
-        block_store_apps: block_store,
-    };
     let path = app.cfg.config_dir().join("allowed-programs.json");
     match config::save_json(&path, &programs) {
         Ok(()) => {
             app.runner
                 .note(LineKind::Info, format!("Saved {}.", path.display()));
-            app.programs_allowed_text = programs.allowed_program_folders.join("\n");
-            app.programs_blocked_text = programs.blocked_windows_tools.join("\n");
-            app.programs_saved = (
-                app.programs_allowed_text.clone(),
-                app.programs_blocked_text.clone(),
-                programs.block_store_apps,
-            );
-            app.programs = Some(programs);
+            app.programs_saved = Some(programs);
+            app.new_builtins.1 = 0;
             true
         }
         Err(e) => {
@@ -2157,6 +2496,15 @@ fn save_programs(app: &mut LabApp) -> bool {
             false
         }
     }
+}
+
+/// Every folder and tool rule in the lists, ticked or not.
+fn program_rules_iter(p: &AllowedPrograms) -> impl Iterator<Item = &String> {
+    p.allowed_program_folders
+        .iter()
+        .chain(&p.disabled_program_folders)
+        .chain(&p.blocked_windows_tools)
+        .chain(&p.disabled_windows_tools)
 }
 
 // ============================================================================ Websites
@@ -2341,7 +2689,7 @@ fn maintenance_updates(app: &mut LabApp, ui: &mut Ui) {
                     task.kind = TaskKind::Query;
                     app.start(task);
                 }
-                if theme::primary_button(ui, !busy, "3. Turn the filter back on") {
+                if theme::button(ui, !busy, "3. Turn the filter back on") {
                     let task = filter_back_on_task(app);
                     app.start(task);
                 }
@@ -2482,7 +2830,7 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
         settings_grid(ui, "settings-network", |ui| {
             settings_row(ui, "Server name", &mut c.server_name);
             ui.label("Server IP address");
-            let ip = ui.add(egui::TextEdit::singleline(&mut c.server_ip).desired_width(360.0));
+            let ip = ui.add(theme::field(&mut c.server_ip, theme::FIELD));
             if ip.changed() {
                 // Same as in the wizard: the router and PC addresses move to the new network.
                 crate::wizard::rebase_network(c, t);
@@ -2517,8 +2865,11 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
             settings_row(ui, "Admin account", &mut c.admin_user);
             settings_row(ui, "Student account", &mut c.student_user);
             settings_row(ui, "Student group", &mut c.student_group);
-            ui.label("Reset the student account at every restart");
-            ui.checkbox(&mut c.reset_student_profile, "");
+            ui.label("");
+            ui.checkbox(
+                &mut c.reset_student_profile,
+                "Reset the student account at every restart",
+            );
             ui.end_row();
         });
     });
@@ -2563,7 +2914,7 @@ pub(crate) fn settings_grid(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 
 pub(crate) fn settings_row(ui: &mut Ui, label: &str, value: &mut String) {
     ui.label(label);
-    ui.add(egui::TextEdit::singleline(value).desired_width(360.0));
+    ui.add(theme::field(value, theme::FIELD));
     ui.end_row();
 }
 
@@ -2648,7 +2999,7 @@ pub fn pc_address_fields(ui: &mut Ui, c: &mut LabConfig, text: &mut SettingsText
         );
         ui.end_row();
         ui.label("First PC address");
-        let first = ui.add(egui::TextEdit::singleline(&mut text.first_pc_ip).desired_width(360.0));
+        let first = ui.add(theme::field(&mut text.first_pc_ip, theme::FIELD));
         if first.changed() {
             if let Some(offset) = first_pc_offset(&c.network_prefix, &text.first_pc_ip) {
                 c.pc_ip_offset = offset;
@@ -2666,51 +3017,49 @@ pub fn pc_address_fields(ui: &mut Ui, c: &mut LabConfig, text: &mut SettingsText
     let changed = (1..=c.pc_count)
         .filter(|&n| c.pc_ip(n) != c.default_pc_ip(n))
         .count();
-    egui::CollapsingHeader::new(format!("Address of each PC ({changed} changed)"))
-        .id_salt("pc-address-table")
-        .show(ui, |ui| {
-            theme::hint(
-                ui,
-                "A PC that has already joined keeps its old address until \"Join this PC\" runs \
+    let title = format!("Address of each PC ({changed} changed)");
+    theme::disclosure(ui, "pc-address-table", &title, |ui| {
+        theme::hint(
+            ui,
+            "A PC that has already joined keeps its old address until \"Join this PC\" runs \
                  on it again.",
-            );
-            egui::Grid::new("pc-address-grid")
-                .num_columns(3 * PCS_PER_ROW as usize)
-                .spacing([8.0, 4.0])
-                .show(ui, |ui| {
-                    for n in 1..=c.pc_count {
-                        let key = n.to_string();
-                        let default = c.default_pc_ip(n);
-                        let mut value = c
-                            .pc_addresses
-                            .get(&key)
-                            .cloned()
-                            .unwrap_or_else(|| default.clone());
-                        ui.label(format!("{}{n:02}", c.pc_prefix));
-                        let field = egui::TextEdit::singleline(&mut value);
-                        if ui.add_sized([130.0, 22.0], field).changed() {
-                            c.pc_addresses.insert(key.clone(), value.clone());
-                        }
-                        if value.trim() != default && c.pc_addresses.contains_key(&key) {
-                            if ui
-                                .small_button("Reset")
-                                .on_hover_text(format!("Back to {default}"))
-                                .clicked()
-                            {
-                                c.pc_addresses.remove(&key);
-                            }
-                        } else {
-                            ui.label("");
-                        }
-                        if n % PCS_PER_ROW == 0 {
-                            ui.end_row();
-                        }
+        );
+        egui::Grid::new("pc-address-grid")
+            .num_columns(3 * PCS_PER_ROW as usize)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                for n in 1..=c.pc_count {
+                    let key = n.to_string();
+                    let default = c.default_pc_ip(n);
+                    let mut value = c
+                        .pc_addresses
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_else(|| default.clone());
+                    ui.label(format!("{}{n:02}", c.pc_prefix));
+                    if ui.add(theme::field(&mut value, 130.0)).changed() {
+                        c.pc_addresses.insert(key.clone(), value.clone());
                     }
-                });
-            if changed > 0 && theme::button(ui, true, "Reset all (one after another)") {
-                c.pc_addresses.clear();
-            }
-        });
+                    if value.trim() != default && c.pc_addresses.contains_key(&key) {
+                        if theme::icon_button(
+                            ui,
+                            theme::icon::REFRESH,
+                            &format!("Back to {default}"),
+                        ) {
+                            c.pc_addresses.remove(&key);
+                        }
+                    } else {
+                        ui.label("");
+                    }
+                    if n % PCS_PER_ROW == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
+        if changed > 0 && theme::button(ui, true, "Reset all (one after another)") {
+            c.pc_addresses.clear();
+        }
+    });
 }
 
 pub(crate) fn settings_problems(app: &LabApp) -> Vec<String> {
@@ -2965,9 +3314,51 @@ mod tests {
         let first = list.apps[0].clone();
         list.remove.push(RemoveEntry {
             name: first.name,
+            enabled: true,
             match_pattern: first.match_pattern,
-            uninstall_args: String::new(),
+            ..Default::default()
         });
         assert!(software_problem(&list).is_some());
+        // Unticked in one list: no contradiction.
+        list.remove.last_mut().unwrap().enabled = false;
+        assert!(software_problem(&list).is_none());
+        // A different pattern for the same program is caught too.
+        let jdk = list
+            .apps
+            .iter()
+            .position(|a| a.name.contains("Java"))
+            .unwrap();
+        list.apps[jdk].match_pattern = "Eclipse Temurin JDK*21*".into();
+        assert!(software_problem(&list).unwrap().contains("Java"));
+        list.apps[jdk].enabled = false;
+        assert!(software_problem(&list).is_none());
+        // Feature names are checked.
+        list.remove[0].features = vec!["Bad name; rm".into()];
+        assert!(software_problem(&list).is_some());
+    }
+
+    #[test]
+    fn program_rules_are_checked_before_adding() {
+        let programs: AllowedPrograms =
+            serde_json::from_str(config::DEFAULT_PROGRAMS_JSON).unwrap();
+        assert!(check_new_rule(&programs, true, "%PROGRAMFILES%\\GeoGebra\\*").is_ok());
+        assert!(check_new_rule(&programs, true, "C:\\Games\\*").is_err());
+        assert!(
+            check_new_rule(&programs, true, "%programfiles%\\libreoffice\\*")
+                .unwrap_err()
+                .contains("already")
+        );
+        let off = programs.disabled_program_folders[0].clone();
+        assert!(check_new_rule(&programs, true, &off)
+            .unwrap_err()
+            .contains("unticked"));
+        // A tick switched off counts as one change, not two.
+        let mut changed = programs.clone();
+        let tool = changed.blocked_windows_tools.remove(0);
+        changed.disabled_windows_tools.push(tool);
+        assert_eq!(
+            theme::change_count(&program_rules(&programs), &program_rules(&changed)),
+            1
+        );
     }
 }

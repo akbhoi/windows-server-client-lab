@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Copies an installer (.msi or .exe) into the Software share and reads its version.
+    Copies an installer (.msi or .exe, or a program's .zip) into the Software share and reads its version.
 
 .DESCRIPTION
     Used by Lab Manager's Software page ("Choose installer file" / "Update"), so installers
@@ -11,7 +11,9 @@
         destination folder (for installers that need files beside them). Nothing is deleted.
       - The installer that was there before is kept in <SoftwareRoot>\Previous\<folder>.
       - Reads the version: ProductVersion and ProductName of an .msi (Windows Installer), or
-        the version information of an .exe.
+        the version information of an .exe. A .zip (e.g. Apache NetBeans, released only as a
+        binary .zip) has no version inside: it is read from the chosen file's name
+        (netbeans-29-bin.zip -> 29).
     The last output line is LABINSTALLER:{json} for Lab Manager.
 
 .EXAMPLE
@@ -72,7 +74,10 @@ function Get-VersionNumber {
 }
 
 function Get-InstallerInfo {
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$SourceName)
+    if ($Path -like '*.zip') {
+        return @{ Kind = 'zip'; Version = (Get-VersionNumber $SourceName); ProductName = '' }
+    }
     if ($Path -like '*.msi') {
         $properties = Get-MsiProperty -Path $Path -Names @('ProductVersion', 'ProductName')
         return @{ Kind = 'msi'; Version = (Get-VersionNumber $properties['ProductVersion']); ProductName = [string]$properties['ProductName'] }
@@ -87,8 +92,9 @@ if (-not (Test-ShareRelativePath $Destination)) {
     throw ('"{0}" is not a path inside the Software share (for example LibreOffice\libreoffice.msi).' -f $Destination)
 }
 if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { throw ('Not found: {0}' -f $Source) }
-if ($Source -notlike '*.msi' -and $Source -notlike '*.exe') { throw 'Choose an .msi or .exe installer.' }
-if ($Destination -notlike '*.msi' -and $Destination -notlike '*.exe') { throw ('{0} must end in .msi or .exe.' -f $Destination) }
+$kinds = '*.msi', '*.exe', '*.zip'
+if (@($kinds | Where-Object { $Source -like $_ }).Count -eq 0) { throw 'Choose an .msi or .exe installer, or a .zip.' }
+if (@($kinds | Where-Object { $Destination -like $_ }).Count -eq 0) { throw ('{0} must end in .msi, .exe or .zip.' -f $Destination) }
 
 $root = [string]$Lab.SoftwareRoot
 if (-not (Test-Path -LiteralPath $root)) { throw ('{0} does not exist. Run setup step 5 first.' -f $root) }
@@ -126,7 +132,7 @@ else {
     (Get-Item -LiteralPath $target).LastWriteTime = Get-Date
 }
 
-$info = Get-InstallerInfo -Path $target
+$info = Get-InstallerInfo -Path $target -SourceName (Split-Path -Leaf $sourceFull)
 $item = Get-Item -LiteralPath $target
 Write-Host ('{0}: version {1}, {2:N1} MB' -f $Destination, $(if ($info.Version) { $info.Version } else { 'unknown' }), ($item.Length / 1MB))
 $result = [ordered]@{

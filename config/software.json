@@ -11,11 +11,11 @@
       "AfterArgs": ""
     },
     {
-      "Name": "Java JDK (Eclipse Temurin 21)",
+      "Name": "Java JDK (Eclipse Temurin 25)",
       "Enabled": true,
-      "Match": "Eclipse Temurin JDK*21*",
+      "Match": "Eclipse Temurin JDK with Hotspot 25.*",
       "Version": "0",
-      "File": "Java\\temurin-jdk21.msi",
+      "File": "Java\\temurin-jdk25.msi",
       "Args": "ADDLOCAL=FeatureMain,FeatureEnvironment,FeatureJarFileRunWith,FeatureJavaHome /qn /norestart",
       "AfterFile": "",
       "AfterArgs": ""
@@ -25,8 +25,8 @@
       "Enabled": true,
       "Match": "Apache NetBeans*",
       "Version": "0",
-      "File": "NetBeans\\netbeans-setup.exe",
-      "Args": "--silent --javahome \"{JAVA_HOME}\"",
+      "File": "NetBeans\\netbeans-bin.zip",
+      "Args": "%ProgramFiles%\\NetBeans",
       "AfterFile": "",
       "AfterArgs": ""
     },
@@ -71,5 +71,33 @@
       "AfterArgs": "authkeys import teacher/public \"{SHARE}\\Veyon\\teacher_public_key.pem\""
     }
   ],
-  "Remove": []
-}
+  "Remove": [
+    {
+      "Name": "Google Chrome",
+      "Enabled": true,
+      "Match": "Google Chrome",
+      "UninstallArgs": "--force-uninstall"
+    },
+    {
+      "Name": "Adobe Acrobat Reader",
+      "Enabled": true,
+      "Match": "Adobe Acrobat*",
+      "UninstallArgs": ""
+    },
+    {
+      "Name": "Java JDK 21 (Eclipse Temurin 21)",
+      "Enabled": true,
+      "Match": "Eclipse Temurin JDK with Hotspot 21.*",
+      "UninstallArgs": ""
+    },
+    {
+      "Name": "WSL (Windows Subsystem for Linux)",
+      "Enabled": true,
+      "Match": "Windows Subsystem for Linux*",
+      "UninstallArgs": "",
+      "Features": [
+        "Microsoft-Windows-Subsystem-Linux",
+        "VirtualMachinePlatform"
+      ]
+    }
+  ]}
