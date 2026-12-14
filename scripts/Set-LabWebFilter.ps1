@@ -6,7 +6,7 @@
 .DESCRIPTION
     Modes:
       AllowList - lab PCs can reach ONLY the sites in AllowedSites.txt (and their sub-sites),
-                  plus the Microsoft Defender update sites ($RequiredSites).
+                  plus the Microsoft Defender and SmartScreen sites ($RequiredSites).
       BlockList - lab PCs can reach everything EXCEPT the sites in BlockedSites.txt.
       Off       - no filtering (use during the maintenance window for Windows Update).
       Show      - shows the current filter, then one line starting with LABFILTER: with the
@@ -39,13 +39,16 @@ if (-not $LabSubnets) { $LabSubnets = @($Lab.FilterSubnets) }
 if ($LabSubnets.Count -eq 0) { throw 'No filter subnets: set FilterSubnets in lab.json.' }
 
 # Always allowed in AllowList mode, also when AllowedSites.txt (the teacher's list) lacks them:
-# Microsoft Defender virus-definition updates and cloud protection, and the Windows Update
-# servers they come from. Source: Microsoft Learn, "Configure and validate Microsoft Defender
-# Antivirus network connections".
+# Microsoft Defender virus-definition updates and cloud protection, the Windows Update servers
+# they come from, and SmartScreen (Windows, Edge, network protection). Sources: Microsoft Learn,
+# "Configure and validate Microsoft Defender Antivirus network connections", "Allow list for
+# Microsoft Edge endpoints" and "Windows 11 connection endpoints".
 $RequiredSites = @(
     'definitionupdates.microsoft.com', 'go.microsoft.com', 'download.microsoft.com',
     'update.microsoft.com', 'delivery.mp.microsoft.com', 'windowsupdate.com',
-    'crl.microsoft.com', 'wdcp.microsoft.com', 'wdcpalt.microsoft.com', 'wd.microsoft.com'
+    'crl.microsoft.com', 'wdcp.microsoft.com', 'wdcpalt.microsoft.com', 'wd.microsoft.com',
+    'smartscreen.microsoft.com', 'smartscreen-prod.microsoft.com', 'urs.microsoft.com',
+    'checkappexec.microsoft.com'
 )
 
 $SubnetName = 'LabPCs'
