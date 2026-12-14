@@ -232,7 +232,9 @@ fn ensure_root(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+// Not under `cargo test`: an unelevated test process (Administrators is deny-only in its token)
+// could not read the folder once it is locked. The app always runs elevated (its manifest).
+#[cfg(all(windows, not(test)))]
 fn lock_down(root: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -262,7 +264,7 @@ fn lock_down(root: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 fn lock_down(_root: &Path) -> Result<(), String> {
     Ok(())
 }
