@@ -156,7 +156,7 @@ try {
                 # whose output depends on the Windows language).
                 $owners = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='explorer.exe'" | ForEach-Object {
                         $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwner
-                        if ($owner.ReturnValue -eq 0 -and $owner.User) { '{0}\{1}' -f $owner.Domain, $owner.User }
+                        if ($owner.ReturnValue -eq 0 -and $owner.User -and $owner.Domain -ne 'NT AUTHORITY') { '{0}\{1}' -f $owner.Domain, $owner.User }
                     } | Sort-Object -Unique)
                 if ($owners.Count -eq 0) {
                     $result.Result = 'NoUser'
@@ -199,6 +199,8 @@ try {
                     }
                     if ($result.Result -ne 'Timeout') {
                         $code = [int64]$info.LastTaskResult
+                        # Read as unsigned, so 0x800704EC compares equal whether it comes back signed or not.
+                        if ($code -lt 0) { $code += 4294967296 }
                         $result.ExitCode = $code
                         if ($code -eq 0) { $result.Result = 'OK' }
                         elseif ($code -eq 267014) { $result.Result = 'Timeout' }   # 0x41306: stopped at the time limit
