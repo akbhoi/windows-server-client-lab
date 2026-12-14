@@ -6,6 +6,7 @@
 //! the scripts with the right arguments.
 
 pub mod config;
+mod custom_scripts;
 mod help;
 mod install;
 mod installers;
@@ -33,6 +34,7 @@ pub enum Tab {
     Programs,
     Websites,
     Wallpaper,
+    CustomScripts,
     Maintenance,
     Settings,
     Help,
@@ -49,6 +51,7 @@ impl Tab {
                 Tab::Programs,
                 Tab::Websites,
                 Tab::Wallpaper,
+                Tab::CustomScripts,
                 Tab::Maintenance,
             ],
         ),
@@ -61,6 +64,7 @@ impl Tab {
             Tab::Programs => theme::icon::PROGRAMS,
             Tab::Websites => theme::icon::WEBSITES,
             Tab::Wallpaper => theme::icon::WALLPAPER,
+            Tab::CustomScripts => theme::icon::CUSTOM_SCRIPTS,
             Tab::Maintenance => theme::icon::MAINTENANCE,
             Tab::Settings => theme::icon::SETTINGS,
             Tab::Help => theme::icon::HELP,
@@ -73,6 +77,7 @@ impl Tab {
             Tab::Programs => "Allowed programs",
             Tab::Websites => "Websites",
             Tab::Wallpaper => "Wallpaper",
+            Tab::CustomScripts => "Custom scripts",
             Tab::Maintenance => "Maintenance",
             Tab::Settings => "Settings",
             Tab::Help => "Help",
@@ -104,6 +109,8 @@ pub enum After {
     WebFilter(&'static str),
     /// The RapidTyping step ran (Invoke-LabSetup.ps1 -Step RapidTyping).
     RapidTyping,
+    /// A custom script was removed: read the scripts folder again.
+    ReloadCustomScripts,
     /// Maintenance turned the web filter off for Windows updates (recorded even when the
     /// task failed afterwards, since the filter may be off by then).
     FilterOffForUpdates,
@@ -278,6 +285,7 @@ pub struct LabApp {
     pub veyon_installer: String,
     pub mysql_seat: u32,
     pub wallpaper: wallpaper::WallpaperPage,
+    pub custom_scripts: custom_scripts::CustomScriptsPage,
     /// Last RapidTyping stage read from the disk, and when (see `tabs::rapid_typing_stage`).
     pub(crate) rapid_typing_cache: Option<(std::time::Instant, tabs::RapidTypingStage)>,
 
@@ -373,6 +381,7 @@ impl LabApp {
             importing: None,
             mysql_seat: 1,
             wallpaper: wallpaper::WallpaperPage::default(),
+            custom_scripts: custom_scripts::CustomScriptsPage::default(),
             rapid_typing_cache: None,
             flash: None,
             console_open: false,
@@ -805,6 +814,10 @@ impl LabApp {
             self.filter_live = None;
             self.save_progress();
         }
+        if after == Some(After::ReloadCustomScripts) {
+            // Also after a failure: part of the folder may be gone.
+            self.custom_scripts.reload();
+        }
         if done.success {
             if let Some(number) = step {
                 self.progress.steps_done.insert(number);
@@ -839,7 +852,7 @@ impl LabApp {
                     self.progress.rapid_typing_protected = file_stamp(&self.cfg.rapid_typing_exe());
                     self.save_progress();
                 }
-                Some(After::FilterOffForUpdates) | None => {}
+                Some(After::FilterOffForUpdates | After::ReloadCustomScripts) | None => {}
             }
         } else if step.is_some() {
             self.wizard.failed_step = step;
@@ -1227,6 +1240,7 @@ impl eframe::App for LabApp {
         self.frames += 1;
         self.handle_finished();
         wallpaper::poll(self, ui.ctx());
+        custom_scripts::poll(self, ui.ctx());
         if self.runner.is_busy() || self.runner.query_busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
@@ -1366,6 +1380,7 @@ impl LabApp {
             Tab::Programs => tabs::programs(self, ui),
             Tab::Websites => websites::page(self, ui),
             Tab::Wallpaper => wallpaper::page(self, ui),
+            Tab::CustomScripts => custom_scripts::page(self, ui),
             Tab::Maintenance => tabs::maintenance(self, ui),
             Tab::Settings => tabs::settings(self, ui),
             Tab::Help => help::page(self, ui),

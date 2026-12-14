@@ -178,6 +178,14 @@ function Get-LabRapidTypingFolder {
     return (Join-Path (Split-Path -Qualifier ([string]$Lab.SoftwareRoot)) '\RapidTyping')
 }
 
+function Get-LabCustomScriptsFolder {
+    # Folder on the server with the teacher's own scripts (Custom scripts page), one subfolder per
+    # script: on the same drive as SoftwareRoot, e.g. D:\LabScripts. Not shared, and only
+    # Administrators and SYSTEM may read it. Same rule as LabConfig::custom_scripts_dir.
+    param([Parameter(Mandatory)]$Lab)
+    return (Join-Path (Split-Path -Qualifier ([string]$Lab.SoftwareRoot)) '\LabScripts')
+}
+
 function Write-LabRemoteError {
     # Prints the errors collected by Invoke-Command -ErrorVariable, one line per PC.
     param($ErrorList)

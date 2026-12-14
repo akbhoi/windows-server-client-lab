@@ -526,6 +526,8 @@ pub struct TickRow<'a> {
     pub locked: Option<&'a str>,
     /// Tooltip of the bin; no bin when None.
     pub remove: Option<&'a str>,
+    /// A plain list of things to choose from (Custom scripts): no tick box, a click selects.
+    pub no_tick: bool,
 }
 
 impl TickRow<'_> {
@@ -555,13 +557,15 @@ impl TickRow<'_> {
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let mut value = *on || self.locked.is_some();
-                    let check = ui.add_enabled(
-                        self.locked.is_none(),
-                        egui::Checkbox::without_text(&mut value),
-                    );
-                    if check.changed() {
-                        *on = value;
-                        out.toggled = true;
+                    if !self.no_tick {
+                        let check = ui.add_enabled(
+                            self.locked.is_none(),
+                            egui::Checkbox::without_text(&mut value),
+                        );
+                        if check.changed() {
+                            *on = value;
+                            out.toggled = true;
+                        }
                     }
                     let color = if self.problem.is_some() {
                         RED
@@ -885,8 +889,8 @@ pub mod icon {
         ARROWS_CLOCKWISE as REFRESH, CHECK_CIRCLE as SUCCESS, DESKTOP as PCS, GEAR as SETTINGS,
         GLOBE as WEBSITES, IMAGE as WALLPAPER, INFO, MAGIC_WAND as WIZARD,
         MAGNIFYING_GLASS as SEARCH, PACKAGE as SOFTWARE, PLUS as ADD, QUESTION as HELP,
-        SHIELD_CHECK as PROGRAMS, TRASH as REMOVE, WARNING, WARNING_CIRCLE as ERROR,
-        WRENCH as MAINTENANCE, X as CLOSE,
+        SHIELD_CHECK as PROGRAMS, TERMINAL_WINDOW as CUSTOM_SCRIPTS, TRASH as REMOVE, WARNING,
+        WARNING_CIRCLE as ERROR, WRENCH as MAINTENANCE, X as CLOSE,
     };
 }
 

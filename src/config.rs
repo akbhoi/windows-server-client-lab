@@ -243,6 +243,10 @@ pub const SCRIPTS: &[(&str, &str)] = &[
         include_str!("../scripts/Set-LabWallpaper.ps1"),
     ),
     (
+        "Invoke-LabCustomScript.ps1",
+        include_str!("../scripts/Invoke-LabCustomScript.ps1"),
+    ),
+    (
         "Install-LabAdGuard.ps1",
         include_str!("../scripts/Install-LabAdGuard.ps1"),
     ),
@@ -370,6 +374,13 @@ impl LabConfig {
     pub fn rapid_typing_dir(&self) -> String {
         let drive = self.software_root.get(..2).unwrap_or("D:");
         format!(r"{drive}\RapidTyping")
+    }
+    /// The teacher's own scripts (Custom scripts page), one folder each: on the same drive as
+    /// the software share but not shared, e.g. `D:\LabScripts`. Same rule as
+    /// Get-LabCustomScriptsFolder in LabCommon.ps1.
+    pub fn custom_scripts_dir(&self) -> PathBuf {
+        let drive = self.software_root.get(..2).unwrap_or("D:");
+        PathBuf::from(format!(r"{drive}\LabScripts"))
     }
     /// RapidTyping.exe in the classroom install; Invoke-LabSetup.ps1 -Step RapidTyping and the
     /// allowed-programs rules look for this file.
@@ -576,6 +587,7 @@ mod tests {
         assert_eq!(cfg.rapid_typing_dir(), r"D:\RapidTyping");
         cfg.software_root = r"E:\Lab\Software".into();
         assert_eq!(cfg.rapid_typing_dir(), r"E:\RapidTyping");
+        assert_eq!(cfg.custom_scripts_dir(), PathBuf::from(r"E:\LabScripts"));
     }
 
     #[test]
