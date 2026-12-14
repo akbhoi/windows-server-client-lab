@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.11.0 — 2026-12-14
+
+- New: Printers page. Share the printer that is plugged into the server by USB with every lab
+  PC: pick the printer (Print to PDF, OneNote, XPS and Fax are left out), share it, and at their
+  next restart the PCs install its driver as SYSTEM and add it for every user, so students never
+  need admin rights. Choose whether it is the students' default printer, stop students printing
+  for a lesson, pause and resume printing, print a test page, and see the print queue with
+  Cancel per document and Cancel all. Stop sharing removes it from the PCs at their next restart.
+  Run step 8 (Group Policy) again for the Point and Print settings. The server's Print Spooler
+  stays on while a printer is shared; two firewall rules limit printing to the lab network.
+- New: Custom scripts page. Type a PowerShell or cmd command, or add your own `.ps1`, `.cmd` or
+  `.bat` script with the files and folders it needs, then run it once on the PCs that are
+  switched on (all of them, or the ones selected on the PCs page), as Administrator or as the
+  signed-in user without admin rights. Each PC's exit code and last output lines are shown; PCs
+  that are off are listed as skipped. Scripts are kept in `D:\LabScripts` (Administrators and
+  SYSTEM only), not in the Software share, and a typed command never appears on a command line.
+- Changed: on the Wallpaper page, **Choose a picture...** opens the Windows Open dialog instead
+  of a typed path. Dropping a file on the window still works. The status line shows the share
+  path the PCs copy the picture from.
+
 ## 1.10.0 — 2026-12-14
 
 - New: tick lists. On the Software, Allowed programs and Websites pages every entry has a tick:
