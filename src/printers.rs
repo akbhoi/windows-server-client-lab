@@ -230,10 +230,16 @@ pub fn finished(app: &mut LabApp, done: &crate::runner::FinishedTask) {
         }
         // A failed task already reported its error.
         Err(_) if !done.success => {}
-        Err(err) => app.note(
-            LineKind::Warning,
-            format!("Could not read the printers on the server: {err}"),
-        ),
+        Err(err) => {
+            // The same answer would come back every 15 s: stop reading until Refresh is pressed.
+            if done.quiet {
+                app.printers.paused = true;
+            }
+            app.note(
+                LineKind::Warning,
+                format!("Could not read the printers on the server: {err}"),
+            );
+        }
     }
 }
 

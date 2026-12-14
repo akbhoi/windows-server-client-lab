@@ -183,7 +183,12 @@ function Write-PrinterState {
         $entry = @($listed | Where-Object { $_.Name -eq $printer.Name }) | Select-Object -First 1
         $jobs = @()
         # Win32_PrintJob names the PC a job came from (HostPrintQueue, e.g. \\LAB-07).
-        $cimJobs = @(Get-CimInstance -ClassName Win32_PrintJob | Where-Object { ([string]$_.Name).Split(',')[0] -eq $printer.Name })
+        # Win32_PrintJob.Name is "<printer>, <job id>"; the printer name itself may hold a comma.
+        $cimJobs = @(Get-CimInstance -ClassName Win32_PrintJob | Where-Object {
+                $jobName = [string]$_.Name
+                $cut = $jobName.LastIndexOf(',')
+                $cut -gt 0 -and $jobName.Substring(0, $cut) -eq $printer.Name
+            })
         foreach ($job in $cimJobs) {
             $submitted = ''
             if ($job.TimeSubmitted) { $submitted = ([datetime]$job.TimeSubmitted).ToString('HH:mm') }
@@ -314,7 +319,14 @@ switch ($Action) {
     'CancelAll' {
         $printer = Get-OnePrinter -PrinterName $Name
         $jobs = @(Get-PrintJob -PrinterName $printer.Name)
-        foreach ($job in $jobs) { Remove-PrintJob -PrinterName $printer.Name -ID $job.Id }
+        foreach ($job in $jobs) {
+            try { Remove-PrintJob -PrinterName $printer.Name -ID $job.Id }
+            catch {
+                # A document that finished printing meanwhile has left the queue: nothing to cancel.
+                $still = @(Get-PrintJob -PrinterName $printer.Name | Where-Object Id -eq $job.Id)
+                if ($still.Count -gt 0) { throw }
+            }
+        }
         Write-Host ('{0} document(s) cancelled on "{1}".' -f $jobs.Count, $printer.Name)
         Write-PrinterState
     }

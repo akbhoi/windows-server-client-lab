@@ -385,9 +385,10 @@ function Get-PrinterConnection {
 }
 
 function Invoke-PrintUi {
+    # /q: no message boxes. The script runs as SYSTEM before sign-in, where nobody could close one.
     param([Parameter(Mandatory)][string]$Arguments)
     $process = Start-Process -FilePath (Join-Path $env:WINDIR 'System32\rundll32.exe') `
-        -ArgumentList ('printui.dll,PrintUIEntry {0}' -f $Arguments) -Wait -PassThru -WindowStyle Hidden
+        -ArgumentList ('printui.dll,PrintUIEntry /q {0}' -f $Arguments) -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne 0) { throw ('printui {0} ended with exit code {1}' -f $Arguments, $process.ExitCode) }
 }
 
