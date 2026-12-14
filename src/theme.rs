@@ -63,10 +63,11 @@ pub mod space {
     pub const L: f32 = 24.0;
 }
 
-/// Corner radii: cards and dialogs, then buttons, fields and tiles.
+/// Corner radii: cards and dialogs, then buttons, fields, tiles and pills.
 pub mod radius {
     pub const CARD: u8 = 12;
     pub const CONTROL: u8 = 8;
+    pub const PILL: u8 = 99;
 }
 
 /// Height of buttons and one-line fields.
@@ -170,9 +171,10 @@ fn light_visuals(v: &mut egui::Visuals) {
 /// so the app looks like the rest of Windows and still runs where those files are missing.
 fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    let dir = std::env::var_os("WINDIR")
-        .map(|w| PathBuf::from(w).join("Fonts"))
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
+    let dir = std::env::var_os("WINDIR").map_or_else(
+        || PathBuf::from(r"C:\Windows\Fonts"),
+        |w| PathBuf::from(w).join("Fonts"),
+    );
     let mut load = |key: &str, files: &[&str]| -> bool {
         let Some(bytes) = files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()) else {
             return false;
@@ -251,12 +253,18 @@ pub fn card(
     ui.add_space(space::M);
 }
 
-/// The frame of a card: white, a thin border, rounded corners.
+/// The frame of a card: white, a thin border, subtle elevation and rounded corners.
 pub fn card_frame() -> Frame {
     Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0, LINE))
         .corner_radius(CornerRadius::same(radius::CARD))
+        .shadow(egui::Shadow {
+            offset: [0, 1],
+            blur: 4,
+            spread: 0,
+            color: Color32::from_black_alpha(10),
+        })
         .inner_margin(Margin::symmetric(20, 18))
 }
 
@@ -282,6 +290,7 @@ fn step_badge(ui: &mut Ui, number: &str) {
 }
 
 /// A button in the given colours; the fill darkens while the pointer is on it.
+/// Disabled buttons step down to a quiet grey surface so they never masquerade as clickable.
 fn styled_button(
     ui: &mut Ui,
     enabled: bool,
@@ -294,23 +303,30 @@ fn styled_button(
     // pressed fill in the same frame the pointer arrives. Not a `ui.scope`: in a wrapping
     // row a scope cannot move to the next line and would squeeze the button.
     let saved = ui.style().clone();
+    let ((bg_idle, bg_hover), text_fg, border) = if enabled {
+        ((fill, hover_fill), fg, stroke)
+    } else {
+        ((SUBTLE, SUBTLE), MUTED, Stroke::new(1.0, LINE))
+    };
     let widgets = &mut ui.style_mut().visuals.widgets;
     for (state, bg) in [
-        (&mut widgets.inactive, fill),
-        (&mut widgets.hovered, hover_fill),
-        (&mut widgets.active, hover_fill),
+        (&mut widgets.noninteractive, bg_idle),
+        (&mut widgets.inactive, bg_idle),
+        (&mut widgets.hovered, bg_hover),
+        (&mut widgets.active, bg_hover),
     ] {
         state.weak_bg_fill = bg;
         state.bg_fill = bg;
-        state.bg_stroke = stroke;
-        state.fg_stroke = Stroke::new(1.0, fg);
+        state.bg_stroke = border;
+        state.fg_stroke = Stroke::new(1.0, text_fg);
     }
-    let button =
-        egui::Button::new(RichText::new(text).color(fg)).min_size(Vec2::new(0.0, CONTROL_HEIGHT));
-    let clicked = ui
-        .add_enabled(enabled, button)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked();
+    let button = egui::Button::new(RichText::new(text).color(text_fg))
+        .min_size(Vec2::new(0.0, CONTROL_HEIGHT));
+    let mut resp = ui.add_enabled(enabled, button);
+    if enabled {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    let clicked = resp.clicked();
     ui.set_style(saved);
     clicked
 }
@@ -354,10 +370,19 @@ pub fn danger_filled_button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
 
 /// A secondary action: white with a grey border.
 pub fn button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
+    button_with_tip(ui, enabled, text, "")
+}
+
+/// A secondary action that explains why it is unavailable when disabled.
+pub fn button_with_tip(ui: &mut Ui, enabled: bool, text: &str, disabled_tip: &str) -> bool {
     let button = egui::Button::new(text).min_size(Vec2::new(0.0, CONTROL_HEIGHT));
-    ui.add_enabled(enabled, button)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    let mut resp = ui.add_enabled(enabled, button);
+    if enabled {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    } else if !disabled_tip.is_empty() {
+        resp = resp.on_disabled_hover_text(disabled_tip);
+    }
+    resp.clicked()
 }
 
 /// Width of a one-line field: `FIELD` for names, addresses and paths, `FIELD_SHORT` for
@@ -457,26 +482,47 @@ pub enum BarAction {
 /// does not jump when the first change is made.
 pub fn save_bar(ui: &mut Ui, label: &str, enabled: bool, changes: usize) -> Option<BarAction> {
     let mut action = None;
-    ui.horizontal_wrapped(|ui| {
-        let label = match changes {
-            0 => label.to_string(),
-            1 => format!("{label} (1 change)"),
-            n => format!("{label} ({n} changes)"),
-        };
-        if primary_button(ui, enabled, &label) {
-            action = Some(BarAction::Save);
-        }
-        if changes > 0 {
-            if button(ui, true, "Undo the changes") {
-                action = Some(BarAction::Undo);
-            }
-            ui.label(
-                RichText::new("Not saved yet: the lab PCs still use the saved list.").color(AMBER),
-            );
-        } else {
-            hint(ui, "No unsaved changes.");
-        }
-    });
+    let (bg, border) = if changes > 0 {
+        (AMBER_SOFT, AMBER.gamma_multiply(0.35))
+    } else {
+        (CARD, LINE)
+    };
+    Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(radius::CARD))
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let button_label = match changes {
+                    0 => label.to_string(),
+                    1 => format!("{label} (1 change)"),
+                    n => format!("{label} ({n} changes)"),
+                };
+                if primary_button(ui, enabled, &button_label) {
+                    action = Some(BarAction::Save);
+                }
+                if changes > 0 {
+                    if button(ui, true, "Undo the changes") {
+                        action = Some(BarAction::Undo);
+                    }
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  Not saved yet: the lab PCs still use the saved list.",
+                            icon::WARNING
+                        ))
+                        .color(AMBER),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(format!("{}  No unsaved changes.", icon::SUCCESS))
+                            .color(MUTED)
+                            .size(text::SMALL),
+                    );
+                }
+            });
+        });
     ui.add_space(space::M);
     action
 }
@@ -510,6 +556,7 @@ pub struct RowResponse {
 /// is not used, so it can be ticked again later without typing it again. The same row is used
 /// on the Software, Allowed programs and Websites pages.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct TickRow<'a> {
     pub name: &'a str,
     /// Muted text after the name.
@@ -545,6 +592,14 @@ impl TickRow<'_> {
         };
         ui.painter()
             .rect_filled(rect, CornerRadius::same(radius::CONTROL), fill);
+        if self.selected {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(radius::CONTROL),
+                Stroke::new(1.0, ACCENT.gamma_multiply(0.35)),
+                egui::StrokeKind::Inside,
+            );
+        }
         let inner = rect.shrink2(Vec2::new(space::S, 0.0));
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         ui.scope_builder(
@@ -595,7 +650,7 @@ impl TickRow<'_> {
             },
         );
         let row = row.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if row.clicked() {
+        if row.clicked() && !out.toggled && !out.removed {
             if self.selectable {
                 out.clicked = true;
             } else if self.locked.is_none() {
@@ -709,7 +764,7 @@ pub fn callout(ui: &mut Ui, tone: Tone, text: &str) {
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 ui.label(RichText::new(tone.icon()).size(17.0).color(fg));
                 ui.add(egui::Label::new(RichText::new(text).color(fg)).wrap());
@@ -785,8 +840,8 @@ pub fn app_mark(ui: &mut Ui, title: &str, subtitle: &str) {
     });
 }
 
-/// Paints one row of the sidebar or the wizard rail: a tinted pill when chosen, a light
-/// grey one under the pointer.
+/// Paints one row of the sidebar or the wizard rail: a tinted pill with a crisp left accent
+/// bar when chosen, or a quiet grey hover pill under the pointer.
 pub fn paint_nav_row(painter: &egui::Painter, rect: egui::Rect, selected: bool, hovered: bool) {
     let fill = if selected {
         ACCENT_SOFT
@@ -796,6 +851,13 @@ pub fn paint_nav_row(painter: &egui::Painter, rect: egui::Rect, selected: bool, 
         return;
     };
     painter.rect_filled(rect, CornerRadius::same(radius::CONTROL), fill);
+    if selected {
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 2.0, rect.top() + 7.0),
+            egui::pos2(rect.left() + 5.0, rect.bottom() - 7.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
+    }
 }
 
 /// A round mark: a green tick when done, an empty ring when not.
@@ -851,6 +913,7 @@ pub fn hint(ui: &mut Ui, text: &str) {
 /// A turning arc that shows something is running. Unlike `ui.spinner()`, it does not ask
 /// for a new frame itself: the app repaints 4 times a second while a task runs, which keeps
 /// the software renderer of a server without a graphics driver from drawing 60 frames a second.
+#[allow(clippy::cast_possible_truncation)]
 pub fn busy_mark(ui: &mut Ui, color: Color32) {
     let size = 14.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
@@ -886,11 +949,13 @@ pub fn toast_frame(ui: &mut Ui, tone: Tone, add: impl FnOnce(&mut Ui)) {
 /// The icons the app uses (Phosphor regular).
 pub mod icon {
     pub use egui_phosphor::regular::{
-        ARROWS_CLOCKWISE as REFRESH, CHECK_CIRCLE as SUCCESS, DESKTOP as PCS, GEAR as SETTINGS,
-        GLOBE as WEBSITES, IMAGE as WALLPAPER, INFO, MAGIC_WAND as WIZARD,
-        MAGNIFYING_GLASS as SEARCH, PACKAGE as SOFTWARE, PLUS as ADD, PRINTER as PRINTERS,
-        QUESTION as HELP, SHIELD_CHECK as PROGRAMS, TERMINAL_WINDOW as CUSTOM_SCRIPTS,
-        TRASH as REMOVE, WARNING, WARNING_CIRCLE as ERROR, WRENCH as MAINTENANCE, X as CLOSE,
+        ARROWS_CLOCKWISE as REFRESH, ARROW_LEFT as BACK, ARROW_RIGHT as NEXT, CHECK,
+        CHECK_CIRCLE as SUCCESS, COPY, DESKTOP as PCS, FILE_TEXT as LOG, FOLDER_OPEN as FOLDER,
+        GEAR as SETTINGS, GLOBE as WEBSITES, IMAGE as WALLPAPER, INFO, KEY, LOCK,
+        MAGIC_WAND as WIZARD, MAGNIFYING_GLASS as SEARCH, PACKAGE as SOFTWARE, PLUS as ADD, POWER,
+        PRINTER as PRINTERS, QUESTION as HELP, SHIELD_CHECK as PROGRAMS, SIGN_OUT,
+        TERMINAL_WINDOW as CUSTOM_SCRIPTS, TRASH as REMOVE, UPLOAD_SIMPLE as UPLOAD, USERS,
+        WARNING, WARNING_CIRCLE as ERROR, WRENCH as MAINTENANCE, X as CLOSE,
     };
 }
 
@@ -904,12 +969,19 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> bool {
 
 /// A quiet message where a list or result would be: nothing there yet, and what to do.
 pub fn empty_state(ui: &mut Ui, icon: &str, text: &str) {
-    ui.add_space(space::S);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(icon).size(20.0).color(MUTED));
-        ui.label(RichText::new(text).color(MUTED));
-    });
-    ui.add_space(space::S);
+    Frame::new()
+        .fill(SUBTLE)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(radius::CONTROL))
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(RichText::new(icon).size(19.0).color(MUTED));
+                ui.add(egui::Label::new(RichText::new(text).color(MUTED)).wrap());
+            });
+        });
 }
 
 /// Two cards side by side on a wide page, one under the other on a narrow one (below
@@ -930,12 +1002,14 @@ pub fn two_columns(ui: &mut Ui, mut add: impl FnMut(&mut Ui, usize)) {
 /// Page width from which two columns fit.
 pub const TWO_COLUMNS: f32 = 900.0;
 
-/// A result toast with a close button (x). Returns true when it was closed.
+/// A result toast with an icon and a close button (x). Returns true when it was closed.
 pub fn toast(ui: &mut Ui, tone: Tone, text: &str) -> bool {
     let (_, fg) = tone.colors();
     let mut closed = false;
     toast_frame(ui, tone, |ui| {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(RichText::new(tone.icon()).size(16.0).color(fg));
             ui.add(egui::Label::new(RichText::new(text).color(fg)).wrap());
             if icon_button(ui, icon::CLOSE, "Close") {
                 closed = true;
@@ -983,8 +1057,12 @@ pub fn segmented(
                         })
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(radius::CONTROL))
-                        .min_size(Vec2::new(104.0, CONTROL_HEIGHT - 8.0));
-                    if ui.add_enabled(enabled || selected, button).clicked() && !selected {
+                        .min_size(Vec2::new(84.0, CONTROL_HEIGHT - 8.0));
+                    let mut resp = ui.add_enabled(enabled || selected, button);
+                    if enabled && !selected {
+                        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() && !selected {
                         clicked = Some(i);
                     }
                 }

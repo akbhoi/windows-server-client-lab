@@ -238,11 +238,11 @@ pub fn choose_and_import(app: &mut LabApp, index: usize, with_folder: bool) {
 /// Fills the entry in from what the import found. Returns the messages for the output panel.
 pub fn apply(entry: &mut AppEntry, imported: &Imported) -> Vec<(LineKind, String)> {
     let mut notes = Vec::new();
-    entry.file = imported.file.clone();
+    entry.file.clone_from(&imported.file);
     let product = base_name(&imported.product_name);
     let is_new = entry.name.trim().is_empty() || entry.name == NEW_PROGRAM;
     if is_new && !product.is_empty() {
-        entry.name = product.clone();
+        entry.name.clone_from(&product);
     }
     if entry.match_pattern.trim().is_empty() && !product.is_empty() {
         entry.match_pattern = format!("{product}*");
@@ -273,7 +273,7 @@ pub fn apply(entry: &mut AppEntry, imported: &Imported) -> Vec<(LineKind, String
             ),
         ));
     } else {
-        entry.version = imported.version.clone();
+        entry.version.clone_from(&imported.version);
         notes.push((
             LineKind::Success,
             format!(
@@ -317,7 +317,7 @@ pub fn apply(entry: &mut AppEntry, imported: &Imported) -> Vec<(LineKind, String
 }
 
 /// Called when Import-LabInstaller.ps1 has finished successfully.
-pub fn finished(app: &mut LabApp, target: ImportTarget, output: &[String]) {
+pub fn finished(app: &mut LabApp, target: &ImportTarget, output: &[String]) {
     let imported = match parse_result(output) {
         Ok(imported) => imported,
         Err(e) => {
@@ -358,6 +358,7 @@ pub fn finished(app: &mut LabApp, target: ImportTarget, output: &[String]) {
 }
 
 /// One line about the installer on the share: whether it is there, its size and age.
+#[allow(clippy::cast_precision_loss)]
 pub fn file_state(root: &str, file: &str) -> (bool, String) {
     if file.trim().is_empty() {
         return (false, "No installer chosen yet.".into());
@@ -391,13 +392,16 @@ pub fn share_box(app: &mut LabApp, ui: &mut Ui, index: usize) {
     let busy = app.runner.is_busy();
     let (one, folder) = if present {
         (
-            "Update: choose the new installer...",
-            "Update with its folder...",
+            format!(
+                "{} Update: choose the new installer...",
+                theme::icon::UPLOAD
+            ),
+            format!("{} Update with its folder...", theme::icon::FOLDER),
         )
     } else {
         (
-            "Choose the installer file...",
-            "Choose it with its folder...",
+            format!("{} Choose the installer file...", theme::icon::UPLOAD),
+            format!("{} Choose it with its folder...", theme::icon::FOLDER),
         )
     };
     let mut clicked = None;
@@ -406,10 +410,10 @@ pub fn share_box(app: &mut LabApp, ui: &mut Ui, index: usize) {
         theme::status_line(ui, present, &text);
         ui.add_space(theme::space::XS);
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, !busy, one) {
+            if theme::primary_button(ui, !busy, &one) {
                 clicked = Some(false);
             }
-            if theme::button(ui, !busy, folder) {
+            if theme::button(ui, !busy, &folder) {
                 clicked = Some(true);
             }
         });

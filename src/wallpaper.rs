@@ -212,6 +212,7 @@ fn load_preview(app: &mut LabApp, path: PathBuf) {
 }
 
 /// Reads a picture and makes the small preview image of it.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn read_preview(path: &Path) -> Result<(egui::ColorImage, u32, u32), String> {
     let picture = image::open(path).map_err(|e| {
         format!(
@@ -232,7 +233,6 @@ fn read_preview(path: &Path) -> Result<(egui::ColorImage, u32, u32), String> {
 }
 
 pub fn page(app: &mut LabApp, ui: &mut Ui) {
-    let busy = app.runner.is_busy();
     theme::page_header(
         ui,
         "Wallpaper",
@@ -261,7 +261,11 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         );
         return;
     }
+    choose_picture_card(app, ui);
+    wallpaper_actions(app, ui);
+}
 
+fn choose_picture_card(app: &mut LabApp, ui: &mut Ui) {
     theme::card(
         ui,
         None,
@@ -272,7 +276,8 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         |ui| {
             ui.horizontal_wrapped(|ui| {
                 let idle = app.wallpaper.job.is_none();
-                if theme::button(ui, idle, "Choose a picture...") {
+                let label = format!("{} Choose a picture...", theme::icon::WALLPAPER);
+                if theme::button(ui, idle, &label) {
                     if let Some(path) = pick_picture() {
                         load_preview(app, path);
                     }
@@ -293,7 +298,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
                     ui.add(
                         egui::Image::new(&preview.texture)
                             .max_size(PREVIEW)
-                            .corner_radius(4.0),
+                            .corner_radius(6.0),
                     );
                     theme::hint(
                         ui,
@@ -310,7 +315,10 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             });
         },
     );
+}
 
+fn wallpaper_actions(app: &mut LabApp, ui: &mut Ui) {
+    let busy = app.runner.is_busy();
     let shared = shared_file(&app.cfg);
     let is_set = shared.is_file();
     ui.add_space(theme::space::XS);

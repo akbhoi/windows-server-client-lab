@@ -141,10 +141,7 @@ pub fn wrap_script(body: &str) -> String {
 
 /// `-EncodedCommand` expects Base64 of the UTF-16LE script text.
 pub fn encode_command(script: &str) -> String {
-    let bytes: Vec<u8> = script
-        .encode_utf16()
-        .flat_map(|unit| unit.to_le_bytes())
-        .collect();
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
@@ -508,11 +505,11 @@ impl Runner {
     }
 
     pub fn note(&mut self, kind: LineKind, text: impl Into<String>) {
+        const MAX_LINES: usize = 5000;
         self.log.push(LogLine {
             kind,
             text: text.into(),
         });
-        const MAX_LINES: usize = 5000;
         if self.log.len() > MAX_LINES {
             let excess = self.log.len() - MAX_LINES;
             self.log.drain(..excess);
@@ -656,10 +653,10 @@ impl Runner {
 /// PowerShell starting and loading modules before the script printed anything.
 fn timing_text(total: Duration, first_output: Option<Duration>) -> String {
     let total = format!("{} s", total.as_secs());
-    match first_output {
-        Some(first) => format!("{total}, first output after {:.1} s", first.as_secs_f32()),
-        None => format!("{total}, no output"),
-    }
+    first_output.map_or_else(
+        || format!("{total}, no output"),
+        |first| format!("{total}, first output after {:.1} s", first.as_secs_f32()),
+    )
 }
 
 #[cfg(test)]

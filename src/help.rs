@@ -3,7 +3,6 @@
 //! questions that point to the right page.
 
 use crate::config;
-use crate::runner::LineKind;
 use crate::theme::{self, Tone};
 use crate::{LabApp, Tab};
 use eframe::egui::{self, Ui};
@@ -18,20 +17,6 @@ fn install_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
-}
-
-/// Opens a file with its usual program, or a folder in File Explorer.
-fn open(app: &mut LabApp, path: &Path) {
-    if !path.exists() {
-        app.note(LineKind::Error, format!("{} is missing.", path.display()));
-        return;
-    }
-    if let Err(e) = std::process::Command::new("explorer.exe").arg(path).spawn() {
-        app.note(
-            LineKind::Error,
-            format!("Could not open {}: {e}", path.display()),
-        );
-    }
 }
 
 /// Everyday questions: (question, answer, page that does it).
@@ -102,10 +87,17 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         "The setup guide, the scripts that do the work, and quick answers to everyday questions.",
     );
     let dir = install_dir().unwrap_or_default();
-    let docs = dir.join("Docs");
-    let scripts = dir.join("Scripts");
-    let have_docs = docs.join(GUIDE_PDF).is_file();
+    guide_card(app, ui, &dir.join("Docs"));
+    ui.add_space(theme::space::S);
+    how_to_card(app, ui);
+    ui.add_space(theme::space::S);
+    files_card(app, ui, &dir);
+    ui.add_space(theme::space::S);
+    troubleshooting_card(app, ui);
+}
 
+fn guide_card(app: &mut LabApp, ui: &mut Ui, docs: &Path) {
+    let have_docs = docs.join(GUIDE_PDF).is_file();
     theme::card(
         ui,
         None,
@@ -136,32 +128,53 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
                 }
             });
             if let Some(path) = target {
-                open(app, &path);
+                crate::tabs::open_path(app, &path);
             }
         },
     );
-    ui.add_space(theme::space::S);
+}
 
-    theme::card(ui, None, "How do I...", "", |ui| {
-        let mut go = None;
-        for (question, answer, tab) in how_to(&app.cfg.software_root) {
-            ui.add_space(theme::space::S);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(question).strong());
-                if let Some(tab) = tab {
-                    if crate::theme::button(ui, true, "Go there") {
-                        go = Some(tab);
-                    }
+fn how_to_card(app: &mut LabApp, ui: &mut Ui) {
+    theme::card(
+        ui,
+        None,
+        "How do I...",
+        "Short answers to everyday tasks, with a button that opens the right page.",
+        |ui| {
+            let mut go = None;
+            let items = how_to(&app.cfg.software_root);
+            let go_label = format!("Go there {}", theme::icon::NEXT);
+            for (idx, (question, answer, tab)) in items.into_iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(theme::space::XS);
+                    ui.separator();
+                    ui.add_space(theme::space::XS);
                 }
-            });
-            theme::hint(ui, &answer);
-        }
-        if let Some(tab) = go {
-            app.show_tab(tab);
-        }
-    });
-    ui.add_space(theme::space::S);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(question)
+                            .font(theme::semibold(theme::text::BODY))
+                            .color(theme::INK),
+                    );
+                    if let Some(tab) = tab {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::button(ui, true, &go_label) {
+                                go = Some(tab);
+                            }
+                        });
+                    }
+                });
+                theme::hint(ui, &answer);
+            }
+            if let Some(tab) = go {
+                app.show_tab(tab);
+            }
+        },
+    );
+}
 
+fn files_card(app: &mut LabApp, ui: &mut Ui, dir: &Path) {
+    let scripts = dir.join("Scripts");
     theme::card(
         ui,
         None,
@@ -171,18 +184,21 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         |ui| {
             let mut target = None;
             ui.horizontal_wrapped(|ui| {
-                if theme::button(ui, scripts.is_dir(), "Open the scripts folder") {
+                let scripts_label = format!("{} Open the scripts folder", theme::icon::FOLDER);
+                if theme::button(ui, scripts.is_dir(), &scripts_label) {
                     target = Some(scripts.clone());
                 }
-                if theme::button(ui, true, "Open the Software share") {
+                let share_label = format!("{} Open the Software share", theme::icon::FOLDER);
+                if theme::button(ui, true, &share_label) {
                     target = Some(PathBuf::from(&app.cfg.software_root));
                 }
-                if theme::button(ui, true, "Open the settings folder") {
+                let cfg_label = format!("{} Open the settings folder", theme::icon::FOLDER);
+                if theme::button(ui, true, &cfg_label) {
                     target = config::app_settings_path().parent().map(Path::to_path_buf);
                 }
             });
             if let Some(path) = target {
-                open(app, &path);
+                crate::tabs::open_path(app, &path);
             }
             theme::hint(
                 ui,
@@ -194,8 +210,9 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             );
         },
     );
-    ui.add_space(theme::space::S);
+}
 
+fn troubleshooting_card(app: &mut LabApp, ui: &mut Ui) {
     theme::card(
         ui,
         None,
@@ -204,11 +221,16 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
          here if a file on the share was deleted or changed by hand.",
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                if theme::button(ui, true, "Copy scripts and settings to the share again") {
+                let copy_label = format!(
+                    "{} Copy scripts and settings to the share again",
+                    theme::icon::REFRESH
+                );
+                if theme::button(ui, true, &copy_label) {
                     app.deploy_to_share();
                     app.reload_lists();
                 }
-                if theme::button(ui, true, "Open the logs folder") {
+                let logs_label = format!("{} Open the logs folder", theme::icon::FOLDER);
+                if theme::button(ui, true, &logs_label) {
                     let path = app.cfg.log_root.clone();
                     crate::tabs::open_in_explorer(app, &path);
                 }

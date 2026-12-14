@@ -107,6 +107,11 @@ impl CustomScriptsPage {
     pub fn reload(&mut self) {
         self.list = None;
     }
+
+    /// Pre-loads a known script list (used by headless UI tests).
+    pub fn set_scripts(&mut self, scripts: Vec<CustomScript>) {
+        self.list = Some(Ok(scripts));
+    }
 }
 
 /// A script name the PCs and the server script accept: 1 to 60 letters, digits, spaces, dots,
@@ -437,17 +442,19 @@ pub fn remove_file(root: &Path, name: &str, relative: &str) -> Result<(), String
 /// The arguments of Invoke-LabCustomScript.ps1: `what` (`-Name '...'` or `-Shell ...`), how,
 /// and on which PCs (empty = all lab PCs).
 pub fn run_args(what: &str, run_as: RunAs, names: &[String]) -> String {
+    use std::fmt::Write as _;
     let mut args = format!(
         "{what} -As {} -TimeoutMinutes {TIMEOUT_MINUTES}",
         run_as.arg()
     );
     if !names.is_empty() {
         let quoted: Vec<String> = names.iter().map(|n| ps_quote(n)).collect();
-        args.push_str(&format!(" -ComputerName {}", quoted.join(",")));
+        let _ = write!(args, " -ComputerName {}", quoted.join(","));
     }
     args
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn size_text(bytes: u64) -> String {
     match bytes {
         b if b >= 1024 * 1024 => format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)),
@@ -562,7 +569,21 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         app.custom_scripts.selected = scripts.first().map(|s| s.name.clone());
     }
     let idle = app.custom_scripts.job.is_none();
+    scripts_card(app, ui, &root, &scripts, idle);
 
+    let selected = app
+        .custom_scripts
+        .selected
+        .as_ref()
+        .and_then(|s| scripts.iter().find(|c| &c.name == s))
+        .cloned();
+    if let Some(script) = selected {
+        files_card(app, ui, &script, idle);
+        run_card(app, ui, &script);
+    }
+}
+
+fn scripts_card(app: &mut LabApp, ui: &mut Ui, root: &Path, scripts: &[CustomScript], idle: bool) {
     theme::card(
         ui,
         None,
@@ -577,7 +598,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             if scripts.is_empty() {
                 theme::empty_state(ui, theme::icon::CUSTOM_SCRIPTS, "No scripts yet.");
             }
-            for script in &scripts {
+            for script in scripts {
                 let note = match &script.main {
                     Some(main) => match script.files.len() {
                         0 => main.clone(),
@@ -615,16 +636,9 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
                         });
                     }
                 }
-                if theme::button(ui, root.is_dir(), "Open the folder") {
-                    if let Err(e) = std::process::Command::new("explorer.exe")
-                        .arg(&root)
-                        .spawn()
-                    {
-                        app.note(
-                            LineKind::Error,
-                            format!("Could not open {}: {e}", root.display()),
-                        );
-                    }
+                let open_label = format!("{} Open the folder", theme::icon::FOLDER);
+                if theme::button(ui, root.is_dir(), &open_label) {
+                    crate::tabs::open_path(app, root);
                 }
             });
             if let Some(job) = &app.custom_scripts.job {
@@ -636,17 +650,6 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             }
         },
     );
-
-    let selected = app
-        .custom_scripts
-        .selected
-        .as_ref()
-        .and_then(|s| scripts.iter().find(|c| &c.name == s))
-        .cloned();
-    if let Some(script) = selected {
-        files_card(app, ui, &script, idle);
-        run_card(app, ui, &script);
-    }
 }
 
 fn files_card(app: &mut LabApp, ui: &mut Ui, script: &CustomScript, idle: bool) {
@@ -704,64 +707,66 @@ fn files_card(app: &mut LabApp, ui: &mut Ui, script: &CustomScript, idle: bool) 
                 app.custom_scripts.reload();
             }
             ui.add_space(theme::space::S);
-            ui.horizontal_wrapped(|ui| {
-                if theme::button(ui, idle, "Add files...") {
-                    if let Some(sources) = dialog::files() {
-                        let what = format!("Copying {} file(s) to {name}", sources.len());
-                        let name = name.clone();
-                        spawn_job(app, what, move |root| {
-                            add_files(root, &name, &sources)
-                                .map(|n| format!("{n} file(s) added to {name}."))
-                        });
-                    }
-                }
-                if theme::button(ui, idle, "Add a folder...") {
-                    if let Some(source) = dialog::folder() {
-                        let what = format!("Copying {} to {name}", source.display());
-                        let name = name.clone();
-                        spawn_job(app, what, move |root| {
-                            add_folder(root, &name, &source).map(|n| {
-                                format!("{} added to {name} ({n} file(s)).", source.display())
-                            })
-                        });
-                    }
-                }
-                if theme::button(ui, idle, "Replace the script...") {
-                    if let Some(source) = dialog::script() {
-                        let what = format!("Copying {}", source.display());
-                        let name = name.clone();
-                        spawn_job(app, what, move |root| {
-                            replace_main(root, &name, &source)
-                                .map(|()| format!("Script {name} replaced."))
-                        });
-                    }
-                }
-                if theme::danger_button(ui, idle && !app.runner.is_busy(), "Remove the script") {
-                    let dir = app.cfg.custom_scripts_dir().join(&name);
-                    let quoted = ps_quote(&dir.to_string_lossy());
-                    let mut task = crate::tabs::plain_task(
-                        &format!("Remove script {name}"),
-                        format!(
-                            "Remove-Item -LiteralPath {quoted} -Recurse -Force\n\
-                             Write-Host ('Removed {{0}}' -f {quoted})"
-                        ),
-                    );
-                    task.after = Some(After::ReloadCustomScripts);
-                    app.ask(
-                        &format!("Remove the script {name}?"),
-                        "Remove the script",
-                        &format!(
-                            "{} and every file in it are deleted from this server. The files \
-                             you chose it from are not touched.",
-                            dir.display()
-                        ),
-                        None,
-                        task,
-                    );
-                }
-            });
+            files_card_actions(app, ui, &name, idle);
         },
     );
+}
+
+fn files_card_actions(app: &mut LabApp, ui: &mut Ui, name: &str, idle: bool) {
+    ui.horizontal_wrapped(|ui| {
+        if theme::button(ui, idle, "Add files...") {
+            if let Some(sources) = dialog::files() {
+                let what = format!("Copying {} file(s) to {name}", sources.len());
+                let name = name.to_string();
+                spawn_job(app, what, move |root| {
+                    add_files(root, &name, &sources)
+                        .map(|n| format!("{n} file(s) added to {name}."))
+                });
+            }
+        }
+        if theme::button(ui, idle, "Add a folder...") {
+            if let Some(source) = dialog::folder() {
+                let what = format!("Copying {} to {name}", source.display());
+                let name = name.to_string();
+                spawn_job(app, what, move |root| {
+                    add_folder(root, &name, &source)
+                        .map(|n| format!("{} added to {name} ({n} file(s)).", source.display()))
+                });
+            }
+        }
+        if theme::button(ui, idle, "Replace the script...") {
+            if let Some(source) = dialog::script() {
+                let what = format!("Copying {}", source.display());
+                let name = name.to_string();
+                spawn_job(app, what, move |root| {
+                    replace_main(root, &name, &source).map(|()| format!("Script {name} replaced."))
+                });
+            }
+        }
+        if theme::danger_button(ui, idle && !app.runner.is_busy(), "Remove the script") {
+            let dir = app.cfg.custom_scripts_dir().join(name);
+            let quoted = ps_quote(&dir.to_string_lossy());
+            let mut task = crate::tabs::plain_task(
+                &format!("Remove script {name}"),
+                format!(
+                    "Remove-Item -LiteralPath {quoted} -Recurse -Force\n\
+                     Write-Host ('Removed {{0}}' -f {quoted})"
+                ),
+            );
+            task.after = Some(After::ReloadCustomScripts);
+            app.ask(
+                &format!("Remove the script {name}?"),
+                "Remove the script",
+                &format!(
+                    "{} and every file in it are deleted from this server. The files \
+                     you chose it from are not touched.",
+                    dir.display()
+                ),
+                None,
+                task,
+            );
+        }
+    });
 }
 
 /// Where and how a script or command runs; the script and the command keep their own.
