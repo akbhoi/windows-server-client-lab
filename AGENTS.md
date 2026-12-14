@@ -34,6 +34,7 @@ src/tabs.rs                 the tabs (PCs, Software, Programs, Maintenance, Sett
                             setup steps are step_1 … step_11, shared with the wizard
 src/websites.rs             Websites tab: filter mode, site lists with add/remove checks, Apply bar
 src/wallpaper.rs            Wallpaper tab: picture preview, conversion to JPEG, Set-LabWallpaper task
+src/custom_scripts.rs       Custom scripts tab: the teacher's own .ps1/.cmd/.bat + files, Invoke-LabCustomScript task
 src/wizard.rs               first-run setup wizard (pages, step rail, checklists, Detect, progress file)
 src/install.rs              copy the exe to Program Files, desktop + Start menu shortcuts
 src/installers.rs           Software page "Installer on the share", step 5 checklist, Import-LabInstaller task
@@ -118,7 +119,7 @@ matching `Invoke-LabSetup.ps1 -Step EdgeAllowList|EdgeOpen` in one task (`filter
 
 ## Testing reality
 
-- Rust side: compiled, clippy-clean, 66 unit tests. The UI before the 2026 overhaul was clicked
+- Rust side: compiled, clippy-clean, 82 unit tests. The UI before the 2026 overhaul was clicked
   through on Windows 11; the overhauled UI so far only on Linux (Xvfb) with a fake powershell.
   All code and tests live in the library: the executable carries the requireAdministrator
   manifest, so a test program built from it could not start without elevation.
