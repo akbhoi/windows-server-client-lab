@@ -133,6 +133,9 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
     pcs_summary(app, ui, &names);
     ui.add_space(theme::space::S);
     let shown = pcs_filter_bar(app, ui, &names);
+    // Actions only ever reach PCs that are on screen: a PC hidden by the filter or the search
+    // is unselected, so Restart or Delete student files cannot hit a seat nobody can see.
+    app.pc_selected.retain(|n| shown.contains(n));
     ui.add_space(theme::space::M);
     pcs_toolbar(app, ui, busy, &names, &shown);
 
@@ -300,14 +303,13 @@ fn pcs_toolbar_actions(
         ) {
             app.start(status_task(app));
         }
-        if shown.len() < names.len() && !shown.is_empty() {
-            let label = format!("Select shown ({})", shown.len());
-            if theme::button(ui, true, &label) {
-                app.pc_selected.extend(shown.iter().cloned());
-            }
-        }
-        if theme::button(ui, true, "Select all") {
-            app.pc_selected = names.iter().cloned().collect();
+        let label = if shown.len() < names.len() {
+            format!("Select all shown ({})", shown.len())
+        } else {
+            "Select all".to_string()
+        };
+        if theme::button(ui, !shown.is_empty(), &label) {
+            app.pc_selected = shown.iter().cloned().collect();
         }
         if theme::button(ui, !app.pc_selected.is_empty(), "Select none") {
             app.pc_selected.clear();
@@ -452,18 +454,22 @@ fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
             );
         }
         if let Some(when) = app.pcs_refreshed {
+            // Minutes only: the window redraws once a minute for it, not every second.
             let secs = when.elapsed().as_secs();
-            let checked = if secs < 5 {
-                "Checked just now".to_string()
-            } else if secs < 60 {
-                format!("Checked {secs} s ago")
+            let checked = if secs < 60 {
+                "Checked less than a minute ago".to_string()
             } else {
                 format!("Checked {} min ago", secs / 60)
             };
             theme::hint(ui, &checked);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(60 - secs % 60));
         }
     });
 }
+
+/// Height of the PC details title row: the height of a status pill.
+const DETAILS_HEADER_HEIGHT: f32 = 26.0;
 
 /// Everything known about the one selected PC, with its startup log one click away. The rows
 /// are the same whether or not one PC is selected, and each is one line (the full text shows on
@@ -478,6 +484,8 @@ fn pc_details(app: &mut LabApp, ui: &mut Ui) {
         .and_then(|n| app.pcs.iter().find(|p| &p.name == n).cloned());
     let title = name.clone().unwrap_or_else(|| "PC details".to_string());
     ui.horizontal(|ui| {
+        // As tall as the status pill, so the pill appearing does not push the tiles down.
+        ui.set_min_height(DETAILS_HEADER_HEIGHT);
         ui.label(
             RichText::new(title)
                 .font(theme::semibold(theme::text::SECTION))

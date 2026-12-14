@@ -373,14 +373,15 @@ pub fn button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
     button_with_tip(ui, enabled, text, "")
 }
 
-/// A secondary action that explains why it is unavailable when disabled.
-pub fn button_with_tip(ui: &mut Ui, enabled: bool, text: &str, disabled_tip: &str) -> bool {
+/// A secondary action with an explanation on hover (also while it is disabled).
+pub fn button_with_tip(ui: &mut Ui, enabled: bool, text: &str, tip: &str) -> bool {
     let button = egui::Button::new(text).min_size(Vec2::new(0.0, CONTROL_HEIGHT));
     let mut resp = ui.add_enabled(enabled, button);
     if enabled {
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    } else if !disabled_tip.is_empty() {
-        resp = resp.on_disabled_hover_text(disabled_tip);
+    }
+    if !tip.is_empty() {
+        resp = resp.on_hover_text(tip).on_disabled_hover_text(tip);
     }
     resp.clicked()
 }

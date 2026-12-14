@@ -154,8 +154,13 @@ pub(super) fn new_builtins_note(ui: &mut Ui, count: usize, what: &str) {
     ui.add_space(theme::space::S);
 }
 
-/// Opens a file or folder in Windows Explorer (or its default program).
+/// Opens a file or folder in Windows Explorer (or its default program). A missing path is
+/// reported in the console: Explorer would otherwise open some other folder without a word.
 pub(crate) fn open_path(app: &mut LabApp, path: &Path) {
+    if !path.exists() {
+        app.note(LineKind::Error, format!("{} is missing.", path.display()));
+        return;
+    }
     if let Err(e) = std::process::Command::new("explorer.exe").arg(path).spawn() {
         app.note(
             LineKind::Error,

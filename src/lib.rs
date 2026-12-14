@@ -1024,12 +1024,6 @@ impl LabApp {
     }
 
     fn sidebar_footer(&mut self, ui: &mut egui::Ui) {
-        let top = ui.max_rect().top();
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            top,
-            egui::Stroke::new(1.0, theme::LINE),
-        );
         ui.add_space(theme::space::S);
         let mode = websites::current_mode(self);
         let (label, fg, bg) = if self.filter_is_off() {
