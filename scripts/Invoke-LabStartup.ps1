@@ -1031,6 +1031,7 @@ function Remove-LabWindowsApps {
 }
 
 try {
+    # Dot-sourced inside try so a share failure at boot is still recorded in $LocalLog.
     . (Join-Path $PSScriptRoot 'LabCommon.ps1')
     $Lab = Get-LabConfig
     $Software = Get-LabConfig -Name 'software.json'

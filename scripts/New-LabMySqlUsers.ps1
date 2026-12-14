@@ -126,8 +126,9 @@ try {
     $ErrorActionPreference = 'Continue'
     $output = Get-Content -LiteralPath $OutFile -Raw |
         & $mysql[0].FullName ('--defaults-extra-file={0}' -f $optionFile) 2>&1 | Out-String
+    $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
-    if ($LASTEXITCODE -ne 0) { throw ('mysql.exe failed (exit code {0}): {1}' -f $LASTEXITCODE, $output.Trim()) }
+    if ($code -ne 0) { throw ('mysql.exe failed (exit code {0}): {1}' -f $code, $output.Trim()) }
     if ($output.Trim()) { Write-Host $output.Trim() }
     Write-Host ('MySQL: {0} done for {1} seat(s).' -f $Mode, @($seats).Count)
 }
