@@ -35,7 +35,7 @@ fn open(app: &mut LabApp, path: &Path) {
 }
 
 /// Everyday questions: (question, answer, page that does it).
-fn how_to(software_root: &str) -> [(&'static str, String, Option<Tab>); 7] {
+fn how_to(software_root: &str) -> [(&'static str, String, Option<Tab>); 8] {
     [
         (
             "Update a program on the PCs",
@@ -61,6 +61,13 @@ fn how_to(software_root: &str) -> [(&'static str, String, Option<Tab>); 7] {
             "Change the desktop picture",
             "Wallpaper page: choose a picture and apply it to all PCs.".into(),
             Some(Tab::Wallpaper),
+        ),
+        (
+            "Let students print",
+            "Printers page: plug the printer into the server and install its software, then choose \
+             it and click \"Share with the lab PCs\". Each PC adds it at its next restart."
+                .into(),
+            Some(Tab::Printers),
         ),
         (
             "Run your own script on the PCs",

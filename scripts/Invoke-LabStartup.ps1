@@ -19,11 +19,14 @@
     6. Saves this seat's MySQL Workbench connection (login labNN, no password) in the Default user
        profile, so the student finds it in Workbench after every reset.
     7. Adds the folder of mysql.exe (MySQL Server's bin, or MySQL Workbench) to the system PATH.
-    8. Removes every desktop shortcut except Student Files, Student Work, LibreOffice, NetBeans,
+    8. Adds the printers shared on Lab Manager's Printers page (Config\printers.json): installs
+       each driver from the share, adds the printer for every user of the PC (per-machine
+       connection) and sets the students' default printer; removes printers no longer shared.
+    9. Removes every desktop shortcut except Student Files, Student Work, LibreOffice, NetBeans,
        MySQL Workbench and RapidTyping (public desktop and the Default profile's desktop).
     Writes a log to \\<server>\Logs$\<PC name>.log and C:\Windows\Temp\LabStartup.log.
 
-    Settings: Config\lab.json and Config\software.json (edit them with Lab Manager).
+    Settings: Config\lab.json, Config\software.json and Config\printers.json (edit them with Lab Manager).
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -369,6 +372,99 @@ function Update-Wallpaper {
         Remove-Item -LiteralPath $local -Force
         Write-Log 'WALLPAPER removed (Windows default)'
     }
+}
+
+function Get-PrinterConnection {
+    # This PC's per-machine printer connections (printui /ga): registry keys named ,,server,share.
+    $root = 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Connections'
+    if (-not (Test-Path -LiteralPath $root)) { return @() }
+    return @(Get-ChildItem -LiteralPath $root | ForEach-Object {
+            $parts = $_.PSChildName.Split(',')
+            if ($parts.Count -ge 4) { [pscustomobject]@{ Server = $parts[2]; Share = $parts[3] } }
+        })
+}
+
+function Invoke-PrintUi {
+    # /q: no message boxes. The script runs as SYSTEM before sign-in, where nobody could close one.
+    param([Parameter(Mandatory)][string]$Arguments)
+    $process = Start-Process -FilePath (Join-Path $env:WINDIR 'System32\rundll32.exe') `
+        -ArgumentList ('printui.dll,PrintUIEntry /q {0}' -f $Arguments) -Wait -PassThru -WindowStyle Hidden
+    if ($process.ExitCode -ne 0) { throw ('printui {0} ended with exit code {1}' -f $Arguments, $process.ExitCode) }
+}
+
+function Install-PrinterDriver {
+    # Installs the shared printer's driver as SYSTEM before anyone signs in: students may not
+    # install printer drivers (Point and Print needs an administrator since August 2021).
+    param([Parameter(Mandatory)]$Printer)
+    $name = [string]$Printer.DriverName
+    if (@(Get-PrinterDriver | Where-Object Name -eq $name).Count -gt 0) { return }
+    $inf = [string]$Printer.DriverInf
+    if ($inf) {
+        $path = Join-Path $Share $inf
+        if (-not (Test-Path -LiteralPath $path)) { throw ('driver package not found: {0}' -f $path) }
+        $process = Start-Process -FilePath (Join-Path $env:WINDIR 'System32\pnputil.exe') `
+            -ArgumentList ('/add-driver "{0}" /install' -f $path) -Wait -PassThru -WindowStyle Hidden
+        # 259: no device on this PC uses the driver (expected: the printer is on the server).
+        if ($process.ExitCode -notin 0, 259, 1641, 3010) { throw ('pnputil ended with exit code {0} for {1}' -f $process.ExitCode, $path) }
+    }
+    Add-PrinterDriver -Name $name
+    Write-Log ('PRINTER  driver installed: {0}' -f $name)
+}
+
+function Sync-LabPrinters {
+    # Adds every printer shared on the Printers page (Config\printers.json) as a per-machine
+    # connection, removes the server's printers that are no longer shared, and sets the
+    # students' default printer at sign-in.
+    if (-not (Test-Path -LiteralPath $Share)) { Write-Log 'PRINTER  server share not reachable; printers kept as they were'; return }
+    $listPath = Join-Path $LabConfigDir 'printers.json'
+    $entries = @()
+    if (Test-Path -LiteralPath $listPath) { $entries = @((Get-LabConfig -Name 'printers.json').Printers | Where-Object { $_ }) }
+    $wanted = @($entries | Where-Object { $_.Enabled -and $_.ShareName })
+    $server = [string]$Lab.ServerName
+    $serverNames = @($server, ('{0}.{1}' -f $server, $Lab.Domain), [string]$Lab.ServerIp)
+    $changed = $false
+    foreach ($connection in (Get-PrinterConnection)) {
+        $ours = $serverNames -contains $connection.Server
+        $keep = @($wanted | Where-Object { $_.ShareName -eq $connection.Share }).Count -gt 0
+        if ($ours -and -not $keep) {
+            Invoke-PrintUi -Arguments ('/gd /n\\{0}\{1}' -f $connection.Server, $connection.Share)
+            Write-Log ('PRINTER  removed \\{0}\{1}' -f $connection.Server, $connection.Share)
+            $changed = $true
+        }
+    }
+    foreach ($printer in $wanted) {
+        $path = '\\{0}\{1}' -f $server, $printer.ShareName
+        try {
+            Install-PrinterDriver -Printer $printer
+            $present = @(Get-PrinterConnection | Where-Object { $_.Server -eq $server -and $_.Share -eq $printer.ShareName }).Count -gt 0
+            if (-not $present) {
+                Invoke-PrintUi -Arguments ('/ga /n{0}' -f $path)
+                $present = @(Get-PrinterConnection | Where-Object { $_.Server -eq $server -and $_.Share -eq $printer.ShareName }).Count -gt 0
+                if (-not $present) { throw 'the connection was not added' }
+                Write-Log ('PRINTER  added {0}' -f $path)
+                $changed = $true
+            }
+            else { Write-Log ('OK       printer {0}' -f $path) }
+        }
+        catch { $script:failed++; Write-Log ('ERROR    printer {0}: {1}' -f $path, $_.Exception.Message) }
+    }
+    # The default printer is set at every sign-in: the student profile is new each time.
+    $run = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+    $default = @($wanted | Where-Object { $_.Default }) | Select-Object -First 1
+    $current = (Get-ItemProperty -LiteralPath $run).PSObject.Properties['LabDefaultPrinter']
+    if ($default) {
+        $command = 'rundll32.exe printui.dll,PrintUIEntry /y /q /n\\{0}\{1}' -f $server, $default.ShareName
+        if (-not $current -or [string]$current.Value -ne $command) {
+            Set-ItemProperty -LiteralPath $run -Name 'LabDefaultPrinter' -Value $command
+            Write-Log ('PRINTER  default: \\{0}\{1}' -f $server, $default.ShareName)
+        }
+    }
+    elseif ($current) {
+        Remove-ItemProperty -LiteralPath $run -Name 'LabDefaultPrinter'
+        Write-Log 'PRINTER  default printer setting removed'
+    }
+    # Per-machine connections are picked up when the spooler starts; it is still before sign-in.
+    if ($changed) { Restart-Service -Name Spooler -Force }
 }
 
 function ConvertTo-Version {
@@ -734,6 +830,8 @@ try {
     catch { $failed++; Write-Log ('ERROR    app shortcuts: {0}' -f $_.Exception.Message) }
     try { Add-MySqlPath }
     catch { $failed++; Write-Log ('ERROR    MySQL in PATH: {0}' -f $_.Exception.Message) }
+    try { Sync-LabPrinters }
+    catch { $failed++; Write-Log ('ERROR    printers: {0}' -f $_.Exception.Message) }
     try { Clear-DesktopShortcuts }
     catch { $failed++; Write-Log ('ERROR    desktop clean-up: {0}' -f $_.Exception.Message) }
     # Last, as a changed setting takes effect when the network card next restarts.

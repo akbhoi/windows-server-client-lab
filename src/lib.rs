@@ -10,6 +10,7 @@ mod custom_scripts;
 mod help;
 mod install;
 mod installers;
+mod printers;
 pub mod runner;
 mod tabs;
 mod theme;
@@ -34,6 +35,7 @@ pub enum Tab {
     Programs,
     Websites,
     Wallpaper,
+    Printers,
     CustomScripts,
     Maintenance,
     Settings,
@@ -51,6 +53,7 @@ impl Tab {
                 Tab::Programs,
                 Tab::Websites,
                 Tab::Wallpaper,
+                Tab::Printers,
                 Tab::CustomScripts,
                 Tab::Maintenance,
             ],
@@ -64,6 +67,7 @@ impl Tab {
             Tab::Programs => theme::icon::PROGRAMS,
             Tab::Websites => theme::icon::WEBSITES,
             Tab::Wallpaper => theme::icon::WALLPAPER,
+            Tab::Printers => theme::icon::PRINTERS,
             Tab::CustomScripts => theme::icon::CUSTOM_SCRIPTS,
             Tab::Maintenance => theme::icon::MAINTENANCE,
             Tab::Settings => theme::icon::SETTINGS,
@@ -77,6 +81,7 @@ impl Tab {
             Tab::Programs => "Allowed programs",
             Tab::Websites => "Websites",
             Tab::Wallpaper => "Wallpaper",
+            Tab::Printers => "Printers",
             Tab::CustomScripts => "Custom scripts",
             Tab::Maintenance => "Maintenance",
             Tab::Settings => "Settings",
@@ -128,7 +133,8 @@ const FLASH_SECONDS: u64 = 12;
 
 /// Scripts, with their exact arguments, that only read. Only these may run while a task
 /// that changes something is running (`Slot::ReadOnly`); everything else waits its turn.
-const READ_ONLY_SCRIPTS: [(&str, &str); 4] = [
+const READ_ONLY_SCRIPTS: [(&str, &str); 5] = [
+    (printers::SCRIPT, printers::LIST_ARGS),
     ("Get-LabStatus.ps1", ""),
     ("Set-LabWebFilter.ps1", "-Mode Show"),
     ("Install-LabAdGuard.ps1", "-Step Status"),
@@ -285,6 +291,7 @@ pub struct LabApp {
     pub veyon_installer: String,
     pub mysql_seat: u32,
     pub wallpaper: wallpaper::WallpaperPage,
+    pub printers: printers::PrintersPage,
     pub custom_scripts: custom_scripts::CustomScriptsPage,
     /// Last RapidTyping stage read from the disk, and when (see `tabs::rapid_typing_stage`).
     pub(crate) rapid_typing_cache: Option<(std::time::Instant, tabs::RapidTypingStage)>,
@@ -381,6 +388,7 @@ impl LabApp {
             importing: None,
             mysql_seat: 1,
             wallpaper: wallpaper::WallpaperPage::default(),
+            printers: printers::PrintersPage::default(),
             custom_scripts: custom_scripts::CustomScriptsPage::default(),
             rapid_typing_cache: None,
             flash: None,
@@ -785,6 +793,9 @@ impl LabApp {
                     format!("Could not read the web filter mode: {err}"),
                 ),
             }
+        }
+        if done.kind == TaskKind::Printers {
+            printers::finished(self, &done);
         }
         if done.kind == TaskKind::Installer {
             if let Some(target) = self.importing.take() {
@@ -1380,6 +1391,7 @@ impl LabApp {
             Tab::Programs => tabs::programs(self, ui),
             Tab::Websites => websites::page(self, ui),
             Tab::Wallpaper => wallpaper::page(self, ui),
+            Tab::Printers => printers::page(self, ui),
             Tab::CustomScripts => custom_scripts::page(self, ui),
             Tab::Maintenance => tabs::maintenance(self, ui),
             Tab::Settings => tabs::settings(self, ui),
@@ -1595,11 +1607,21 @@ mod tests {
             "Get-LabSetupState.ps1",
             ""
         )));
+        assert!(read_only(&task(
+            TaskKind::Printers,
+            "Set-LabPrinter.ps1",
+            "-Action List"
+        )));
         // The same script with arguments that change something.
         assert!(!read_only(&task(
             TaskKind::Query,
             "Set-LabWebFilter.ps1",
             "-Mode Off"
+        )));
+        assert!(!read_only(&task(
+            TaskKind::Printers,
+            "Set-LabPrinter.ps1",
+            "-Action CancelAll -Name 'Lab Printer'"
         )));
         assert!(!read_only(&task(
             TaskKind::Query,
