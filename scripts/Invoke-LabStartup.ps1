@@ -566,7 +566,9 @@ function Set-NetBeansJdk {
             if ($line -match '^\s*netbeans_jdkhome\s*=\s*"?([^"]*)"?\s*$') { $current = $Matches[1] }
         }
         if ($current -and (Test-Path -LiteralPath (Join-Path $current 'bin\java.exe'))) { continue }
-        $setting = 'netbeans_jdkhome="{0}"' -f (Get-JavaHome)
+        # Forward slashes: netbeans.conf is read like a shell file, where a backslash can escape.
+        # Windows and Java accept / in paths, so this is safe either way.
+        $setting = 'netbeans_jdkhome="{0}"' -f ((Get-JavaHome) -replace '\\', '/')
         $done = $false
         $out = New-Object System.Collections.Generic.List[string]
         foreach ($line in $lines) {
