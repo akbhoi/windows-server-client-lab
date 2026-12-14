@@ -932,7 +932,8 @@ function Remove-LabWindowsApps {
     $stamp = 'build {0}.{1}; parts {2}; features {3}' -f $os.CurrentBuild, $os.UBR,
         ((@($capabilities | Sort-Object -Unique)) -join ','), ((@($features | Sort-Object -Unique)) -join ',')
     $marker = Join-Path $env:ProgramData 'Lab\windows-parts-removed.txt'
-    $done = (Test-Path -LiteralPath $marker) -and ((Get-Content -LiteralPath $marker -Raw).Trim() -eq $stamp)
+    # [string]: Get-Content -Raw gives $null for an empty file, and $null has no Trim().
+    $done = (Test-Path -LiteralPath $marker) -and (([string](Get-Content -LiteralPath $marker -Raw)).Trim() -eq $stamp)
     if (-not $done -and ($capabilities.Count -gt 0 -or $features.Count -gt 0)) {
         $partsFailed = $false
         if ($capabilities.Count -gt 0) {
