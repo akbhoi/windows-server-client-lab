@@ -184,6 +184,19 @@ pub fn is_share_relative_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// Longest printer share name the Printers page accepts.
+pub const SHARE_NAME_MAX: usize = 80;
+
+/// A printer share name: letters, digits, dot, dash and underscore, 1-80 characters, so the
+/// share path `\\SERVER01\<name>` needs no quotes. Same rule as `Set-LabPrinter.ps1 -Action Share`.
+pub fn is_printer_share_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= SHARE_NAME_MAX
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,5 +319,17 @@ mod tests {
         ] {
             assert!(!is_share_relative_path(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn printer_share_names() {
+        assert!(is_printer_share_name("LabPrinter"));
+        assert!(is_printer_share_name("Lab_Printer-2.colour"));
+        assert!(!is_printer_share_name(""));
+        assert!(!is_printer_share_name("Lab Printer"));
+        assert!(!is_printer_share_name("Lab\\Printer"));
+        assert!(!is_printer_share_name("Drucker\u{e4}"));
+        assert!(!is_printer_share_name(&"a".repeat(SHARE_NAME_MAX + 1)));
+        assert!(is_printer_share_name(&"a".repeat(SHARE_NAME_MAX)));
     }
 }

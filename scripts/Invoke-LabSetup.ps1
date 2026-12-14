@@ -550,6 +550,17 @@ function Invoke-GroupPolicy {
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\Network Connections' 'NC_AllowNetBridge_NLA' DWord 0
     $usbKey = 'HKLM\Software\Policies\Microsoft\Windows\RemovableStorageDevices'
     if ($Lab.BlockUsbStorage) { Set-LabPolicy $c $usbKey 'Deny_All' DWord 1 } else { Clear-LabPolicyKey -Gpo $c -Key $usbKey }
+    # Printers (Printers page): the startup script installs the driver as SYSTEM, so students never
+    # install drivers themselves. Point and Print stays locked: drivers only by an administrator,
+    # printer connections only to the lab server, with Windows' warning and elevation prompts.
+    $pointAndPrint = 'HKLM\Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint'
+    Set-LabPolicy $c $pointAndPrint 'RestrictDriverInstallationToAdministrators' DWord 1
+    Set-LabPolicy $c $pointAndPrint 'Restricted' DWord 1
+    Set-LabPolicy $c $pointAndPrint 'TrustedServers' DWord 1
+    Set-LabPolicy $c $pointAndPrint 'ServerList' String ('{0};{0}.{1}' -f $Lab.ServerName, $fqdn)
+    Set-LabPolicy $c $pointAndPrint 'InForest' DWord 0
+    Set-LabPolicy $c $pointAndPrint 'NoWarningNoElevationOnInstall' DWord 0
+    Set-LabPolicy $c $pointAndPrint 'UpdatePromptSettings' DWord 0
 
     $winlogon = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
     Set-LabPreference $c Computer $winlogon 'AutoAdminLogon' String '1'
@@ -594,6 +605,9 @@ function Invoke-GroupPolicy {
         Set-LabPreference $r User $hideIcons $clsid DWord 1
     }
     Set-LabPreference $r User $hideIcons '{645FF040-5081-101B-9F08-00AA002F954E}' DWord 0   # Recycle Bin
+    # Windows must not move the default printer to the last one used: the startup script sets
+    # the students' default printer (Printers page) at every sign-in.
+    Set-LabPreference $r User 'HKCU\Software\Microsoft\Windows NT\CurrentVersion\Windows' 'LegacyDefaultPrinterMode' DWord 1
 
     $edge = 'HKCU\Software\Policies\Microsoft\Edge'
     # Edge's site restrictions must match the web filter (Websites page): a new GPO starts

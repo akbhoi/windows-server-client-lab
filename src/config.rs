@@ -243,6 +243,10 @@ pub const SCRIPTS: &[(&str, &str)] = &[
         include_str!("../scripts/Set-LabWallpaper.ps1"),
     ),
     (
+        "Set-LabPrinter.ps1",
+        include_str!("../scripts/Set-LabPrinter.ps1"),
+    ),
+    (
         "Invoke-LabCustomScript.ps1",
         include_str!("../scripts/Invoke-LabCustomScript.ps1"),
     ),
@@ -733,6 +737,29 @@ mod tests {
         ] {
             assert!(text.contains(key), "missing {key}");
         }
+        // printers.json: written by Set-LabPrinter.ps1, read by the startup script.
+        let share = SCRIPTS
+            .iter()
+            .find(|(n, _)| *n == "Set-LabPrinter.ps1")
+            .unwrap()
+            .1;
+        let startup = SCRIPTS
+            .iter()
+            .find(|(n, _)| *n == "Invoke-LabStartup.ps1")
+            .unwrap()
+            .1;
+        for key in ["ShareName", "Enabled", "Default", "DriverName", "DriverInf"] {
+            assert!(
+                share.contains(&format!("{key} =")),
+                "Set-LabPrinter.ps1: {key}"
+            );
+            assert!(
+                startup.contains(&format!(".{key}")),
+                "Invoke-LabStartup.ps1: {key}"
+            );
+        }
+        assert!(share.contains("Printers = @("));
+        assert!(startup.contains(".Printers"));
         let lab = serde_json::to_string(&LabConfig::default()).unwrap();
         for key in [
             "\"NetBios\"",
