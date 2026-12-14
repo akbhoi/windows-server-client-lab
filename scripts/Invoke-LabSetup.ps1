@@ -531,10 +531,12 @@ function Set-LabDeviceSecurityPolicy {
     Set-LabPolicy $Gpo $deviceGuard 'EnableVirtualizationBasedSecurity' DWord 1
     Set-LabPolicy $Gpo $deviceGuard 'RequirePlatformSecurityFeatures' DWord 1
     Set-LabPolicy $Gpo $deviceGuard 'HypervisorEnforcedCodeIntegrity' DWord 2
-    # LSA protection: the policy "Configure LSASS to run as a protected process" writes this value.
-    Set-LabPreference $Gpo Computer 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa' 'RunAsPPL' DWord 2
-    # Microsoft's vulnerable driver block list (Windows' default since 11 22H2; kept on here).
-    Set-LabPreference $Gpo Computer 'HKLM\SYSTEM\CurrentControlSet\Control\CI\Config' 'VulnerableDriverBlocklistEnable' DWord 1
+    # LSA protection: the policy "Configures LSASS to run as a protected process", read from this
+    # key by Windows 11 24H2 and later. Older builds already turn it on by themselves on clean
+    # installs of domain-joined PCs that can run memory integrity.
+    Set-LabPolicy $Gpo 'HKLM\Software\Policies\Microsoft\Windows\System' 'RunAsPPL' DWord 2
+    # Microsoft's vulnerable driver block list has no policy of its own: it is on by default since
+    # Windows 11 22H2 and always enforced while memory integrity runs (above).
 }
 
 function Set-LabComputerSecurity {

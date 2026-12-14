@@ -10,7 +10,7 @@
   drivers, WMI persistence, Safe Mode). App & browser control: SmartScreen for Windows and Edge
   with no "Run anyway", unwanted-app blocking in Edge, enhanced phishing protection, exploit
   protection locked. Device security: memory integrity and LSA protection (where the hardware
-  allows), vulnerable driver block list. The web filter's allow-list mode now always lets the
+  allows); the vulnerable driver block list stays enforced through memory integrity. The web filter's allow-list mode now always lets the
   SmartScreen sites through. Run step 8 again to apply. Not turned on: tamper protection (only
   in the Windows Security app or Intune, not by Group Policy), controlled folder access (it would
   stop lab programs saving into the students' Documents), Smart App Control (only on a fresh
