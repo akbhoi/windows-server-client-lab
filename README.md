@@ -13,7 +13,7 @@ Management console**.
 | **Websites** | Add or remove sites with a check for duplicates; see and switch the lab-wide web filter (allow-list, block-list, off), then apply your changes with one button. |
 | **Maintenance** | Windows updates, MySQL database resets, Veyon PC list, the "Join this PC" kit for a new or replaced PC. |
 | **Wallpaper** | One desktop picture for every PC, locked for students. |
-| **Custom scripts** | Your own .ps1, .cmd or .bat script and the files it needs, run once on the PCs that are on, as administrator or as the signed-in user. |
+| **Custom scripts** | Type a PowerShell or cmd command, or add your own .ps1, .cmd or .bat script and the files it needs; run it once on the PCs that are on, as administrator or as the signed-in user. |
 | **Settings** | Names and addresses (server, domain, network, PC count, folders). |
 | **Help** | The setup guide (PDF/Word), release notes, scripts folder, and quick "How do I…" answers. |
 

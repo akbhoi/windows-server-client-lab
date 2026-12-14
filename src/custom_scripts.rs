@@ -21,6 +21,10 @@ pub const SCRIPT_KINDS: [&str; 3] = ["ps1", "cmd", "bat"];
 const MAX_NAME: usize = 60;
 /// How long the PCs wait for a script (Invoke-LabCustomScript.ps1 -TimeoutMinutes).
 const TIMEOUT_MINUTES: u32 = 10;
+/// The environment variable that carries a typed command to Invoke-LabCustomScript.ps1.
+const COMMAND_ENV: &str = "LAB_CUSTOM_COMMAND";
+/// Longest typed command; an environment variable holds at most 32767 characters.
+const MAX_COMMAND: usize = 16_000;
 
 /// One script on the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +54,29 @@ impl RunAs {
     }
 }
 
+/// The language of a typed command (Invoke-LabCustomScript.ps1 -Shell).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shell {
+    #[default]
+    PowerShell,
+    Cmd,
+}
+
+impl Shell {
+    fn arg(self) -> &'static str {
+        match self {
+            Shell::PowerShell => "PowerShell",
+            Shell::Cmd => "Cmd",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Shell::PowerShell => "PowerShell",
+            Shell::Cmd => "cmd",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Target {
     #[default]
@@ -68,8 +95,10 @@ pub struct CustomScriptsPage {
     /// Read from the folder when the page opens and after every change; None = read again.
     list: Option<Result<Vec<CustomScript>, String>>,
     selected: Option<String>,
-    run_as: RunAs,
-    target: Target,
+    script_run: RunChoice,
+    command_run: RunChoice,
+    shell: Shell,
+    command: String,
     job: Option<Job>,
 }
 
@@ -403,11 +432,11 @@ pub fn remove_file(root: &Path, name: &str, relative: &str) -> Result<(), String
     Ok(())
 }
 
-/// The task that runs a script once on the PCs that are on (all lab PCs, or `names`).
-pub fn run_args(name: &str, run_as: RunAs, names: &[String]) -> String {
+/// The arguments of Invoke-LabCustomScript.ps1: `what` (`-Name '...'` or `-Shell ...`), how,
+/// and on which PCs (empty = all lab PCs).
+pub fn run_args(what: &str, run_as: RunAs, names: &[String]) -> String {
     let mut args = format!(
-        "-Name {} -As {} -TimeoutMinutes {TIMEOUT_MINUTES}",
-        ps_quote(name),
+        "{what} -As {} -TimeoutMinutes {TIMEOUT_MINUTES}",
         run_as.arg()
     );
     if !names.is_empty() {
@@ -502,10 +531,11 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Custom scripts",
-        "Your own PowerShell (.ps1) or command (.cmd, .bat) scripts for things only your school \
-         needs, with the files they use. A script runs once, when you click Run, on the PCs \
-         that are switched on.",
+        "Your own PowerShell or cmd commands, and scripts (.ps1, .cmd, .bat) with the files \
+         they use, for things only your school needs. They run once, when you click Run, on \
+         the PCs that are switched on.",
     );
+    command_card(app, ui);
     let root = app.cfg.custom_scripts_dir();
     if app.custom_scripts.list.is_none() {
         app.custom_scripts.list = Some(list(&root));
@@ -613,7 +643,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         .cloned();
     if let Some(script) = selected {
         files_card(app, ui, &script, idle);
-        run_card(app, ui, &script, idle);
+        run_card(app, ui, &script);
     }
 }
 
@@ -732,12 +762,116 @@ fn files_card(app: &mut LabApp, ui: &mut Ui, script: &CustomScript, idle: bool) 
     );
 }
 
-fn run_card(app: &mut LabApp, ui: &mut Ui, script: &CustomScript, idle: bool) {
-    let name = script.name.clone();
+/// Where and how a script or command runs; the script and the command keep their own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunChoice {
+    pub run_as: RunAs,
+    pub target: Target,
+}
+
+/// What the Run button of a card was pressed for: the PCs (empty = all) and the label.
+struct RunPressed {
+    names: Vec<String>,
+    label: String,
+}
+
+/// The "Run as" and "On" choices and the Run button. Returns what to run when it was clicked.
+fn run_controls(
+    app: &mut LabApp,
+    ui: &mut Ui,
+    choice: fn(&mut LabApp) -> &mut RunChoice,
+    ready: bool,
+) -> Option<RunPressed> {
     let selected: Vec<String> = app.pc_selected.iter().cloned().collect();
-    if selected.is_empty() && app.custom_scripts.target == Target::Selected {
-        app.custom_scripts.target = Target::All;
+    if selected.is_empty() && choice(app).target == Target::Selected {
+        choice(app).target = Target::All;
     }
+    ui.horizontal_wrapped(|ui| {
+        crate::tabs::field_label(ui, "Run as:");
+        theme::choice(
+            ui,
+            &mut choice(app).run_as,
+            &[
+                (RunAs::Admin, "Administrator"),
+                (RunAs::User, "Signed-in user (no admin rights)"),
+            ],
+        );
+    });
+    let run_as = choice(app).run_as;
+    theme::hint(
+        ui,
+        match run_as {
+            RunAs::Admin => {
+                "Full rights on the PC, for installing and changing settings. PowerShell and cmd \
+                 work here whatever the allowed-programs rules say. Nobody sees it: no window \
+                 opens and it cannot ask questions."
+            }
+            RunAs::User => {
+                "Runs as whoever is signed in (normally the student), with that account's rights, \
+                 for their own settings. PCs where nobody is signed in are skipped. The student \
+                 account is reset at the next restart."
+            }
+        },
+    );
+    if run_as == RunAs::User && app.progress.app_locker_mode == "Enforce" {
+        theme::callout(
+            ui,
+            Tone::Warning,
+            "The allowed-programs rules are enforced: students may not start cmd.exe or \
+             PowerShell, so this is blocked when it runs as a student. Run it as Administrator, \
+             or set the rules to Audit on the Allowed programs page first.",
+        );
+    }
+    ui.add_space(theme::space::S);
+    let all = app.cfg.pc_count;
+    let some = format!("The {} PC(s) selected on the PCs page", selected.len());
+    let every = format!("All {all} lab PCs");
+    ui.horizontal_wrapped(|ui| {
+        crate::tabs::field_label(ui, "On:");
+        if selected.is_empty() {
+            theme::choice(ui, &mut choice(app).target, &[(Target::All, &every)]);
+            if theme::button(ui, true, "Select PCs...") {
+                app.tab = Tab::Pcs;
+            }
+        } else {
+            theme::choice(
+                ui,
+                &mut choice(app).target,
+                &[(Target::All, &every), (Target::Selected, &some)],
+            );
+        }
+    });
+    ui.add_space(theme::space::S);
+    let names = match choice(app).target {
+        Target::All => Vec::new(),
+        Target::Selected => selected,
+    };
+    let count = if names.is_empty() {
+        all as usize
+    } else {
+        names.len()
+    };
+    let label = format!("Run on {count} PC(s)");
+    let ready = ready && app.custom_scripts.job.is_none() && !app.runner.is_busy();
+    theme::primary_button(ui, ready, &label).then_some(RunPressed { names, label })
+}
+
+/// The confirmation text: what runs, how and where.
+fn run_question(what: &str, run_as: RunAs, names: &[String]) -> String {
+    let who = match run_as {
+        RunAs::Admin => "as administrator",
+        RunAs::User => "as the signed-in user",
+    };
+    let on = if names.is_empty() {
+        "every lab PC that is switched on".to_string()
+    } else {
+        format!("{} (those that are switched on)", names.join(", "))
+    };
+    format!("{what} runs {who} on {on}. Whatever it changes cannot be undone by Lab Manager.")
+}
+
+fn run_card(app: &mut LabApp, ui: &mut Ui, script: &CustomScript) {
+    let name = script.name.clone();
     theme::card(
         ui,
         None,
@@ -748,101 +882,117 @@ fn run_card(app: &mut LabApp, ui: &mut Ui, script: &CustomScript, idle: bool) {
              running after {TIMEOUT_MINUTES} minutes is stopped. It never runs on the server."
         ),
         |ui| {
-            ui.horizontal_wrapped(|ui| {
-                crate::tabs::field_label(ui, "Run as:");
-                theme::choice(
-                    ui,
-                    &mut app.custom_scripts.run_as,
-                    &[
-                        (RunAs::Admin, "Administrator"),
-                        (RunAs::User, "Signed-in user (no admin rights)"),
-                    ],
-                );
-            });
-            theme::hint(
+            let pressed = run_controls(
+                app,
                 ui,
-                match app.custom_scripts.run_as {
-                    RunAs::Admin => {
-                        "Full rights on the PC, for installing and changing settings. Nobody \
-                         sees it: no window opens and it cannot ask questions."
-                    }
-                    RunAs::User => {
-                        "Runs as whoever is signed in (normally the student), with that \
-                         account's rights, for their own settings. PCs where nobody is signed \
-                         in are skipped. The student account is reset at the next restart."
-                    }
-                },
+                |a| &mut a.custom_scripts.script_run,
+                script.main.is_some(),
             );
-            if app.custom_scripts.run_as == RunAs::User && app.progress.app_locker_mode == "Enforce"
-            {
-                theme::callout(
-                    ui,
-                    Tone::Warning,
-                    "The allowed-programs rules are enforced: students may not start cmd.exe or \
-                     PowerShell, so a script run as a student is blocked. Run it as \
-                     Administrator, or set the rules to Audit on the Allowed programs page first.",
-                );
-            }
-            ui.add_space(theme::space::S);
-            let all = app.cfg.pc_count;
-            let some = format!("The {} PC(s) selected on the PCs page", selected.len());
-            ui.horizontal_wrapped(|ui| {
-                crate::tabs::field_label(ui, "On:");
-                if selected.is_empty() {
-                    theme::choice(
-                        ui,
-                        &mut app.custom_scripts.target,
-                        &[(Target::All, &format!("All {all} lab PCs"))],
-                    );
-                } else {
-                    theme::choice(
-                        ui,
-                        &mut app.custom_scripts.target,
-                        &[
-                            (Target::All, &format!("All {all} lab PCs")),
-                            (Target::Selected, &some),
-                        ],
-                    );
-                }
-                if selected.is_empty() && theme::button(ui, true, "Select PCs...") {
-                    app.tab = Tab::Pcs;
-                }
-            });
-            ui.add_space(theme::space::S);
-            let names: &[String] = match app.custom_scripts.target {
-                Target::All => &[],
-                Target::Selected => &selected,
-            };
-            let count = if names.is_empty() {
-                all as usize
-            } else {
-                names.len()
-            };
-            let ready = idle && script.main.is_some() && !app.runner.is_busy();
-            let label = format!("Run on {count} PC(s)");
-            if theme::primary_button(ui, ready, &label) {
-                let args = run_args(&name, app.custom_scripts.run_as, names);
+            if let Some(RunPressed { names, label }) = pressed {
+                let run_as = app.custom_scripts.script_run.run_as;
+                let args = run_args(&format!("-Name {}", ps_quote(&name)), run_as, &names);
                 let task = app.script_task(
                     &format!("Custom script: {name}"),
                     "Invoke-LabCustomScript.ps1",
                     &args,
                 );
-                let who = match app.custom_scripts.run_as {
-                    RunAs::Admin => "as administrator",
-                    RunAs::User => "as the signed-in user",
-                };
-                let on = if names.is_empty() {
-                    "every lab PC that is switched on".to_string()
-                } else {
-                    format!("{} (those that are switched on)", names.join(", "))
-                };
+                let what = script.main.as_deref().unwrap_or(&name);
                 app.ask(
                     &format!("Run {name} now?"),
                     &label,
+                    &run_question(what, run_as, &names),
+                    None,
+                    task,
+                );
+            }
+        },
+    );
+}
+
+/// A command typed on the page must not be empty or too long for an environment variable.
+pub fn check_command(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("Type a command first.".into());
+    }
+    if text.chars().count() > MAX_COMMAND {
+        return Err(format!(
+            "The command is longer than {MAX_COMMAND} characters: save it as a script instead."
+        ));
+    }
+    if text.contains('\0') {
+        return Err("The command contains a character that cannot be sent.".into());
+    }
+    Ok(())
+}
+
+fn command_card(app: &mut LabApp, ui: &mut Ui) {
+    theme::card(
+        ui,
+        None,
+        "Run a command",
+        &format!(
+            "Type one or more lines of PowerShell or cmd and run them once, now, on the PCs that \
+             are switched on. The output of each PC shows in Activity. A command still running \
+             after {TIMEOUT_MINUTES} minutes is stopped. For something you use again, or that \
+             needs files, add a script below."
+        ),
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                crate::tabs::field_label(ui, "Language:");
+                theme::choice(
+                    ui,
+                    &mut app.custom_scripts.shell,
+                    &[
+                        (Shell::PowerShell, "PowerShell"),
+                        (Shell::Cmd, "Command prompt (cmd)"),
+                    ],
+                );
+            });
+            ui.add_space(theme::space::S);
+            let hint = match app.custom_scripts.shell {
+                Shell::PowerShell => "Get-Printer | Select-Object Name",
+                Shell::Cmd => "ipconfig /all",
+            };
+            ui.add(
+                egui::TextEdit::multiline(&mut app.custom_scripts.command)
+                    .code_editor()
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(hint),
+            );
+            let check = check_command(&app.custom_scripts.command);
+            if let Err(e) = &check {
+                if !app.custom_scripts.command.trim().is_empty() {
+                    theme::hint(ui, e);
+                }
+            }
+            ui.add_space(theme::space::S);
+            let pressed = run_controls(
+                app,
+                ui,
+                |a| &mut a.custom_scripts.command_run,
+                check.is_ok(),
+            );
+            if let Some(RunPressed { names, label }) = pressed {
+                let run_as = app.custom_scripts.command_run.run_as;
+                let shell = app.custom_scripts.shell;
+                let args = run_args(&format!("-Shell {}", shell.arg()), run_as, &names);
+                let mut task = app.script_task(
+                    &format!("{} command", shell.label()),
+                    "Invoke-LabCustomScript.ps1",
+                    &args,
+                );
+                // As an environment variable: a command may hold a password, which must not
+                // appear on a command line.
+                task.env = vec![(COMMAND_ENV.to_string(), app.custom_scripts.command.clone())];
+                let what = format!("This {} command", shell.label());
+                app.ask(
+                    "Run this command now?",
+                    &label,
                     &format!(
-                        "{} runs {who} on {on}. Whatever it changes cannot be undone by Lab \
-                         Manager.",
-                        script.main.as_deref().unwrap_or(&name)
+                        "{}\n\n{}",
+                        command_preview(&app.custom_scripts.command),
+                        run_question(&what, run_as, &names)
                     ),
                     None,
                     task,
@@ -850,6 +1000,28 @@ fn run_card(app: &mut LabApp, ui: &mut Ui, script: &CustomScript, idle: bool) {
             }
         },
     );
+}
+
+/// The first lines of a command, for the confirmation.
+fn command_preview(text: &str) -> String {
+    const LINES: usize = 8;
+    let lines: Vec<&str> = text.trim().lines().collect();
+    let mut shown: Vec<String> = lines
+        .iter()
+        .take(LINES)
+        .map(|l| {
+            let l = l.trim_end();
+            if l.chars().count() > 120 {
+                format!("{}…", l.chars().take(120).collect::<String>())
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if lines.len() > LINES {
+        shown.push(format!("… and {} more line(s)", lines.len() - LINES));
+    }
+    shown.join("\n")
 }
 
 #[cfg(test)]
@@ -980,14 +1152,37 @@ mod tests {
     }
 
     #[test]
+    fn typed_commands_are_checked() {
+        assert!(check_command("  \n ").is_err());
+        assert!(check_command("ipconfig /all").is_ok());
+        assert!(check_command(&"x".repeat(MAX_COMMAND + 1)).is_err());
+        assert!(check_command("a\0b").is_err());
+        let long: String = (1..=10).map(|n| format!("line {n}\n")).collect();
+        let preview = command_preview(&long);
+        assert!(preview.starts_with("line 1\nline 2"));
+        assert!(preview.ends_with("… and 2 more line(s)"));
+        let script = crate::config::SCRIPTS
+            .iter()
+            .find(|(n, _)| *n == "Invoke-LabCustomScript.ps1")
+            .unwrap()
+            .1;
+        assert!(script.contains(&format!("$env:{COMMAND_ENV}")));
+        assert!(script.contains("[ValidateSet('PowerShell', 'Cmd')][string]$Shell"));
+    }
+
+    #[test]
     fn run_arguments() {
         assert_eq!(
-            run_args("Map drive", RunAs::User, &[]),
+            run_args("-Name 'Map drive'", RunAs::User, &[]),
             "-Name 'Map drive' -As User -TimeoutMinutes 10"
         );
         assert_eq!(
-            run_args("x", RunAs::Admin, &["LAB-01".into(), "LAB-02".into()]),
-            "-Name 'x' -As Admin -TimeoutMinutes 10 -ComputerName 'LAB-01','LAB-02'"
+            run_args(
+                "-Shell Cmd",
+                RunAs::Admin,
+                &["LAB-01".into(), "LAB-02".into()]
+            ),
+            "-Shell Cmd -As Admin -TimeoutMinutes 10 -ComputerName 'LAB-01','LAB-02'"
         );
     }
 }

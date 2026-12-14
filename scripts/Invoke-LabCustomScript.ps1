@@ -21,14 +21,23 @@
     Input is closed (a "pause" does not wait). A script that is still running after the time
     limit is stopped. The script runs once, now; it is not repeated at the next start.
 
+    -Shell PowerShell|Cmd runs a typed command instead of a saved script: the command text comes
+    from the environment variable LAB_CUSTOM_COMMAND (so it never shows on a command line or in
+    a log), is saved as Command.ps1 or Command.cmd in a temporary folder on the server, and runs
+    the same way. The temporary folder is deleted afterwards.
+
 .EXAMPLE
     .\Invoke-LabCustomScript.ps1 -Name 'Install printer' -As Admin
 .EXAMPLE
     .\Invoke-LabCustomScript.ps1 -Name 'Map drive' -As User -ComputerName LAB-01, LAB-02
+.EXAMPLE
+    $env:LAB_CUSTOM_COMMAND = 'Get-Printer | Select-Object Name'
+    .\Invoke-LabCustomScript.ps1 -Shell PowerShell -As Admin
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Script')]
 param(
-    [Parameter(Mandatory)][string]$Name,
+    [Parameter(Mandatory, ParameterSetName = 'Script')][string]$Name,
+    [Parameter(Mandatory, ParameterSetName = 'Command')][ValidateSet('PowerShell', 'Cmd')][string]$Shell,
     [ValidateSet('Admin', 'User')][string]$As = 'Admin',
     [string[]]$ComputerName,
     [ValidateRange(1, 120)][int]$TimeoutMinutes = 10
@@ -37,19 +46,32 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'LabCommon.ps1')
 $Lab = Get-LabConfig
 
-# Same rule as custom_scripts::check_name in Lab Manager: also a safe folder and file name.
-if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}$' -or $Name.EndsWith('.') -or $Name.EndsWith(' ')) {
-    throw ('"{0}" is not a valid script name.' -f $Name)
+$tempRoot = $null
+$commandText = $null
+if ($PSCmdlet.ParameterSetName -eq 'Command') {
+    $commandText = [string]$env:LAB_CUSTOM_COMMAND
+    if (-not $commandText.Trim()) { throw 'No command to run: LAB_CUSTOM_COMMAND is empty.' }
+    $Name = 'Command'
+    $file = if ($Shell -eq 'PowerShell') { 'Command.ps1' } else { 'Command.cmd' }
+    # Filled in at the start of the run below, so a failure before it leaves nothing behind.
+    $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('LabCommand-{0}' -f [guid]::NewGuid().ToString('N'))
+    $folder = Join-Path $tempRoot $Name
 }
-$folder = Join-Path (Get-LabCustomScriptsFolder -Lab $Lab) $Name
-if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
-    throw ('{0} does not exist. Add the script on the Custom scripts page first.' -f $folder)
+else {
+    # Same rule as custom_scripts::check_name in Lab Manager: also a safe folder and file name.
+    if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}$' -or $Name.EndsWith('.') -or $Name.EndsWith(' ')) {
+        throw ('"{0}" is not a valid script name.' -f $Name)
+    }
+    $folder = Join-Path (Get-LabCustomScriptsFolder -Lab $Lab) $Name
+    if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+        throw ('{0} does not exist. Add the script on the Custom scripts page first.' -f $folder)
+    }
+    $main = @('.ps1', '.cmd', '.bat' | ForEach-Object { Join-Path $folder ($Name + $_) } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+    if ($main.Count -eq 0) { throw ('{0} has no {1}.ps1, {1}.cmd or {1}.bat.' -f $folder, $Name) }
+    if ($main.Count -gt 1) { throw ('{0} has more than one script called {1}: keep only one of .ps1, .cmd and .bat.' -f $folder, $Name) }
+    $file = Split-Path -Leaf $main[0]
 }
-$main = @('.ps1', '.cmd', '.bat' | ForEach-Object { Join-Path $folder ($Name + $_) } |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
-if ($main.Count -eq 0) { throw ('{0} has no {1}.ps1, {1}.cmd or {1}.bat.' -f $folder, $Name) }
-if ($main.Count -gt 1) { throw ('{0} has more than one script called {1}: keep only one of .ps1, .cmd and .bat.' -f $folder, $Name) }
-$file = Split-Path -Leaf $main[0]
 
 if (-not $ComputerName) { $ComputerName = Get-LabPcNames -Lab $Lab }
 $serverName = [string]$Lab.ServerName
@@ -74,11 +96,34 @@ if ($sessions.Count -eq 0) { throw 'None of the PCs answered. Switch them on (PC
 
 $problems = 0
 try {
+    if ($tempRoot) {
+        $null = New-Item -ItemType Directory -Path $folder -Force
+        $path = Join-Path $folder $file
+        if ($Shell -eq 'PowerShell') {
+            # UTF-8 with BOM: Windows PowerShell 5.1 reads a file without one as ANSI.
+            [IO.File]::WriteAllText($path, $commandText, (New-Object System.Text.UTF8Encoding($true)))
+        }
+        else {
+            # cmd.exe reads a batch file in the OEM code page; a "@echo off" first keeps the output readable.
+            $oem = [System.Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+            [IO.File]::WriteAllText($path, ('@echo off' + "`r`n" + ($commandText -replace "`r?`n", "`r`n")), $oem)
+        }
+    }
     # 1. An empty run folder on each PC; Copy-Item then creates <run folder>\<Name> as a copy of the script folder.
     $prepareErrors = @()
     $null = Invoke-Command -Session $sessions -ArgumentList $runDir -ErrorAction SilentlyContinue -ErrorVariable prepareErrors -ScriptBlock {
         param([string]$RunDir)
         $null = New-Item -ItemType Directory -Path $RunDir -Force
+        # Only Administrators and SYSTEM (by SID) may read the copy: ProgramData lets every user
+        # read by default, and the files may hold settings students should not see.
+        $acl = Get-Acl -LiteralPath $RunDir
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($rule in @($acl.Access)) { $null = $acl.RemoveAccessRule($rule) }
+        foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {
+            $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($identity, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+        }
+        Set-Acl -LiteralPath $RunDir -AclObject $acl
     }
     Write-LabRemoteError -ErrorList $prepareErrors
     $failedPrepare = @($prepareErrors | Where-Object { $_ } | ForEach-Object { $_.OriginInfo.PSComputerName })
@@ -266,6 +311,7 @@ try {
 }
 finally {
     Remove-PSSession -Session $sessions
+    if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) { Remove-Item -LiteralPath $tempRoot -Recurse -Force }
 }
 
 Write-Host ('{0}: done on {1} PC(s), {2} problem(s), {3} not reached, {4} with nobody signed in.' -f $file, $ran, $problems, $notReached.Count, $noUser.Count)
