@@ -92,12 +92,91 @@ pub struct RemoveEntry {
     pub features: Vec<String>,
 }
 
+/// A group of Windows' own apps, optional parts (capabilities) and features that the PCs
+/// take off (`Remove-LabWindowsApps` in Invoke-LabStartup.ps1). Store apps are removed for
+/// every user and deprovisioned, so a new or reset student profile does not get them back.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+pub struct WindowsAppEntry {
+    pub name: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Store app package names as `Get-AppxPackage` shows them (`Name`); `*` = any text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
+    /// Optional parts as `Get-WindowsCapability` shows them, without the `~~~~…` version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// Windows optional features (Get-WindowsOptionalFeature), turned off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// OneDrive is not (only) a Store app: the PCs also uninstall the per-machine copy, take
+    /// its first-sign-in setup out of the Default profile and turn it off by policy
+    /// (`Remove-LabOneDrive`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub one_drive: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 pub struct SoftwareList {
     pub apps: Vec<AppEntry>,
     #[serde(default)]
     pub remove: Vec<RemoveEntry>,
+    #[serde(default)]
+    pub windows_apps: Vec<WindowsAppEntry>,
+}
+
+/// Windows apps the lab needs: the startup script never removes these, whatever the list
+/// says (`$KeptWindowsApps` in Invoke-LabStartup.ps1 holds the same patterns; a test checks).
+/// Frameworks and apps Windows marks as not removable are skipped as well.
+pub const KEPT_WINDOWS_APPS: &[(&str, &str)] = &[
+    ("Microsoft.SecHealthUI", "Windows Security"),
+    (
+        "Microsoft.WindowsStore",
+        "Microsoft Store (closed to students by policy; updates the apps below)",
+    ),
+    ("Microsoft.StorePurchaseApp", "Store purchase service"),
+    ("Microsoft.DesktopAppInstaller", "App Installer (winget)"),
+    ("Microsoft.Winget.Source", "winget package list"),
+    ("Microsoft.MicrosoftEdge*", "Microsoft Edge"),
+    ("Microsoft.WindowsCalculator", "Calculator"),
+    ("Microsoft.WindowsNotepad", "Notepad"),
+    ("Microsoft.Paint", "Paint"),
+    ("Microsoft.ScreenSketch", "Snipping Tool"),
+    ("Microsoft.Windows.Photos", "Photos"),
+    ("Microsoft.WindowsTerminal", "Terminal"),
+    (
+        "Microsoft.*Extension*",
+        "picture, video and audio formats (HEIF, HEVC, WebP, AV1, …)",
+    ),
+    (
+        "Microsoft.ApplicationCompatibilityEnhancements",
+        "app compatibility fixes",
+    ),
+    ("Microsoft.VCLibs*", "framework used by other apps"),
+    ("Microsoft.UI.Xaml*", "framework used by other apps"),
+    ("Microsoft.NET.Native*", "framework used by other apps"),
+    (
+        "Microsoft.WindowsAppRuntime*",
+        "framework used by other apps",
+    ),
+    (
+        "Microsoft.LanguageExperiencePack*",
+        "Windows display language",
+    ),
+];
+
+/// True when a Store app package name (or pattern) is one the lab keeps.
+pub fn is_kept_windows_app(package: &str) -> bool {
+    let p = package.trim().to_lowercase();
+    KEPT_WINDOWS_APPS
+        .iter()
+        .any(|(kept, _)| patterns_overlap(kept, &p))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -168,6 +247,24 @@ pub fn missing_removals(list: &SoftwareList) -> Vec<RemoveEntry> {
                 .iter()
                 .any(|a| a.enabled && patterns_overlap(&a.match_pattern, &d.match_pattern));
             d
+        })
+        .collect()
+}
+
+/// The built-in Windows app removals a list saved by an older Lab Manager does not have yet,
+/// with their built-in ticks.
+pub fn missing_windows_apps(list: &SoftwareList) -> Vec<WindowsAppEntry> {
+    let Ok(defaults) = serde_json::from_str::<SoftwareList>(DEFAULT_SOFTWARE_JSON) else {
+        return Vec::new();
+    };
+    defaults
+        .windows_apps
+        .into_iter()
+        .filter(|d| {
+            !list
+                .windows_apps
+                .iter()
+                .any(|w| w.name.eq_ignore_ascii_case(&d.name))
         })
         .collect()
 }
@@ -664,6 +761,109 @@ mod tests {
         let back: SoftwareList =
             serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.remove[0].enabled);
+    }
+
+    #[test]
+    fn default_windows_apps_keep_what_the_lab_needs() {
+        let software: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
+        assert!(software.windows_apps.len() > 10);
+        let text = serde_json::to_string(&software).unwrap();
+        for key in ["\"WindowsApps\"", "\"Packages\"", "\"Capabilities\""] {
+            assert!(text.contains(key), "missing {key}");
+        }
+        let packages: Vec<&str> = software
+            .windows_apps
+            .iter()
+            .flat_map(|w| w.packages.iter().map(String::as_str))
+            .collect();
+        for wanted in [
+            "Microsoft.BingNews",
+            "Microsoft.GamingApp",
+            "Clipchamp.Clipchamp",
+            "MSTeams",
+        ] {
+            assert!(packages.contains(&wanted), "{wanted} not removed");
+        }
+        for p in &packages {
+            assert!(
+                !is_kept_windows_app(p),
+                "{p} is removed but the lab keeps it"
+            );
+        }
+        let one_drive: Vec<&WindowsAppEntry> = software
+            .windows_apps
+            .iter()
+            .filter(|w| w.one_drive)
+            .collect();
+        assert_eq!(one_drive.len(), 1);
+        assert!(one_drive[0].enabled);
+        assert!(text.contains("\"OneDrive\":true"));
+        for w in &software.windows_apps {
+            assert!(
+                !(w.packages.is_empty()
+                    && w.capabilities.is_empty()
+                    && w.features.is_empty()
+                    && !w.one_drive),
+                "{} removes nothing",
+                w.name
+            );
+        }
+        // Media Player stays unless the teacher ticks it.
+        let media = software
+            .windows_apps
+            .iter()
+            .find(|w| w.packages.iter().any(|p| p == "Microsoft.ZuneMusic"))
+            .unwrap();
+        assert!(!media.enabled);
+        // The lab's own tools are kept, also when typed as a pattern.
+        for kept in [
+            "Microsoft.WindowsCalculator",
+            "microsoft.secHealthUI",
+            "Microsoft.HEVCVideoExtension",
+            "Microsoft.*",
+        ] {
+            assert!(is_kept_windows_app(kept), "{kept}");
+        }
+    }
+
+    #[test]
+    fn startup_script_keeps_the_same_windows_apps() {
+        let startup = SCRIPTS
+            .iter()
+            .find(|(n, _)| *n == "Invoke-LabStartup.ps1")
+            .unwrap()
+            .1;
+        let start = startup.find("$KeptWindowsApps = @(").expect("keep list");
+        let block = &startup[start..start + startup[start..].find(')').unwrap()];
+        for (pattern, _) in KEPT_WINDOWS_APPS {
+            assert!(
+                block.contains(&format!("'{pattern}'")),
+                "{pattern} missing from $KeptWindowsApps"
+            );
+        }
+        assert_eq!(block.matches('\'').count(), KEPT_WINDOWS_APPS.len() * 2);
+        assert!(startup.contains(".WindowsApps"));
+        assert!(startup.contains("Remove-LabOneDrive"));
+        for key in ["'Packages'", "'Capabilities'", "'Features'", "'OneDrive'"] {
+            assert!(startup.contains(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn older_lists_get_the_built_in_windows_apps_unsaved() {
+        let defaults: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
+        assert!(missing_windows_apps(&defaults).is_empty());
+        // A list from before Lab Manager had this list: all of them, with their own ticks.
+        let old: SoftwareList = serde_json::from_str(r#"{"Apps":[],"Remove":[]}"#).unwrap();
+        assert!(old.windows_apps.is_empty());
+        let missing = missing_windows_apps(&old);
+        assert_eq!(missing, defaults.windows_apps);
+        // An entry the teacher kept (unticked) is not offered again.
+        let mut kept = defaults.clone();
+        kept.windows_apps[0].enabled = false;
+        let name = kept.windows_apps[0].name.clone();
+        kept.windows_apps.retain(|w| w.name == name);
+        assert!(missing_windows_apps(&kept).iter().all(|w| w.name != name));
     }
 
     #[test]

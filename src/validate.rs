@@ -122,6 +122,18 @@ pub fn is_simple_name(text: &str, max: usize) -> bool {
         && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// A Store app package name or an optional part (capability) name for the Windows apps
+/// list, as Get-AppxPackage / Get-WindowsCapability show it: letters, digits, `.`, `-`, `_`,
+/// and `*` for any text, but not only `*` and `.`.
+pub fn is_windows_app_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 128
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*'))
+        && text.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
 /// Shortest student password. The Accounts step gives the student group its own password policy
 /// (no complexity, MinPasswordLength 4 in `Set-LabStudentPasswordPolicy`), so e.g. "password" works.
 pub const STUDENT_PASSWORD_MIN: usize = 4;
@@ -300,6 +312,26 @@ mod tests {
         assert!(is_simple_name("SERVER01", 15));
         assert!(!is_simple_name("SERVER 01", 15));
         assert_eq!(split_list("1.1.1.3, 1.0.0.3"), vec!["1.1.1.3", "1.0.0.3"]);
+    }
+
+    #[test]
+    fn windows_app_names() {
+        assert!(is_windows_app_name("Microsoft.BingNews"));
+        assert!(is_windows_app_name("king.com.*"));
+        assert!(is_windows_app_name("Hello.Face.*"));
+        assert!(is_windows_app_name("4DF9E0F8.Netflix"));
+        for bad in [
+            "",
+            "*",
+            "*.*",
+            "Microsoft BingNews",
+            "a;rm",
+            "Bing'News",
+            "x~~~~0.0.1.0",
+        ] {
+            assert!(!is_windows_app_name(bad), "{bad}");
+        }
+        assert!(!is_windows_app_name(&"a".repeat(129)));
     }
 
     #[test]

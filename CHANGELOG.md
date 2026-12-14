@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- New: Software > **Windows apps to remove**. The PCs take the apps that come with Windows and
+  the lab does not need off at their next restart: News, Weather and the other Bing apps, Xbox
+  and Game Bar, Solitaire, Clipchamp, Teams, Copilot, Outlook and Mail, Phone Link, Widgets,
+  Tips, Feedback Hub, Maps, Clock, Sound Recorder, Sticky Notes, Movies & TV, Camera, Quick
+  Assist, OneDrive and older or advertised apps, plus optional parts (Windows Media Player Legacy, Math
+  Input Panel, face sign-in, WordPad, Steps Recorder, XPS Viewer) and features (Work Folders,
+  XPS Document Writer, Recall, SMB 1.0). Store apps are removed for every user and from new
+  profiles, so the reset student profile does not get them back. One tick per line; untick to
+  keep, or add a package name. Windows Security, the Store, App Installer, Edge, Calculator,
+  Notepad, Paint, Snipping Tool, Photos, Terminal, media formats and frameworks are always kept.
+  Media Player and Get Help are listed unticked. Removing is one way: unticking later does not
+  reinstall. Lists saved by 1.11 show the new lines as unsaved additions until you save.
+  See `docs/WINDOWS-APPS.md`.
 - New: every part of Windows Security that Group Policy can turn on is now on for the lab PCs
   (step 8, "Lab - Computer Settings"). Virus & threat protection: real-time, behaviour, script
   and download scanning, potentially unwanted apps blocked, cloud protection with automatic

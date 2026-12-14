@@ -11,7 +11,13 @@
        when RapidTyping is installed in \\<server>\RapidTyping.
     3. Removes every ticked app listed under "Remove" in Config\software.json, and turns off the
        Windows features an entry names (WSL: Microsoft-Windows-Subsystem-Linux and
-       VirtualMachinePlatform; takes effect at the next restart).
+       VirtualMachinePlatform; takes effect at the next restart). Then takes off the ticked
+       Windows apps listed under "WindowsApps": Store apps are removed for every user and
+       deprovisioned (new and reset profiles do not get them back), optional parts
+       (capabilities) are removed and Windows features turned off. OneDrive is also
+       uninstalled from Program Files, taken out of the Default profile and turned off by
+       policy. The apps in
+       $KeptWindowsApps (Windows Security, Store, Calculator, Notepad, Paint, ...) are never removed.
     4. Installs every enabled app listed under "Apps" that is missing or too old. An app given as
        a .zip (Apache NetBeans) is unpacked into the folder in its options and registered under
        Installed apps; NetBeans is pointed at JAVA_HOME.
@@ -759,22 +765,269 @@ function Remove-App {
 
 function Disable-WindowsFeature {
     # Turns off the Windows optional features a Remove entry names (Features), e.g. the two
-    # that WSL needs. Only a feature that is on is changed, so once it is off later starts
-    # only read the list. The change takes effect at the next restart.
+    # that WSL needs.
     param([Parameter(Mandatory)]$App)
     if (-not $App.PSObject.Properties['Features']) { return }
-    $wanted = @($App.Features | Where-Object { $_ })
+    Disable-LabFeatures -Names @($App.Features)
+}
+
+function Disable-LabFeatures {
+    # Turns off the named Windows optional features. Only a feature that is on is changed, so
+    # once it is off later starts only read the list. The change takes effect at the next
+    # restart. A name this Windows does not have is left out. Throws after trying them all
+    # when one could not be turned off.
+    param([AllowEmptyCollection()][string[]]$Names)
+    $wanted = @($Names | Where-Object { $_ })
     if ($wanted.Count -eq 0) { return }
     # Unfiltered, then Where-Object: -FeatureName throws for a name this Windows lacks.
     $on = @(Get-WindowsOptionalFeature -Online | Where-Object {
             ($wanted -contains $_.FeatureName) -and ('Enabled', 'EnablePending' -contains [string]$_.State)
         })
+    $failed = 0
     foreach ($feature in $on) {
         Write-Log ('FEATURE  {0}: turning it off' -f $feature.FeatureName)
-        $result = Disable-WindowsOptionalFeature -Online -FeatureName $feature.FeatureName -NoRestart
-        $note = if ($result.RestartNeeded) { ' (restart needed to finish)' } else { '' }
-        Write-Log ('OFF      {0}{1}' -f $feature.FeatureName, $note)
+        try {
+            $result = Disable-WindowsOptionalFeature -Online -FeatureName $feature.FeatureName -NoRestart
+            $note = if ($result.RestartNeeded) { ' (restart needed to finish)' } else { '' }
+            Write-Log ('OFF      {0}{1}' -f $feature.FeatureName, $note)
+        }
+        catch {
+            $failed++
+            Write-Log ('ERROR    feature {0}: {1}' -f $feature.FeatureName, $_.Exception.Message)
+        }
     }
+    if ($failed -gt 0) { throw ('{0} Windows feature(s) could not be turned off' -f $failed) }
+}
+
+# Windows apps the lab needs. They are never removed, whatever the WindowsApps list says.
+# Lab Manager shows the same patterns (config::KEPT_WINDOWS_APPS; a test checks they agree).
+$KeptWindowsApps = @(
+    'Microsoft.SecHealthUI',
+    'Microsoft.WindowsStore',
+    'Microsoft.StorePurchaseApp',
+    'Microsoft.DesktopAppInstaller',
+    'Microsoft.Winget.Source',
+    'Microsoft.MicrosoftEdge*',
+    'Microsoft.WindowsCalculator',
+    'Microsoft.WindowsNotepad',
+    'Microsoft.Paint',
+    'Microsoft.ScreenSketch',
+    'Microsoft.Windows.Photos',
+    'Microsoft.WindowsTerminal',
+    'Microsoft.*Extension*',
+    'Microsoft.ApplicationCompatibilityEnhancements',
+    'Microsoft.VCLibs*',
+    'Microsoft.UI.Xaml*',
+    'Microsoft.NET.Native*',
+    'Microsoft.WindowsAppRuntime*',
+    'Microsoft.LanguageExperiencePack*'
+)
+
+function Test-KeptWindowsApp {
+    param([Parameter(Mandatory)][string]$Name)
+    foreach ($kept in $KeptWindowsApps) {
+        if ($Name -like $kept) { return $true }
+    }
+    return $false
+}
+
+function Get-LabNameList {
+    # The names in one array property of a WindowsApps entry (Packages, Capabilities,
+    # Features); none when the entry does not have it.
+    param([Parameter(Mandatory)]$Entry, [Parameter(Mandatory)][string]$Property)
+    if (-not $Entry.PSObject.Properties[$Property]) { return @() }
+    return @($Entry.$Property | Where-Object { $_ } | ForEach-Object { ([string]$_).Trim() })
+}
+
+function Remove-LabStoreApps {
+    # Deprovisions (new profiles do not get it) and removes for every user each Store app
+    # whose package name matches a pattern. Frameworks, apps Windows marks as not removable
+    # and the kept apps are left alone. Throws after trying them all when one failed.
+    param([Parameter(Mandatory)][string[]]$Patterns)
+    $provisioned = @(Get-AppxProvisionedPackage -Online)
+    $installed = @(Get-AppxPackage -AllUsers)
+    $failed = 0
+    foreach ($pattern in $Patterns) {
+        foreach ($package in @($provisioned | Where-Object { $_.DisplayName -like $pattern })) {
+            if (Test-KeptWindowsApp -Name $package.DisplayName) {
+                Write-Log ('SKIP     {0}: the lab keeps this app' -f $package.DisplayName)
+                continue
+            }
+            try {
+                $null = Remove-AppxProvisionedPackage -Online -PackageName $package.PackageName
+                Write-Log ('DEPROV   {0} (new profiles no longer get it)' -f $package.DisplayName)
+            }
+            catch {
+                $failed++
+                Write-Log ('ERROR    {0} (deprovision): {1}' -f $package.DisplayName, $_.Exception.Message)
+            }
+        }
+        $removable = @($installed | Where-Object {
+                ($_.Name -like $pattern) -and -not $_.IsFramework -and -not $_.NonRemovable
+            })
+        foreach ($package in $removable) {
+            if (Test-KeptWindowsApp -Name $package.Name) {
+                Write-Log ('SKIP     {0}: the lab keeps this app' -f $package.Name)
+                continue
+            }
+            try {
+                Remove-AppxPackage -Package $package.PackageFullName -AllUsers
+                Write-Log ('REMOVED  {0} {1} (all users)' -f $package.Name, $package.Version)
+            }
+            catch {
+                $failed++
+                Write-Log ('ERROR    {0}: {1}' -f $package.Name, $_.Exception.Message)
+            }
+        }
+    }
+    if ($failed -gt 0) { throw ('{0} Store app(s) could not be removed' -f $failed) }
+}
+
+function Remove-LabCapabilities {
+    # Removes the installed optional parts (Settings > System > Optional features) whose name,
+    # without the ~~~~version part, matches a pattern. Throws after trying them all when one failed.
+    param([Parameter(Mandatory)][string[]]$Patterns)
+    $installed = @(Get-WindowsCapability -Online | Where-Object { [string]$_.State -eq 'Installed' })
+    $failed = 0
+    foreach ($capability in $installed) {
+        $short = ([string]$capability.Name -split '~')[0]
+        if (-not @($Patterns | Where-Object { $short -like $_ }).Count) { continue }
+        try {
+            $result = Remove-WindowsCapability -Online -Name $capability.Name
+            $note = if ($result.RestartNeeded) { ' (restart needed to finish)' } else { '' }
+            Write-Log ('REMOVED  optional part {0}{1}' -f $capability.Name, $note)
+        }
+        catch {
+            $failed++
+            Write-Log ('ERROR    optional part {0}: {1}' -f $capability.Name, $_.Exception.Message)
+        }
+    }
+    if ($failed -gt 0) { throw ('{0} optional part(s) could not be removed' -f $failed) }
+}
+
+function Remove-LabOneDrive {
+    # OneDrive is installed by Windows outside the Store: per user at the first sign-in
+    # (OneDriveSetup in the Default profile's Run key) or once for the PC in Program Files.
+    # 1. Turns it off by policy ("Prevent the usage of OneDrive for file storage"), so a copy an
+    #    administrator already has in their own profile stops syncing and leaves File Explorer.
+    # 2. Takes OneDriveSetup out of the Default profile, so new profiles (the reset student
+    #    profile) do not install it at sign-in.
+    # 3. Uninstalls the per-machine copy (its entry in Installed apps).
+    $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OneDrive'
+    if (-not (Test-Path -LiteralPath $policy)) { $null = New-Item -Path $policy -Force }
+    $current = (Get-ItemProperty -LiteralPath $policy).PSObject.Properties['DisableFileSyncNGSC']
+    if (-not $current -or $current.Value -ne 1) {
+        $null = New-ItemProperty -LiteralPath $policy -Name 'DisableFileSyncNGSC' -PropertyType DWord -Value 1 -Force
+        Write-Log 'ONEDRIVE turned off by policy (DisableFileSyncNGSC)'
+    }
+
+    $hive = Join-Path $env:SystemDrive 'Users\Default\NTUSER.DAT'
+    if (Test-Path -LiteralPath $hive) { Remove-DefaultProfileOneDrive -Hive $hive }
+
+    $cmd = Join-Path $env:WINDIR 'System32\cmd.exe'
+    foreach ($entry in @(Get-InstalledApp -Match 'Microsoft OneDrive')) {
+        if (-not $entry.UninstallString) { continue }
+        Write-Log ('REMOVE   {0}' -f $entry.DisplayName)
+        $null = Invoke-Checked -FilePath $cmd -Arguments ('/s /c "{0}"' -f (Format-Command $entry.UninstallString))
+        Write-Log ('REMOVED  {0}' -f $entry.DisplayName)
+    }
+}
+
+function Remove-DefaultProfileOneDrive {
+    param([Parameter(Mandatory)][string]$Hive)
+    $reg = Join-Path $env:WINDIR 'System32\reg.exe'
+    $mount = 'LabDefaultProfile'
+    $null = Invoke-Checked -FilePath $reg -Arguments ('load HKLM\{0} "{1}"' -f $mount, $Hive)
+    try {
+        $run = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+            ('{0}\Software\Microsoft\Windows\CurrentVersion\Run' -f $mount), $true)
+        if ($run) {
+            try {
+                foreach ($name in @($run.GetValueNames() | Where-Object { $_ -like 'OneDrive*' })) {
+                    $run.DeleteValue($name)
+                    Write-Log ('ONEDRIVE new profiles no longer install it (Default profile: {0} removed)' -f $name)
+                }
+            }
+            finally { $run.Close() }
+        }
+    }
+    finally {
+        # Open handles to the hive stop it unloading: ours (released by the garbage collector)
+        # or, for a moment, a scanner's. Tried up to five times before giving up.
+        $attempt = 0
+        while ($true) {
+            $attempt++
+            [GC]::Collect()
+            [GC]::WaitForPendingFinalizers()
+            try {
+                $null = Invoke-Checked -FilePath $reg -Arguments ('unload HKLM\{0}' -f $mount)
+                break
+            }
+            catch {
+                if ($attempt -ge 5) {
+                    throw ('the Default profile stayed loaded as HKLM\{0}: {1}' -f $mount, $_.Exception.Message)
+                }
+                Start-Sleep -Milliseconds 500
+            }
+        }
+    }
+}
+
+function Remove-LabWindowsApps {
+    # The ticked entries of WindowsApps in software.json. Store apps are checked at every
+    # start (a Windows update can bring one back). Optional parts and features are slow to
+    # list, so they are checked again only when the list or the Windows build changed since
+    # the last check that had no error (marker C:\ProgramData\Lab\windows-parts-removed.txt).
+    if (-not $Software.PSObject.Properties['WindowsApps']) { return }
+    $packages = @()
+    $capabilities = @()
+    $features = @()
+    $oneDrive = $false
+    foreach ($entry in @($Software.WindowsApps)) {
+        if (-not $entry) { continue }
+        if ($entry.PSObject.Properties['Enabled'] -and -not $entry.Enabled) {
+            Write-Log ('SKIP     {0} (switched off in the Windows apps list)' -f $entry.Name)
+            continue
+        }
+        $packages += Get-LabNameList -Entry $entry -Property 'Packages'
+        $capabilities += Get-LabNameList -Entry $entry -Property 'Capabilities'
+        $features += Get-LabNameList -Entry $entry -Property 'Features'
+        if ($entry.PSObject.Properties['OneDrive'] -and $entry.OneDrive) { $oneDrive = $true }
+    }
+    $problems = @()
+    if ($oneDrive) {
+        try { Remove-LabOneDrive }
+        catch { $problems += ('OneDrive: {0}' -f $_.Exception.Message) }
+    }
+    if ($packages.Count -gt 0) {
+        try { Remove-LabStoreApps -Patterns $packages }
+        catch { $problems += $_.Exception.Message }
+    }
+
+    $os = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $stamp = 'build {0}.{1}; parts {2}; features {3}' -f $os.CurrentBuild, $os.UBR,
+        ((@($capabilities | Sort-Object -Unique)) -join ','), ((@($features | Sort-Object -Unique)) -join ',')
+    $marker = Join-Path $env:ProgramData 'Lab\windows-parts-removed.txt'
+    $done = $false
+    if (Test-Path -LiteralPath $marker) {
+        # Get-Content -Raw gives nothing for an empty file, and even [string] of that stays $null.
+        $text = Get-Content -LiteralPath $marker -Raw
+        $done = ($null -ne $text) -and ($text.Trim() -eq $stamp.Trim())
+    }
+    if (-not $done -and ($capabilities.Count -gt 0 -or $features.Count -gt 0)) {
+        $partsFailed = $false
+        if ($capabilities.Count -gt 0) {
+            try { Remove-LabCapabilities -Patterns $capabilities }
+            catch { $partsFailed = $true; $problems += $_.Exception.Message }
+        }
+        try { Disable-LabFeatures -Names $features }
+        catch { $partsFailed = $true; $problems += $_.Exception.Message }
+        if (-not $partsFailed) {
+            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $marker) -Force
+            Set-Content -LiteralPath $marker -Value $stamp -Encoding UTF8
+        }
+    }
+    if ($problems.Count -gt 0) { throw ($problems -join '; ') }
 }
 
 try {
@@ -819,6 +1072,8 @@ try {
         try { Disable-WindowsFeature -App $app }
         catch { $failed++; Write-Log ('ERROR    {0} (Windows features): {1}' -f $app.Name, $_.Exception.Message) }
     }
+    try { Remove-LabWindowsApps }
+    catch { $failed++; Write-Log ('ERROR    Windows apps: {0}' -f $_.Exception.Message) }
     foreach ($app in @($Software.Apps)) {
         if (-not $app) { continue }
         try { Install-App -App $app }
