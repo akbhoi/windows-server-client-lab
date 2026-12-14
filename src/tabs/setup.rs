@@ -955,6 +955,9 @@ fn is_product_key(key: &str) -> bool {
 
 fn installer_task(title: &str, path: &str) -> Result<PendingTask, String> {
     let trimmed = path.trim();
+    if trimmed.contains('"') {
+        return Err(format!("{title}: path cannot contain double quotes."));
+    }
     let file = Path::new(trimmed);
     if !file.is_file() {
         return Err(format!("{title}: file not found: {trimmed}"));
@@ -962,7 +965,8 @@ fn installer_task(title: &str, path: &str) -> Result<PendingTask, String> {
     let ext = file.extension().and_then(|e| e.to_str());
     let body = if ext.is_some_and(|e| e.eq_ignore_ascii_case("msi")) {
         format!(
-            "$p = Start-Process -FilePath msiexec.exe -ArgumentList ('/i \"' + {} + '\"') -Wait -PassThru\n\
+            "$msi = {}\n\
+             $p = Start-Process -FilePath msiexec.exe -ArgumentList ('/i \"{{0}}\"' -f $msi) -Wait -PassThru\n\
              Write-Output ('Installer finished, exit code ' + $p.ExitCode)",
             ps_quote(trimmed)
         )
@@ -993,5 +997,40 @@ mod tests {
         assert!(is_product_key("ABCDE-12345-FGHIJ-67890-KLMNO"));
         assert!(!is_product_key("ABCDE-12345"));
         assert!(!is_product_key("XXXXX-XXXXX-XXXXX-XXXXX-XXXX!"));
+    }
+
+    #[test]
+    fn installer_task_quotes_msi_with_double_quotes_and_escapes_apostrophes() {
+        let dir = std::env::temp_dir().join(format!(
+            "lab-manager-setup-installer-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("Teacher's Installers");
+        std::fs::create_dir_all(&sub).unwrap();
+        let msi = sub.join("mysql-installer-community.msi");
+        let exe = sub.join("veyon setup.exe");
+        std::fs::write(&msi, b"msi").unwrap();
+        std::fs::write(&exe, b"exe").unwrap();
+
+        let msi_task = installer_task("Run MySQL installer", &msi.to_string_lossy()).unwrap();
+        assert!(
+            msi_task.body.contains("Teacher''s Installers"),
+            "PowerShell literal must escape apostrophes: {}",
+            msi_task.body
+        );
+        assert!(
+            msi_task
+                .body
+                .contains("-ArgumentList ('/i \"{0}\"' -f $msi)"),
+            "msiexec must receive double-quoted path via -f: {}",
+            msi_task.body
+        );
+
+        let exe_task = installer_task("Run Veyon installer", &exe.to_string_lossy()).unwrap();
+        assert!(exe_task.body.contains("Start-Process -FilePath '"));
+        assert!(installer_task("Bad quote", "C:\\bad\"path.msi").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
