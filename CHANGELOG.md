@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.0 — 2026-12-14
 
 - New: tick lists. On the Software, Allowed programs and Websites pages every entry has a tick:
   untick it to switch it off without deleting it, tick it again later without typing it again.
@@ -29,7 +29,6 @@
 - Changed: the software lists refuse a program that is ticked in both lists also when the two
   name patterns differ but match the same program (e.g. `Eclipse Temurin JDK*21*` and
   `Eclipse Temurin JDK with Hotspot 21.*`).
-
 - Changed: Apache NetBeans is installed from its binary `.zip`, as Apache no longer makes a
   Windows `.exe` installer (only `netbeans-<version>-bin.zip`). On the Software page choose the
   `.zip` for Apache NetBeans: it goes to the share like an installer, its version is read from
