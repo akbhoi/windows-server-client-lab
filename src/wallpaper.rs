@@ -1,8 +1,10 @@
 //! The Wallpaper page: one desktop picture for every lab PC and the student seat on the server.
 //!
-//! The app converts the chosen picture to `<SoftwareRoot>\Wallpaper\wallpaper.jpg`;
-//! `Set-LabWallpaper.ps1` sets the Desktop Wallpaper policy for students, and the startup
-//! script copies the picture to each PC before anyone signs in.
+//! The teacher chooses a picture with the Windows Open dialog (or drops it on the window).
+//! The app converts it to `<SoftwareRoot>\Wallpaper\wallpaper.jpg`, which the Software share
+//! serves as `\\<server>\Software\Wallpaper\wallpaper.jpg`; `Set-LabWallpaper.ps1` sets the
+//! Desktop Wallpaper policy for students, and the startup script copies the shared picture to
+//! each PC before anyone signs in.
 
 use crate::config::LabConfig;
 use crate::runner::LineKind;
@@ -74,7 +76,6 @@ struct Job {
 
 #[derive(Default)]
 pub struct WallpaperPage {
-    path: String,
     style: Style,
     preview: Option<Preview>,
     job: Option<Job>,
@@ -124,12 +125,11 @@ pub fn poll(app: &mut LabApp, ctx: &egui::Context) {
         }
         JobResult::Preview(_, Err(e)) | JobResult::Saved(Err(e)) => app.note(LineKind::Error, e),
         JobResult::Saved(Ok((width, height))) => {
-            let shared = shared_file(&app.cfg);
             app.note(
                 LineKind::Info,
                 format!(
-                    "Picture saved as {} ({width} x {height}).",
-                    shared.display()
+                    "Picture copied to the server share as {} ({width} x {height}).",
+                    share_path(&app.cfg)
                 ),
             );
             let args = format!("-Style {}", app.wallpaper.style.arg());
@@ -144,6 +144,26 @@ pub fn shared_file(cfg: &LabConfig) -> PathBuf {
     Path::new(&cfg.software_root)
         .join("Wallpaper")
         .join("wallpaper.jpg")
+}
+
+/// The same file as the lab PCs see it, through the Software share.
+pub fn share_path(cfg: &LabConfig) -> String {
+    format!(r"\\{}\Software\Wallpaper\wallpaper.jpg", cfg.server_name)
+}
+
+/// The Windows Open dialog for a JPG, PNG or BMP picture.
+fn pick_picture() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        rfd::FileDialog::new()
+            .set_title("Choose the wallpaper picture")
+            .add_filter("Picture (.jpg, .png, .bmp)", &["jpg", "jpeg", "png", "bmp"])
+            .pick_file()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 /// Converts a JPG, PNG or BMP picture to a JPEG file, scaled down to at most `MAX_SIDE`
@@ -183,12 +203,8 @@ pub fn convert_to_jpeg(source: &Path, target: &Path) -> Result<(u32, u32), Strin
     Ok((rgb.width(), rgb.height()))
 }
 
-fn load_preview(app: &mut LabApp) {
-    let path = PathBuf::from(app.wallpaper.path.trim().trim_matches('"'));
+fn load_preview(app: &mut LabApp, path: PathBuf) {
     app.wallpaper.preview = None;
-    if path.as_os_str().is_empty() {
-        return;
-    }
     spawn_job(app, "Reading the picture", move || {
         let result = read_preview(&path);
         JobResult::Preview(path, result)
@@ -231,9 +247,8 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
     let dropped = ui
         .ctx()
         .input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
-    if let Some(path) = dropped {
-        app.wallpaper.path = path.display().to_string();
-        load_preview(app);
+    if let (Some(path), None) = (dropped, &app.wallpaper.job) {
+        load_preview(app, path);
     }
     if !Path::new(&app.cfg.software_root).is_dir() {
         theme::callout(
@@ -251,18 +266,19 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         ui,
         None,
         "Choose a picture",
-        "A JPG, PNG or BMP file. Drag it onto this window, or type its full path and click Show. \
-         Pictures larger than 4K are scaled down.",
+        "A JPG, PNG or BMP file: click Choose a picture, or drag it onto this window. Pictures \
+         larger than 4K are scaled down. The app copies it to the server share, so every PC \
+         reads the same file.",
         |ui| {
-            ui.horizontal(|ui| {
-                let field = ui.add(
-                    theme::field(&mut app.wallpaper.path, theme::FIELD + 160.0)
-                        .hint_text("C:\\Users\\Public\\Pictures\\school.jpg"),
-                );
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.horizontal_wrapped(|ui| {
                 let idle = app.wallpaper.job.is_none();
-                if theme::button(ui, idle, "Show") || (enter && idle) {
-                    load_preview(app);
+                if theme::button(ui, idle, "Choose a picture...") {
+                    if let Some(path) = pick_picture() {
+                        load_preview(app, path);
+                    }
+                }
+                if let Some(preview) = &app.wallpaper.preview {
+                    theme::hint(ui, &preview.source.display().to_string());
                 }
             });
             ui.add_space(theme::space::S);
@@ -321,7 +337,11 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
     });
     ui.add_space(theme::space::S);
     let status = if is_set {
-        format!("A lab wallpaper is set: {}", shared.display())
+        format!(
+            "A lab wallpaper is set: {} (on the server: {})",
+            share_path(&app.cfg),
+            shared.display()
+        )
     } else {
         "No lab wallpaper is set: the PCs show the Windows default.".to_string()
     };
@@ -376,6 +396,18 @@ mod tests {
         let target = dir.join("wallpaper.jpg");
         assert_eq!(convert_to_jpeg(&source, &target), Ok((MAX_SIDE, 50)));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn share_path_is_the_software_share() {
+        let cfg = LabConfig {
+            server_name: "SERVER01".into(),
+            ..LabConfig::default()
+        };
+        assert_eq!(
+            share_path(&cfg),
+            r"\\SERVER01\Software\Wallpaper\wallpaper.jpg"
+        );
     }
 
     #[test]
