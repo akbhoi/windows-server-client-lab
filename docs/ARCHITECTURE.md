@@ -40,7 +40,7 @@
 | `validate.rs` | Pure validation helpers, unit-tested |
 | `installers.rs` | Software page "Installer on the share" and the step 5 checklist: Windows Open dialog (`rfd`, Windows only), `destination()` keeps the entry's share path (extension swapped if .msi/.exe changes), runs `Import-LabInstaller.ps1` as `TaskKind::Installer`; the `LABINSTALLER:` line updates Lowest version (and name, Match, MSI args for a new entry) and saves `software.json` |
 | `help.rs` | Help tab: `<exe folder>\Docs` (guide PDF/docx, `Release notes.txt`) and `Scripts`, opened with explorer.exe; how-to list with Go there |
-| `wallpaper.rs` | Wallpaper tab: dropped file or typed path, preview texture, `convert_to_jpeg` (image crate, scaled to at most 3840 px, temp file + rename) to `<SoftwareRoot>\Wallpaper\wallpaper.jpg`, then `Set-LabWallpaper.ps1` |
+| `wallpaper.rs` | Wallpaper tab: picture chosen with the Open dialog (`rfd`, Windows only) or dropped on the window, preview texture, `convert_to_jpeg` (image crate, scaled to at most 3840 px, temp file + rename) to `<SoftwareRoot>\Wallpaper\wallpaper.jpg`, then `Set-LabWallpaper.ps1` |
 
 ### Where scripts are run from
 
