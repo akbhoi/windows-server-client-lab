@@ -270,7 +270,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
          larger than 4K are scaled down. The app copies it to the server share, so every PC \
          reads the same file.",
         |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let idle = app.wallpaper.job.is_none();
                 if theme::button(ui, idle, "Choose a picture...") {
                     if let Some(path) = pick_picture() {
