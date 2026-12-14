@@ -8,8 +8,8 @@
   and the number of errors on the closed Activity bar. Escape closes a confirmation or a log;
   Enter confirms once the required word (DELETE) is typed.
 - New: Lab PCs: show All, On, Off or only PCs with Problems, and find a seat by name or address.
-  A PC hidden by the filter or the search is unselected, so Restart, Power off or Delete student
-  files only ever reach the PCs on screen.
+  Selections add up across searches, but Restart, Power off, Delete student files and the other
+  actions only reach the selected PCs on screen; the count shows how many are hidden and left out.
 - Fixed: the MySQL step reported mysql.exe's exit code after it could already have changed.
 - Fixed: installer paths in setup steps are passed to msiexec in double quotes; a path with a
   double quote is refused.

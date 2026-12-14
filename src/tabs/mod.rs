@@ -8,7 +8,7 @@ mod setup;
 mod software;
 
 pub use maintenance::maintenance;
-pub use pcs::{pcs, PcFilter, PcsPage};
+pub use pcs::{pcs, pcs_action_targets, PcFilter, PcsPage};
 pub use programs::programs;
 pub(crate) use programs::programs_changes;
 pub use settings::{

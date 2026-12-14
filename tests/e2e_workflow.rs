@@ -274,17 +274,19 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
             let out = run_frame(&ctx, &mut app, viewport);
             assert!(!out.shapes.is_empty());
         }
-        // A filter that hides a selected PC unselects it, so actions never reach hidden PCs.
+        // A filter that hides a selected PC keeps it selected (selections add up across
+        // searches), but actions only reach the PCs on screen.
         app.pc_selected = ["LAB-01", "LAB-02"]
             .iter()
             .map(|n| (*n).to_string())
             .collect();
         app.pcs_page.filter = PcFilter::Problems;
         let _ = run_frame(&ctx, &mut app, viewport);
+        assert_eq!(app.pc_selected.len(), 2, "a hidden PC lost its selection");
         assert_eq!(
-            app.pc_selected.iter().collect::<Vec<_>>(),
-            vec!["LAB-02"],
-            "a PC hidden by the filter stayed selected"
+            tabs::pcs_action_targets(&app),
+            vec!["LAB-02".to_string()],
+            "an action would reach a PC hidden by the filter"
         );
         app.pc_selected.clear();
         app.pcs_page.filter = PcFilter::All;
