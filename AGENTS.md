@@ -30,8 +30,8 @@ Cargo.toml, build.rs        build.rs embeds a requireAdministrator manifest on W
 src/main.rs                 thin executable: calls lab_manager::run() (bin has test = false)
 src/lib.rs                  app state, layout (sidebar, pages, output console), confirm dialog, task results
 src/theme.rs                palette, Windows fonts (Segoe UI / Cascadia Mono, egui fallback), card/button helpers
-src/tabs.rs                 the tabs (PCs, Software, Programs, Maintenance, Settings);
-                            setup steps are step_1 … step_11, shared with the wizard
+src/tabs/                   modular tab pages (pcs, software, programs, maintenance, settings)
+                            and setup.rs (step_1 … step_11, shared with the wizard)
 src/websites.rs             Websites tab: filter mode, site lists with add/remove checks, Apply bar
 src/wallpaper.rs            Wallpaper tab: picture preview, conversion to JPEG, Set-LabWallpaper task
 src/printers.rs             Printers tab: share a USB printer on the server, students' permission, default, print queue

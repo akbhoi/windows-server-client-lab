@@ -61,7 +61,7 @@ one (`Graphics: …`). If it cannot start, it shows why in a message box and sav
 `C:\ProgramData\LabManager\startup-error.log`. To force the software renderer (for a faulty
 graphics driver), set the environment variable `LAB_MANAGER_RENDERER=software`.
 
-Optional checks: `cargo test` (44 tests) and `cargo clippy --all-targets`.
+Optional checks: `cargo test` (98 unit + 4 end-to-end tests) and `cargo clippy --all-targets`.
 
 ## Building the installer
 
