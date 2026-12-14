@@ -441,6 +441,102 @@ function Remove-LabServerSeat {
     Write-Host 'Dedicated server: the student group may no longer sign in on the server.'
 }
 
+function Set-LabDefenderPolicy {
+    # Windows Security, "Virus & threat protection" (Lab - Computer Settings). Values are the
+    # Microsoft Defender Antivirus Administrative Templates. Definitions and cloud look-ups pass
+    # the web filter ($RequiredSites in Set-LabWebFilter.ps1). With tamper protection on (set in
+    # the Windows Security app, not by Group Policy), Windows keeps these on by itself as well.
+    param($Gpo)
+    $defender = 'HKLM\Software\Policies\Microsoft\Windows Defender'
+    $realTime = "$defender\Real-Time Protection"
+    # Real-time protection always on: files, downloads and attachments, programs' behaviour,
+    # scripts (AMSI); a scan as soon as it is switched back on.
+    Set-LabPolicy $Gpo $realTime 'DisableRealtimeMonitoring' DWord 0
+    Set-LabPolicy $Gpo $realTime 'DisableBehaviorMonitoring' DWord 0
+    Set-LabPolicy $Gpo $realTime 'DisableOnAccessProtection' DWord 0
+    Set-LabPolicy $Gpo $realTime 'DisableIOAVProtection' DWord 0
+    Set-LabPolicy $Gpo $realTime 'DisableScriptScanning' DWord 0
+    Set-LabPolicy $Gpo $realTime 'DisableScanOnRealtimeEnable' DWord 0
+    # Potentially unwanted apps blocked; USB drives and archives scanned.
+    Set-LabPolicy $Gpo $defender 'PUAProtection' DWord 1
+    Set-LabPolicy $Gpo "$defender\Scan" 'DisableRemovableDriveScanning' DWord 0
+    Set-LabPolicy $Gpo "$defender\Scan" 'DisableArchiveScanning' DWord 0
+    # Cloud-delivered protection (advanced MAPS), safe samples sent automatically, block at first
+    # sight, cloud block level High.
+    Set-LabPolicy $Gpo "$defender\Spynet" 'SpynetReporting' DWord 2
+    Set-LabPolicy $Gpo "$defender\Spynet" 'SubmitSamplesConsent' DWord 1
+    Set-LabPolicy $Gpo "$defender\Spynet" 'DisableBlockAtFirstSeen' DWord 0
+    Set-LabPolicy $Gpo "$defender\MpEngine" 'MpCloudBlockLevel' DWord 2
+    # Network protection (block): no connections to known malicious or phishing sites from any
+    # program, not only from Edge.
+    $exploitGuard = "$defender\Windows Defender Exploit Guard"
+    Set-LabPolicy $Gpo "$exploitGuard\Network Protection" 'EnableNetworkProtection' DWord 1
+    # Attack surface reduction rules, all in block mode (1). Left out on purpose: "PSExec and WMI
+    # process creations" (remote management), "executable files unless they meet a prevalence,
+    # age or trusted list criterion" and "advanced protection against ransomware" (both block
+    # rarely seen school programs), "copied or impersonated system tools" (new rule). Controlled
+    # folder access stays off: it stops unknown programs (Workbench, NetBeans, RapidTyping, ...)
+    # saving into Documents = C:\StudentFiles.
+    $asrRules = @(
+        '56a863a9-875e-4185-98a7-b882c64b5ce5'   # abuse of exploited vulnerable signed drivers
+        '9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2'   # credential stealing from LSASS
+        'e6db77e5-3df2-4cf1-b95a-636979351e5b'   # persistence through WMI event subscription
+        'd4f940ab-401b-4efc-aadc-ad5f3c50688a'   # Office applications creating child processes
+        '3b576869-a4ec-4529-8536-b80a7769e899'   # Office applications creating executable content
+        '75668c1f-73b5-4cf0-bb93-3ecf5cb7cc84'   # Office applications injecting code into other processes
+        '26190899-1602-49e8-8b27-eb1d0a1ce869'   # Office communication application creating child processes
+        '92e97fa1-2edf-4476-bdd6-9dd0b4dddc7b'   # Win32 API calls from Office macros
+        '7674ba52-37eb-4a4f-a9a1-f0f9a1619a2c'   # Adobe Reader creating child processes
+        'be9ba2d9-53ea-4cdc-84e5-9b1eeee46550'   # executable content from email client and webmail
+        'd3e037e1-3eb8-44c8-a917-57927947596d'   # JavaScript or VBScript launching downloaded executable content
+        '5beb7efe-fd9a-4556-801d-275e5ffc04cc'   # potentially obfuscated scripts
+        'b2b3f03d-6a65-4f7b-a9c7-1c7ef74a9ba4'   # untrusted and unsigned processes that run from USB
+        '33ddedf1-c6e0-47cb-833e-de6133960387'   # rebooting the machine in Safe Mode
+    )
+    Set-LabPolicy $Gpo "$exploitGuard\ASR" 'ExploitGuard_ASR_Rules' DWord 1
+    foreach ($rule in $asrRules) { Set-LabPolicy $Gpo "$exploitGuard\ASR\Rules" $rule String '1' }
+}
+
+function Set-LabSmartScreenPolicy {
+    # Windows Security, "App & browser control" (Lab - Computer Settings): SmartScreen for files
+    # and programs from the internet, in Edge (sites, downloads, unwanted apps) and phishing
+    # protection, all without a "Run anyway" or "Continue" for students. Exploit protection keeps
+    # Windows' own system settings; nobody can change them in the Windows Security app.
+    param($Gpo)
+    $system = 'HKLM\Software\Policies\Microsoft\Windows\System'
+    Set-LabPolicy $Gpo $system 'EnableSmartScreen' DWord 1
+    Set-LabPolicy $Gpo $system 'ShellSmartScreenLevel' String 'Block'
+    $edge = 'HKLM\Software\Policies\Microsoft\Edge'
+    Set-LabPolicy $Gpo $edge 'SmartScreenEnabled' DWord 1
+    Set-LabPolicy $Gpo $edge 'SmartScreenPuaEnabled' DWord 1
+    Set-LabPolicy $Gpo $edge 'PreventSmartScreenPromptOverride' DWord 1
+    Set-LabPolicy $Gpo $edge 'PreventSmartScreenPromptOverrideForFiles' DWord 1
+    # Enhanced phishing protection (Windows 11 22H2 and later): warns when the Windows password
+    # is typed into a phishing site or reused on a site.
+    $phishing = 'HKLM\Software\Policies\Microsoft\Windows\WTDS\Components'
+    Set-LabPolicy $Gpo $phishing 'ServiceEnabled' DWord 1
+    Set-LabPolicy $Gpo $phishing 'NotifyMalicious' DWord 1
+    Set-LabPolicy $Gpo $phishing 'NotifyPasswordReuse' DWord 1
+    Set-LabPolicy $Gpo 'HKLM\Software\Policies\Microsoft\Windows Defender Security Center\App and Browser protection' 'DisallowExploitProtectionOverride' DWord 1
+}
+
+function Set-LabDeviceSecurityPolicy {
+    # Windows Security, "Device security" (Lab - Computer Settings): core isolation. Memory
+    # integrity (virtualization-based security, needs Secure Boot) and LSA protection, both
+    # "without UEFI lock" so a later policy change can switch them off again. PCs whose
+    # hardware cannot run them simply stay without. Credential Guard is left to Windows (on by
+    # default on Enterprise/IoT Enterprise where the hardware allows; Pro has none).
+    param($Gpo)
+    $deviceGuard = 'HKLM\Software\Policies\Microsoft\Windows\DeviceGuard'
+    Set-LabPolicy $Gpo $deviceGuard 'EnableVirtualizationBasedSecurity' DWord 1
+    Set-LabPolicy $Gpo $deviceGuard 'RequirePlatformSecurityFeatures' DWord 1
+    Set-LabPolicy $Gpo $deviceGuard 'HypervisorEnforcedCodeIntegrity' DWord 2
+    # LSA protection: the policy "Configure LSASS to run as a protected process" writes this value.
+    Set-LabPreference $Gpo Computer 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa' 'RunAsPPL' DWord 2
+    # Microsoft's vulnerable driver block list (Windows' default since 11 22H2; kept on here).
+    Set-LabPreference $Gpo Computer 'HKLM\SYSTEM\CurrentControlSet\Control\CI\Config' 'VulnerableDriverBlocklistEnable' DWord 1
+}
+
 function Set-LabComputerSecurity {
     # Security settings for the lab PCs (Lab - Computer Settings).
     param($Gpo)
@@ -448,13 +544,9 @@ function Set-LabComputerSecurity {
     Set-LabPolicy $Gpo 'HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' DWord 255
     Set-LabPolicy $Gpo 'HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoAutorun' DWord 1
     Set-LabPolicy $Gpo 'HKLM\Software\Policies\Microsoft\Windows\Explorer' 'NoAutoplayfornonVolume' DWord 1
-    # Microsoft Defender: real-time protection always on, potentially unwanted apps blocked,
-    # USB drives scanned. Definitions update through the web filter (AllowedSites.txt).
-    $defender = 'HKLM\Software\Policies\Microsoft\Windows Defender'
-    Set-LabPolicy $Gpo $defender 'PUAProtection' DWord 1
-    Set-LabPolicy $Gpo "$defender\Real-Time Protection" 'DisableRealtimeMonitoring' DWord 0
-    Set-LabPolicy $Gpo "$defender\Real-Time Protection" 'DisableBehaviorMonitoring' DWord 0
-    Set-LabPolicy $Gpo "$defender\Scan" 'DisableRemovableDriveScanning' DWord 0
+    Set-LabDefenderPolicy -Gpo $Gpo
+    Set-LabSmartScreenPolicy -Gpo $Gpo
+    Set-LabDeviceSecurityPolicy -Gpo $Gpo
     # No LLMNR or NetBIOS name look-ups (a laptop on the lab network could answer them and catch
     # sign-in hashes). The lab finds everything through the server's DNS.
     Set-LabPolicy $Gpo 'HKLM\Software\Policies\Microsoft\Windows NT\DNSClient' 'EnableMulticast' DWord 0
