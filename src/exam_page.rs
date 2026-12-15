@@ -10,24 +10,12 @@ use crate::{kit, After, LabApp, PendingTask};
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 
-/// The program folders an exam may allow: the ticked allowed-programs list, without the ones
-/// exam mode always allows and without Store apps.
+/// The program folders an exam may allow (see `exam::program_choices`).
 pub fn program_choices(app: &LabApp) -> Vec<String> {
-    let Some(programs) = &app.programs else {
-        return Vec::new();
-    };
-    programs
-        .allowed_program_folders
-        .iter()
-        .filter(|p| exam::is_program_folder(p))
-        .filter(|p| {
-            !exam::ALWAYS_ALLOWED
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(p))
-        })
-        .filter(|p| !p.to_ascii_lowercase().contains("windowsapps"))
-        .cloned()
-        .collect()
+    app.programs
+        .as_ref()
+        .map(exam::program_choices)
+        .unwrap_or_default()
 }
 
 /// The seat plan field of the exam form.
@@ -132,7 +120,7 @@ pub fn mode_card(app: &mut LabApp, ui: &mut Ui) {
 }
 
 /// "%PROGRAMFILES%\LibreOffice\*" -> "LibreOffice".
-fn folder_label(rule: &str) -> String {
+pub(crate) fn folder_label(rule: &str) -> String {
     rule.split('\\')
         .nth(1)
         .unwrap_or(rule)
@@ -202,21 +190,12 @@ fn turn_on(app: &mut LabApp, programs: Vec<String>) -> Result<(), String> {
     if !app.can_start(&task) {
         return Err("Another task is running. Turn exam mode on when it has finished.".into());
     }
-    // An earlier attempt that did not finish keeps the modes from before exam mode.
-    let mode = match ExamMode::load()? {
-        Some(mut earlier) => {
-            earlier.programs = programs;
-            earlier
-        }
-        None => ExamMode {
-            started: Some(Local::now().naive_local()),
-            applied: false,
-            filter_before: app.progress.web_filter_mode.clone(),
-            programs_before: app.progress.app_locker_mode.clone(),
-            programs,
-        },
-    };
-    mode.save()?;
+    exam::prepare_on(
+        &app.progress.web_filter_mode,
+        &app.progress.app_locker_mode,
+        programs,
+        Local::now().naive_local(),
+    )?;
     state(app, ActivityKind::Exam).refresh_soon();
     app.start(task);
     Ok(())
@@ -243,19 +222,7 @@ fn turn_off(app: &mut LabApp, mode: &ExamMode) {
 
 /// After the switch ran without an error.
 pub fn switched(app: &mut LabApp, on: bool) {
-    let result = if on {
-        match ExamMode::load() {
-            Ok(Some(mut mode)) => {
-                mode.applied = true;
-                mode.save()
-            }
-            Ok(None) => Ok(()),
-            Err(e) => Err(e),
-        }
-    } else {
-        ExamMode::remove()
-    };
-    if let Err(e) = result {
+    if let Err(e) = exam::finish_switch(on) {
         state(app, ActivityKind::Exam).error = Some(e);
     }
     state(app, ActivityKind::Exam).refresh_soon();

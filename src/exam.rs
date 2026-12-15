@@ -83,6 +83,59 @@ pub fn is_program_folder(rule: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || " %\\*()._-+".contains(c))
 }
 
+/// The program folders an exam may allow: the ticked allowed-programs list, without the ones
+/// exam mode always allows and without Store apps.
+pub fn program_choices(programs: &config::AllowedPrograms) -> Vec<String> {
+    programs
+        .allowed_program_folders
+        .iter()
+        .filter(|p| is_program_folder(p))
+        .filter(|p| !ALWAYS_ALLOWED.iter().any(|a| a.eq_ignore_ascii_case(p)))
+        .filter(|p| !p.to_ascii_lowercase().contains("windowsapps"))
+        .cloned()
+        .collect()
+}
+
+/// Saves the exam mode before the switch runs, so it can always be turned off again. An earlier
+/// attempt that did not finish keeps the modes from before exam mode.
+pub fn prepare_on(
+    filter_before: &str,
+    programs_before: &str,
+    programs: Vec<String>,
+    now: NaiveDateTime,
+) -> Result<ExamMode, String> {
+    let mode = match ExamMode::load()? {
+        Some(mut earlier) => {
+            earlier.programs = programs;
+            earlier
+        }
+        None => ExamMode {
+            started: Some(now),
+            applied: false,
+            filter_before: filter_before.to_string(),
+            programs_before: programs_before.to_string(),
+            programs,
+        },
+    };
+    mode.save()?;
+    Ok(mode)
+}
+
+/// After the switch ran without an error: on is marked applied, off removes the state.
+pub fn finish_switch(on: bool) -> Result<(), String> {
+    if on {
+        match ExamMode::load()? {
+            Some(mut mode) => {
+                mode.applied = true;
+                mode.save()
+            }
+            None => Ok(()),
+        }
+    } else {
+        ExamMode::remove()
+    }
+}
+
 /// The Edge step that matches a web filter mode.
 fn edge_step(filter: &str) -> &'static str {
     if filter == "AllowList" {

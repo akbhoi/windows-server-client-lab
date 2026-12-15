@@ -16,6 +16,10 @@ pub mod help;
 mod install;
 pub mod installers;
 pub mod kit;
+pub mod phone;
+pub mod phone_auth;
+pub mod phone_page;
+pub mod phone_web;
 pub mod practical;
 pub mod practical_page;
 pub mod printers;
@@ -55,6 +59,7 @@ pub enum Tab {
     Maintenance,
     Backup,
     Settings,
+    Phone,
     Help,
 }
 
@@ -78,7 +83,7 @@ impl Tab {
                 Tab::Backup,
             ],
         ),
-        ("Setting up", &[Tab::Settings, Tab::Help]),
+        ("Setting up", &[Tab::Settings, Tab::Phone, Tab::Help]),
     ];
     fn icon(self) -> &'static str {
         match self {
@@ -95,6 +100,7 @@ impl Tab {
             Tab::Maintenance => theme::icon::MAINTENANCE,
             Tab::Backup => theme::icon::BACKUP,
             Tab::Settings => theme::icon::SETTINGS,
+            Tab::Phone => theme::icon::PHONE,
             Tab::Help => theme::icon::HELP,
         }
     }
@@ -113,6 +119,7 @@ impl Tab {
             Tab::Maintenance => "Maintenance",
             Tab::Backup => "Backup",
             Tab::Settings => "Settings",
+            Tab::Phone => "Phone access",
             Tab::Help => "Help",
         }
     }
@@ -156,6 +163,9 @@ pub enum After {
     SignInTask(bool),
     /// Exam mode was switched on (true) or off (false).
     ExamMode(bool),
+    /// The phone tunnel was installed (true: phone access on) or removed (false, recorded
+    /// even when the task failed, so the phone site stops answering either way).
+    PhoneAccess(bool),
 }
 
 /// A short result shown in the corner of the window: errors until closed, other results
@@ -172,12 +182,13 @@ const MAX_FLASHES: usize = 3;
 
 /// Scripts, with their exact arguments, that only read. Only these may run while a task
 /// that changes something is running (`Slot::ReadOnly`); everything else waits its turn.
-const READ_ONLY_SCRIPTS: [(&str, &str); 5] = [
+const READ_ONLY_SCRIPTS: [(&str, &str); 6] = [
     (printers::SCRIPT, printers::LIST_ARGS),
     ("Get-LabStatus.ps1", ""),
     ("Set-LabWebFilter.ps1", "-Mode Show"),
     ("Install-LabAdGuard.ps1", "-Step Status"),
     ("Get-LabSetupState.ps1", ""),
+    (phone_page::SCRIPT, phone_page::STATUS_ARGS),
 ];
 
 /// The body of a task that runs one script.
@@ -315,6 +326,7 @@ pub struct LabApp {
     pub practical: practical_page::PracticalPage,
     pub exam: practical_page::PracticalPage,
     pub backup: backup_page::BackupPage,
+    pub phone: phone_page::PhonePage,
     /// The notification-area icon (Windows; `None` elsewhere or when it could not be added).
     background: Option<tray::Background>,
     pub window_prefs: tray::WindowPrefs,
@@ -351,6 +363,18 @@ pub struct LabApp {
     /// Where wizard progress is saved (`%ProgramData%\LabManager\setup-progress.json` in normal
     /// runs; `None` or a temp path in headless tests).
     progress_path: Option<PathBuf>,
+    /// The progress file as this window last read or wrote it, and when that was checked:
+    /// the service changes it too (a web filter change from the phone).
+    progress_stamp: Option<WriteStamp>,
+    progress_checked: Option<Instant>,
+}
+
+/// Length and change time of a file, to notice that another program wrote it.
+type WriteStamp = (u64, std::time::SystemTime);
+
+fn write_stamp(path: &Path) -> Option<WriteStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 impl LabApp {
@@ -509,6 +533,7 @@ impl LabApp {
             practical: practical_page::PracticalPage::default(),
             exam: practical_page::PracticalPage::exam(),
             backup: backup_page::BackupPage::default(),
+            phone: phone_page::PhonePage::default(),
             background: None,
             window_prefs: tray::WindowPrefs::default(),
             hide_after_start: false,
@@ -530,6 +555,8 @@ impl LabApp {
             pcs_auto_paused: false,
             debug: None,
             progress_path,
+            progress_stamp: None,
+            progress_checked: None,
         };
         app.refresh_settings_text();
         app
@@ -604,14 +631,47 @@ impl LabApp {
 
     /// Keeps the wizard's progress so it continues after a restart. Holds no secrets.
     pub fn save_progress(&mut self) {
-        let Some(path) = &self.progress_path else {
+        let Some(path) = self.progress_path.clone() else {
             return;
         };
-        if let Err(err) = config::save_json(path, &self.progress) {
+        if let Err(err) = config::save_json(&path, &self.progress) {
             self.note(
                 LineKind::Error,
                 format!("Could not save the setup progress: {err}"),
             );
+        }
+        self.progress_stamp = write_stamp(&path);
+    }
+
+    /// Reads the setup progress again when another program (the service) changed the file,
+    /// at most every two seconds, so this window does not save an old web filter mode over it.
+    fn reload_progress_if_changed(&mut self) {
+        if self
+            .progress_checked
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.progress_checked = Some(Instant::now());
+        let Some(path) = self.progress_path.clone() else {
+            return;
+        };
+        let stamp = write_stamp(&path);
+        if stamp.is_none() || stamp == self.progress_stamp {
+            return;
+        }
+        let first_look = self.progress_stamp.is_none();
+        self.progress_stamp = stamp;
+        if first_look {
+            return;
+        }
+        match SetupProgress::load_from(&path) {
+            Ok(Some(progress)) => {
+                self.progress = progress;
+                self.filter_live = None;
+            }
+            Ok(None) => {}
+            Err(err) => self.note(LineKind::Error, err),
         }
     }
 
@@ -776,6 +836,7 @@ impl LabApp {
                 Ok(None) => {}
                 Err(err) => self.note(LineKind::Error, err),
             }
+            self.progress_stamp = write_stamp(&path);
         }
         self.filter_live = None;
         self.deploy_to_share();
@@ -980,6 +1041,9 @@ impl LabApp {
         if let Some(after @ (After::BackupGathered | After::Restored)) = after {
             backup_page::task_finished(self, after, done.success);
         }
+        if after == Some(After::PhoneAccess(false)) {
+            phone_page::set_enabled(self, false);
+        }
         if after == Some(After::ReloadCustomScripts) {
             // Also after a failure: part of the folder may be gone.
             self.custom_scripts.reload();
@@ -1018,6 +1082,7 @@ impl LabApp {
                 ),
             },
             TaskKind::Printers => printers::finished(self, done),
+            TaskKind::Tunnel => phone_page::finished(self, done),
             TaskKind::Installer => {
                 if let Some(target) = self.importing.take() {
                     if done.success {
@@ -1087,8 +1152,10 @@ impl LabApp {
                 self.save_window_prefs();
             }
             Some(After::ExamMode(on)) => exam_page::switched(self, on),
+            Some(After::PhoneAccess(true)) => phone_page::set_enabled(self, true),
             Some(
                 After::FilterOffForUpdates
+                | After::PhoneAccess(false)
                 | After::ReloadCustomScripts
                 | After::BackupGathered
                 | After::Restored,
@@ -1208,6 +1275,36 @@ impl LabApp {
 
     fn sidebar_footer(&mut self, ui: &mut egui::Ui) {
         ui.add_space(theme::space::S);
+        if self.phone.settings.enabled {
+            let clicked = ui
+                .horizontal(|ui| {
+                    ui.add_space(theme::space::XS);
+                    egui::Frame::new()
+                        .fill(theme::AMBER_SOFT)
+                        .corner_radius(egui::CornerRadius::same(theme::radius::PILL))
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}  Phone access is ON",
+                                    theme::icon::PHONE
+                                ))
+                                .font(theme::semibold(theme::text::SMALL))
+                                .color(theme::AMBER),
+                            );
+                        })
+                        .response
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Open the Phone access page")
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                self.switch_tab(Tab::Phone);
+            }
+            ui.add_space(theme::space::XS);
+        }
         let mode = websites::current_mode(self);
         let (label, fg, bg) = if self.filter_is_off() {
             ("Filter: Off", theme::RED, theme::RED_SOFT)
@@ -1644,6 +1741,11 @@ impl LabApp {
         self.handle_finished();
         wallpaper::poll(self, ui.ctx());
         backup_page::poll(self, ui.ctx());
+        phone_page::poll(self);
+        self.reload_progress_if_changed();
+        // The service changes those files too: look again now and then while nothing moves
+        // (not more often than every 5 s, so an idle window stays idle).
+        ui.ctx().request_repaint_after(Duration::from_secs(5));
         custom_scripts::poll(self, ui.ctx());
         if self.runner.is_busy() || self.runner.query_busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -1845,6 +1947,7 @@ impl LabApp {
             Tab::Maintenance => tabs::maintenance(self, ui),
             Tab::Backup => backup_page::page(self, ui),
             Tab::Settings => tabs::settings(self, ui),
+            Tab::Phone => phone_page::page(self, ui),
             Tab::Help => help::page(self, ui),
         }
     }

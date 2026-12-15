@@ -72,7 +72,7 @@ fn spawn_job(
 }
 
 /// A new folder name inside the backup folder, e.g. `.staging-1765790000123` (milliseconds).
-fn work_dir(cfg: &LabConfig, kind: &str) -> PathBuf {
+pub(crate) fn work_dir(cfg: &LabConfig, kind: &str) -> PathBuf {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -150,32 +150,13 @@ pub fn task_finished(app: &mut LabApp, after: After, success: bool) {
                 .clone()
                 .map(|path| (path, app.progress.clone()));
             spawn_job(app, "Saving the backup", move || {
-                let result = (|| {
-                    let (entries, name) = backup::collect(
-                        &cfg,
-                        &settings,
-                        progress.as_ref().map(|(p, s)| (p.as_path(), s)),
-                        &staging,
-                    )?;
-                    let packed = backup::pack(&entries, &password, None)?;
-                    let dir = backup::backups_dir(&cfg);
-                    let file = dir.join(name);
-                    let tmp = file.with_extension("tmp-labmanager");
-                    std::fs::write(&tmp, &packed)
-                        .and_then(|()| std::fs::rename(&tmp, &file))
-                        .map_err(|e| format!("Could not write {}: {e}", file.display()))?;
-                    let pruned = backup::prune(&dir, backup::KEEP)?.len();
-                    Ok((file, pruned))
-                })();
-                // The gathered parts are in the file now (or the backup failed): either way the
-                // unencrypted folder goes.
-                let cleanup = std::fs::remove_dir_all(&staging).map_err(|e| {
-                    format!(
-                        "Could not delete {} ({e}). Delete it by hand: it holds unencrypted settings.",
-                        staging.display()
-                    )
-                });
-                JobResult::Saved(result.and_then(|saved| cleanup.map(|()| saved)))
+                JobResult::Saved(backup::save_and_clean(
+                    &cfg,
+                    &settings,
+                    progress.as_ref().map(|(p, s)| (p.as_path(), s)),
+                    &staging,
+                    &password,
+                ))
             });
         }
         After::Restored => {

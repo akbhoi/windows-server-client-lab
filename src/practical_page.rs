@@ -442,7 +442,7 @@ fn pick_file() -> Option<PathBuf> {
 }
 
 /// What a seat shows under its name, and its tile state.
-fn seat_view(seat: Option<&Seat>, over: bool, now: NaiveDateTime) -> (PcState, String) {
+pub(crate) fn seat_view(seat: Option<&Seat>, over: bool, now: NaiveDateTime) -> (PcState, String) {
     let Some(seat) = seat else {
         return (PcState::Off, "Not seen".into());
     };

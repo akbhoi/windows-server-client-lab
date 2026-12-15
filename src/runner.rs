@@ -27,6 +27,8 @@ pub enum TaskKind {
     Filter,
     /// Output contains a `LABPRINTERS:` JSON line (Set-LabPrinter.ps1).
     Printers,
+    /// Output contains a `LABTUNNEL:` JSON line (Install-LabTunnel.ps1).
+    Tunnel,
     /// Another task that only reads (AdGuard status, Windows update progress).
     Query,
 }
@@ -42,19 +44,21 @@ impl TaskKind {
                 | TaskKind::Check
                 | TaskKind::Filter
                 | TaskKind::Printers
+                | TaskKind::Tunnel
                 | TaskKind::Query
         )
     }
 }
 
 /// Lines starting with these carry JSON for the app, not text for people.
-const MACHINE_PREFIXES: [&str; 6] = [
+const MACHINE_PREFIXES: [&str; 7] = [
     "LABSTATUS:",
     "LABDETECT:",
     "LABINSTALLER:",
     "LABCHECK:",
     "LABFILTER:",
     "LABPRINTERS:",
+    "LABTUNNEL:",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
