@@ -71,12 +71,12 @@ fn spawn_job(
     app.backup.job = Some(Job { what, rx });
 }
 
-/// A new folder name inside the backup folder, e.g. `.staging-1765790000`.
+/// A new folder name inside the backup folder, e.g. `.staging-1765790000123` (milliseconds).
 fn work_dir(cfg: &LabConfig, kind: &str) -> PathBuf {
-    let secs = SystemTime::now()
+    let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    backup::backups_dir(cfg).join(format!(".{kind}-{secs}"))
+        .map_or(0, |d| d.as_millis());
+    backup::backups_dir(cfg).join(format!(".{kind}-{millis}"))
 }
 
 /// Deletes a working folder; a failure is reported, because it may hold the Veyon key.
