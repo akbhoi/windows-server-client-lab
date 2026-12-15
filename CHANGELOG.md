@@ -60,7 +60,7 @@
 - New: **Backup** page. One file, locked with a password (age format), with every Lab Manager
   setting: the lab policies, Veyon keys and settings, AdGuard Home settings, the installer list,
   the app's settings and lists, custom scripts and the wallpaper. The newest 8 stay in
-  `D:\Backups` (administrators only). Restore shows what the file holds, puts it back and applies
+  `Backups` on the drive of the software root, `D:\Backups` by default (administrators only). Restore shows what the file holds, puts it back and applies
   the policies, web filter, allowed programs, Veyon and wallpaper again in the saved modes. The
   wizard can fill in its settings from a backup when you move to a new server.
 - New: **Apply now on PCs** after any Group Policy change (banner, PCs page, right-click menu):
