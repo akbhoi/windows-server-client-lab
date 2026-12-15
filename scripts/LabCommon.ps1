@@ -67,6 +67,12 @@ function Get-LabDefaultProfilePath {
     return $path
 }
 
+function Get-LabWorkbenchConnectionName {
+    # Name of seat N's saved Workbench connection; the desktop shortcut opens it by this name.
+    param([Parameter(Mandatory)][ValidateRange(1, 99)][int]$Seat)
+    return ('My database (lab{0:D2})' -f $Seat)
+}
+
 function Get-LabWorkbenchXml {
     # MySQL Workbench's saved connections file (%APPDATA%\MySQL\Workbench\connections.xml) with one
     # connection: seat N's login labNN on the lab MySQL server (ServerIp, port 3306), default schema
@@ -92,7 +98,7 @@ function Get-LabWorkbenchXml {
         ('        <value type="string" key="schema">{0}</value>' -f $login),
         ('        <value type="string" key="userName">{0}</value>' -f $login),
         '      </value>',
-        ('      <value type="string" key="name">My database ({0})</value>' -f $login),
+        ('      <value type="string" key="name">{0}</value>' -f (Get-LabWorkbenchConnectionName -Seat $Seat)),
         '    </value>',
         '  </value>',
         '</data>'
