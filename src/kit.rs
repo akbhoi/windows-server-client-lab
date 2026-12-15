@@ -349,7 +349,7 @@ pub enum DialogKind {
 
 /// A modal dialog over a dimmed page: icon and title, a body, an optional typed word, then
 /// Cancel and the confirm button. Escape cancels. The confirm button is enabled only when the
-/// typed word matches (letter case ignored) and `ready` is true.
+/// typed word matches exactly (capitals too) and `ready` is true.
 pub struct Dialog<'a> {
     pub id: &'a str,
     pub title: &'a str,
@@ -453,7 +453,12 @@ impl<'a> Dialog<'a> {
                                     .color(INK),
                             );
                             let field = ui.add(theme::field(typed, width).hint_text(*word));
-                            word_ok = typed.trim().eq_ignore_ascii_case(word);
+                            // The field is focused when the dialog opens, so the word can
+                            // be typed straight away.
+                            if ui.memory(|m| m.focused().is_none()) {
+                                field.request_focus();
+                            }
+                            word_ok = typed.trim() == *word;
                             enter =
                                 field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         }

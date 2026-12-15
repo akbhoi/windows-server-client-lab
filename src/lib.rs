@@ -1234,49 +1234,26 @@ impl LabApp {
         let Some(confirm) = self.confirm.as_mut() else {
             return;
         };
-        let mut decision: Option<bool> = None;
-        let frame = egui::Frame::popup(&ctx.global_style())
-            .corner_radius(egui::CornerRadius::same(theme::radius::CARD))
-            .inner_margin(egui::Margin::same(24));
-        let modal = egui::Modal::new(egui::Id::unique("lab-manager-confirm")).frame(frame);
-        modal.show(ctx, |ui| {
-            ui.set_max_width(480.0);
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                decision = Some(false);
-            }
-            ui.label(
-                egui::RichText::new(&confirm.title)
-                    .font(theme::semibold(theme::text::HEADING))
-                    .color(theme::INK),
-            );
-            ui.add_space(theme::space::XS);
-            ui.label(egui::RichText::new(&confirm.body).color(theme::MUTED));
-            let mut enter_pressed = false;
-            if let Some(word) = confirm.require_word {
-                ui.add_space(theme::space::S);
-                theme::callout(
-                    ui,
-                    theme::Tone::Error,
-                    &format!("This cannot be undone. Type {word} to confirm."),
-                );
-                let field = ui.add(theme::field(&mut confirm.typed, theme::FIELD_SHORT));
-                enter_pressed = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            }
-            ui.add_space(theme::space::M);
-            ui.horizontal(|ui| {
-                let allowed = confirm
-                    .require_word
-                    .is_none_or(|w| confirm.typed.trim() == w);
-                if (enter_pressed && allowed)
-                    || theme::danger_filled_button(ui, allowed, &confirm.action)
-                {
-                    decision = Some(true);
+        let mut dialog = kit::Dialog::new(
+            "lab-manager-confirm",
+            &confirm.title,
+            kit::DialogKind::Danger,
+            &confirm.action,
+        );
+        let word = confirm.require_word;
+        if let Some(word) = word {
+            dialog.require_word = Some((word, &mut confirm.typed));
+        }
+        let body = &confirm.body;
+        let decision = dialog
+            .show(ctx, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(body).color(theme::INK)).wrap());
+                if word.is_some() {
+                    ui.add_space(theme::space::S);
+                    theme::callout(ui, theme::Tone::Error, "This cannot be undone.");
                 }
-                if theme::button(ui, true, "Cancel") {
-                    decision = Some(false);
-                }
-            });
-        });
+            })
+            .map(|result| result == kit::DialogResult::Confirm);
         match decision {
             Some(true) => {
                 if let Some(confirm) = self.confirm.take() {
