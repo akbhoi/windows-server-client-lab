@@ -336,16 +336,19 @@ function renderMore() {
 
 // ---------------------------------------------------------------------------- Loading
 
+// Returns true when the state was read.
 async function load() {
   try {
     state = await api("/api/state");
     render();
+    return true;
   } catch (e) {
     if (e.status === 403 || e.status === 503) {
       clearInterval(polling);
       polling = null;
     }
     showError(e.message);
+    return false;
   }
 }
 
@@ -366,7 +369,8 @@ for (const b of document.querySelectorAll("nav.bottom button")) {
   });
 }
 
-$("reload").addEventListener("click", load);
+// After a refusal stopped the polling, a successful reload starts it again.
+$("reload").addEventListener("click", () => load().then((ok) => { if (ok && !polling) startPolling(); }));
 $("pcs-refresh").addEventListener("click", () => act({ Action: "RefreshPcs" }));
 $("pcs-all").addEventListener("click", () => { state.AllPcs.forEach((n) => selected.add(n)); renderPcs(); });
 $("pcs-none").addEventListener("click", () => { selected.clear(); renderPcs(); });

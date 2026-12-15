@@ -705,13 +705,11 @@ fn upload(shared: &Arc<Mutex<Shared>>, query: &str, body: &[u8]) -> Reply {
     }
     let dir = uploads_dir();
     let result = (|| {
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir)
-                .map_err(|e| format!("cannot empty {}: {e}", dir.display()))?;
-        }
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        std::fs::write(dir.join(&name), body).map_err(|e| format!("cannot save the file: {e}"))
+        std::fs::write(dir.join(&name), body).map_err(|e| format!("cannot save the file: {e}"))?;
+        remove_other_uploads(&dir, &name);
+        Ok::<(), String>(())
     })();
     match result {
         Ok(()) => {
@@ -719,6 +717,24 @@ fn upload(shared: &Arc<Mutex<Shared>>, query: &str, body: &[u8]) -> Reply {
             message(200, &name)
         }
         Err(e) => message(500, &e),
+    }
+}
+
+/// Deletes earlier uploads, keeping `keep`: only the last upload can start a practical. A file
+/// that cannot be deleted now (being copied for a practical) goes at the next upload.
+fn remove_other_uploads(dir: &Path, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy() != keep {
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                note(&format!(
+                    "Phone: could not delete the earlier upload {}: {e}",
+                    entry.path().display()
+                ));
+            }
+        }
     }
 }
 
