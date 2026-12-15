@@ -1,6 +1,8 @@
 //! The Allowed programs (AppLocker) tab: allowed folders, blocked Windows tools and Store apps.
 
-use super::{lists_problem, new_builtins_note, rapid_typing_stage, RapidTypingStage};
+use super::{
+    contains_ignore_case, lists_problem, new_builtins_note, rapid_typing_stage, RapidTypingStage,
+};
 use crate::config::{self, AllowedPrograms};
 use crate::runner::LineKind;
 use crate::theme::{self, BarAction, Tone};
@@ -249,7 +251,7 @@ fn rule_list_rows(on: &mut Vec<String>, off: &mut Vec<String>, raw_search: &str,
     let mut shown = 0;
     let (mut flip, mut delete) = (None, None);
     for (rule, ticked) in &rows {
-        if !search.is_empty() && !rule.to_lowercase().contains(&search) {
+        if !contains_ignore_case(rule, &search) {
             continue;
         }
         shown += 1;

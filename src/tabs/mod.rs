@@ -239,9 +239,28 @@ pub(crate) fn update_progress_body(cfg: &LabConfig) -> String {
     )
 }
 
+/// True when `haystack` contains `needle`, ignoring ASCII case, without allocating: the
+/// search boxes run this for every row on every frame.
+pub(crate) fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    needle.is_empty()
+        || haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contains_ignore_case_matches_like_lowercase_contains() {
+        assert!(contains_ignore_case("LAB-07", "lab-0"));
+        assert!(contains_ignore_case("192.168.10.107", "10.10"));
+        assert!(contains_ignore_case("anything", ""));
+        assert!(!contains_ignore_case("LAB-07", "lab-08"));
+        assert!(!contains_ignore_case("ab", "abc"));
+    }
 
     #[test]
     fn names_argument() {

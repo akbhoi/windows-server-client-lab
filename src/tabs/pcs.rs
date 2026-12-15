@@ -1,6 +1,6 @@
 //! The Lab PCs tab: classroom seating plan, status filter & search, actions and startup logs.
 
-use super::names_arg;
+use super::{contains_ignore_case, names_arg};
 use crate::config;
 use crate::runner::TaskKind;
 use crate::theme;
@@ -101,10 +101,10 @@ fn pc_matches_filter(
     search_lower: &str,
 ) -> bool {
     if !search_lower.is_empty() {
-        let name_hit = name.to_lowercase().contains(search_lower);
+        let name_hit = contains_ignore_case(name, search_lower);
         let status_hit = status.is_some_and(|pc| {
-            pc.ip.to_lowercase().contains(search_lower)
-                || pc.last_log.to_lowercase().contains(search_lower)
+            contains_ignore_case(&pc.ip, search_lower)
+                || contains_ignore_case(&pc.last_log, search_lower)
         });
         if !name_hit && !status_hit {
             return false;
