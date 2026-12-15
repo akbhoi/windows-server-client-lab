@@ -227,6 +227,13 @@ function Set-WorkbenchConnection {
     # Saved MySQL Workbench connection for this seat (login labNN on the lab MySQL server, no saved
     # password), put in the Default user profile. The student profile is deleted at every start and
     # made again from the Default profile at sign-in, so the connection is always there.
+    # MySQL Workbench 26 (an Electron app in Program Files\MySQL\MySQL Workbench) starts
+    # powershell.exe every time it opens, to lock down its settings folder. Students may not run
+    # PowerShell (AppLocker), so for them it stops with "spawnSync powershell.exe UNKNOWN". It also
+    # does not read the 8.0 connections file written below. The lab uses Workbench 8.0 CE.
+    if (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'MySQL\MySQL Workbench\resources\app')) {
+        Write-Log 'WARNING  MySQL Workbench 26 is installed: it needs PowerShell, which students cannot start, so it shows an error for them. Put the Workbench 8.0 CE installer on the Software page and keep "MySQL Workbench 26" in the Remove list.'
+    }
     $seat = Get-LabSeatNumber -Lab $Lab -ComputerName $env:COMPUTERNAME
     if ($seat -eq 0) { Write-Log ('MYSQL    {0} is not a lab seat; no Workbench connection' -f $env:COMPUTERNAME); return }
     if (Set-LabWorkbenchConnection -Lab $Lab -Seat $seat -ProfilePath (Get-LabDefaultProfilePath)) {
