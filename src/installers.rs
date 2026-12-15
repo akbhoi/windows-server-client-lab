@@ -506,7 +506,9 @@ mod tests {
 
     #[test]
     fn destination_keeps_the_expected_name() {
-        let source = Path::new(r"C:\Users\me\Downloads\LibreOffice_25.2.1_Win_x86-64.msi");
+        // Built with the native separator: on Linux a backslash is part of the file name.
+        let chosen = |file: &str| Path::new("Downloads").join(file);
+        let source = &chosen("LibreOffice_25.2.1_Win_x86-64.msi");
         let existing = entry("LibreOffice", r"LibreOffice\libreoffice.msi");
         assert_eq!(
             destination(&existing, source).unwrap(),
@@ -519,21 +521,21 @@ mod tests {
         );
         let named = entry("Notepad++", "");
         assert_eq!(
-            destination(&named, Path::new(r"D:\npp.8.7.Installer.x64.exe")).unwrap(),
+            destination(&named, &chosen("npp.8.7.Installer.x64.exe")).unwrap(),
             r"Notepad\npp.8.7.Installer.x64.exe"
         );
         let exe_now = entry("NetBeans", r"NetBeans\netbeans-setup.exe");
         assert_eq!(
-            destination(&exe_now, Path::new(r"D:\netbeans.msi")).unwrap(),
+            destination(&exe_now, &chosen("netbeans.msi")).unwrap(),
             r"NetBeans\netbeans-setup.msi"
         );
-        assert!(destination(&existing, Path::new(r"D:\readme.txt")).is_err());
+        assert!(destination(&existing, &chosen("readme.txt")).is_err());
         assert!(destination(&entry("X", r"..\x.msi"), source).is_err());
         assert_eq!(
-            destination(&exe_now, Path::new(r"D:\netbeans-29-bin.zip")).unwrap(),
+            destination(&exe_now, &chosen("netbeans-29-bin.zip")).unwrap(),
             r"NetBeans\netbeans-setup.zip"
         );
-        assert!(destination(&exe_now, Path::new(r"D:\netbeans.tar.gz")).is_err());
+        assert!(destination(&exe_now, &chosen("netbeans.tar.gz")).is_err());
         assert!(destination(&entry("X", r"C:\x.msi"), source).is_err());
     }
 

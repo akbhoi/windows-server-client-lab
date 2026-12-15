@@ -130,7 +130,7 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
         "The seating plan of the lab. Click PCs to select them; click one PC to see its details.",
     );
     auto_refresh_pcs(app, ui);
-    pcs_summary(app, ui, &names);
+    pcs_summary(app, ui, &names, &shown_names(app, &names));
     ui.add_space(theme::space::S);
     let shown = pcs_filter_bar(app, ui, &names);
     ui.add_space(theme::space::M);
@@ -240,6 +240,11 @@ fn pcs_filter_bar(app: &mut LabApp, ui: &mut Ui, names: &[String]) -> Vec<String
             app.pcs_page.search.clear();
         }
     });
+    shown_names(app, names)
+}
+
+/// The PCs the filter and the search let through, in seating order.
+fn shown_names(app: &LabApp, names: &[String]) -> Vec<String> {
     let search_lower = app.pcs_page.search.trim().to_lowercase();
     names
         .iter()
@@ -247,6 +252,22 @@ fn pcs_filter_bar(app: &mut LabApp, ui: &mut Ui, names: &[String]) -> Vec<String
             let status = app.pcs.iter().find(|p| &p.name == *name);
             pc_matches_filter(name, status, app.pcs_page.filter, &search_lower)
         })
+        .cloned()
+        .collect()
+}
+
+/// The PCs an action started now would reach: the selected ones the filter and search show.
+pub fn pcs_action_targets(app: &LabApp) -> Vec<String> {
+    shown_selected(app, &shown_names(app, &app.cfg.pc_names()))
+}
+
+/// The selected PCs that are on screen. Actions and details use only these, so a PC hidden
+/// by the filter or the search is never restarted or emptied by mistake; it stays selected
+/// and counts again once it is shown.
+fn shown_selected(app: &LabApp, shown: &[String]) -> Vec<String> {
+    app.pc_selected
+        .iter()
+        .filter(|n| shown.contains(n))
         .cloned()
         .collect()
 }
@@ -267,7 +288,7 @@ fn pcs_toolbar(app: &mut LabApp, ui: &mut Ui, busy: bool, names: &[String], show
             ui.add_space(gap);
             let right = ui.allocate_ui_with_layout(Vec2::new(details, 0.0), layout, |ui| {
                 ui.set_width(details);
-                pc_details(app, ui);
+                pc_details(app, ui, shown);
             });
             // A divider as tall as the taller column. Not ui.separator(): in a horizontal
             // layout it takes all the height left and the card grows to the window's bottom.
@@ -291,7 +312,7 @@ fn pcs_toolbar_actions(
     names: &[String],
     shown: &[String],
 ) {
-    let selected: Vec<String> = app.pc_selected.iter().cloned().collect();
+    let selected = shown_selected(app, shown);
     ui.horizontal_wrapped(|ui| {
         if theme::primary_button(
             ui,
@@ -300,14 +321,13 @@ fn pcs_toolbar_actions(
         ) {
             app.start(status_task(app));
         }
-        if shown.len() < names.len() && !shown.is_empty() {
-            let label = format!("Select shown ({})", shown.len());
-            if theme::button(ui, true, &label) {
-                app.pc_selected.extend(shown.iter().cloned());
-            }
-        }
-        if theme::button(ui, true, "Select all") {
-            app.pc_selected = names.iter().cloned().collect();
+        let label = if shown.len() < names.len() {
+            format!("Select all shown ({})", shown.len())
+        } else {
+            "Select all".to_string()
+        };
+        if theme::button(ui, !shown.is_empty(), &label) {
+            app.pc_selected.extend(shown.iter().cloned());
         }
         if theme::button(ui, !app.pc_selected.is_empty(), "Select none") {
             app.pc_selected.clear();
@@ -411,7 +431,7 @@ fn pc_danger_actions(
     });
 }
 
-fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
+fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String], shown: &[String]) {
     if app.pcs.is_empty() {
         let text = if app.runner.query_kind_is(TaskKind::Status) {
             "Reading which PCs are switched on…"
@@ -444,33 +464,40 @@ fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String]) {
             );
         }
         if !app.pc_selected.is_empty() {
-            theme::pill(
-                ui,
-                &format!("{} selected", app.pc_selected.len()),
-                theme::ACCENT,
-                theme::ACCENT_SOFT,
-            );
+            let visible = shown_selected(app, shown).len();
+            let hidden = app.pc_selected.len() - visible;
+            let text = if hidden == 0 {
+                format!("{visible} selected")
+            } else {
+                format!("{visible} selected, {hidden} hidden and left out")
+            };
+            theme::pill(ui, &text, theme::ACCENT, theme::ACCENT_SOFT);
         }
         if let Some(when) = app.pcs_refreshed {
+            // Minutes only: the window redraws once a minute for it, not every second.
             let secs = when.elapsed().as_secs();
-            let checked = if secs < 5 {
-                "Checked just now".to_string()
-            } else if secs < 60 {
-                format!("Checked {secs} s ago")
+            let checked = if secs < 60 {
+                "Checked less than a minute ago".to_string()
             } else {
                 format!("Checked {} min ago", secs / 60)
             };
             theme::hint(ui, &checked);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(60 - secs % 60));
         }
     });
 }
 
+/// Height of the PC details title row: the height of a status pill.
+const DETAILS_HEADER_HEIGHT: f32 = 38.0;
+
 /// Everything known about the one selected PC, with its startup log one click away. The rows
 /// are the same whether or not one PC is selected, and each is one line (the full text shows on
 /// hover), so this column always has the same height.
-fn pc_details(app: &mut LabApp, ui: &mut Ui) {
-    let name = match app.pc_selected.len() {
-        1 => app.pc_selected.first().cloned(),
+fn pc_details(app: &mut LabApp, ui: &mut Ui, shown: &[String]) {
+    let selected = shown_selected(app, shown);
+    let name = match selected.as_slice() {
+        [one] => Some(one.clone()),
         _ => None,
     };
     let status = name
@@ -478,6 +505,8 @@ fn pc_details(app: &mut LabApp, ui: &mut Ui) {
         .and_then(|n| app.pcs.iter().find(|p| &p.name == n).cloned());
     let title = name.clone().unwrap_or_else(|| "PC details".to_string());
     ui.horizontal(|ui| {
+        // As tall as the status pill, so the pill appearing does not push the tiles down.
+        ui.set_min_height(DETAILS_HEADER_HEIGHT);
         ui.label(
             RichText::new(title)
                 .font(theme::semibold(theme::text::SECTION))
@@ -493,9 +522,7 @@ fn pc_details(app: &mut LabApp, ui: &mut Ui) {
             }
         }
     });
-    for (label, value, color) in
-        pc_detail_rows(name.as_deref(), app.pc_selected.len(), status.as_ref())
-    {
+    for (label, value, color) in pc_detail_rows(name.as_deref(), selected.len(), status.as_ref()) {
         ui.horizontal(|ui| {
             let size = Vec2::new(90.0, ui.spacing().interact_size.y);
             let layout = egui::Layout::left_to_right(egui::Align::Center);

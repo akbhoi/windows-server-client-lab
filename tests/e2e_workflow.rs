@@ -12,14 +12,14 @@ use lab_manager::config::{self, AppEntry, LabConfig};
 use lab_manager::custom_scripts;
 use lab_manager::installers::{self, ImportTarget};
 use lab_manager::printers::{PrintJob, Printer, ServerPrinters};
-use lab_manager::runner::{ps_quote, FinishedTask, LineKind, Runner, Slot, TaskKind};
+use lab_manager::runner::{FinishedTask, LineKind, TaskKind};
 use lab_manager::tabs::{self, PcFilter};
 use lab_manager::wallpaper;
 use lab_manager::websites;
 use lab_manager::wizard::{self, SetupProgress};
 use lab_manager::{After, LabApp, PcStatus, PendingTask, Tab};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 struct ScratchDir {
@@ -192,6 +192,10 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
     let helper_src = scratch.path.join("library.ini");
     fs::write(&helper_src, "share=library\r\n").expect("write helper file");
     let custom_root = scratch.path.join("LabScripts");
+    // Created here, not by add_script: on Windows a folder add_script creates is locked to
+    // Administrators and SYSTEM, which an unelevated test process cannot read back (the app
+    // itself always runs elevated). An existing folder is used as it is.
+    fs::create_dir_all(&custom_root).expect("create custom scripts folder");
     let script_name =
         custom_scripts::add_script(&custom_root, &script_src).expect("add custom script");
     custom_scripts::add_files(&custom_root, &script_name, &[helper_src]).expect("add helper");
@@ -274,6 +278,21 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
             let out = run_frame(&ctx, &mut app, viewport);
             assert!(!out.shapes.is_empty());
         }
+        // A filter that hides a selected PC keeps it selected (selections add up across
+        // searches), but actions only reach the PCs on screen.
+        app.pc_selected = ["LAB-01", "LAB-02"]
+            .iter()
+            .map(|n| (*n).to_string())
+            .collect();
+        app.pcs_page.filter = PcFilter::Problems;
+        let _ = run_frame(&ctx, &mut app, viewport);
+        assert_eq!(app.pc_selected.len(), 2, "a hidden PC lost its selection");
+        assert_eq!(
+            tabs::pcs_action_targets(&app),
+            vec!["LAB-02".to_string()],
+            "an action would reach a PC hidden by the filter"
+        );
+        app.pc_selected.clear();
         app.pcs_page.filter = PcFilter::All;
         app.pcs_page.search = "102".into();
         let _ = run_frame(&ctx, &mut app, viewport);
@@ -446,12 +465,17 @@ fn e2e_list_and_settings_edit_save_undo_and_deploy_lifecycle() {
     assert!(!app.tab_unsaved(Tab::Software));
 
     // 3. Settings edit -> validation catches errors -> undo restores saved settings.
+    // Compared with the problems before the edit: off Windows the scratch folders are not
+    // "D:\Folder" paths, which the settings check reports too.
+    let before = tabs::settings_problems(&app);
     app.cfg.server_ip = "not-an-ip".into();
     assert!(app.tab_unsaved(Tab::Settings));
-    assert!(!tabs::settings_problems(&app).is_empty());
+    assert!(tabs::settings_problems(&app).len() > before.len());
     app.undo_settings();
     assert!(!app.tab_unsaved(Tab::Settings));
-    assert!(tabs::settings_problems(&app).is_empty());
+    assert_eq!(tabs::settings_problems(&app), before);
+    #[cfg(windows)]
+    assert!(before.is_empty());
 }
 
 #[test]
@@ -620,6 +644,9 @@ fn e2e_protocol_handlers_and_state_machine() {
 #[cfg(windows)]
 #[test]
 fn e2e_live_powershell_runner_secrets_streams_and_all_scripts_ast() {
+    use lab_manager::runner::{ps_quote, Runner, Slot};
+    use std::path::Path;
+
     let scratch = ScratchDir::new("powershell");
     let cfg = scratch.lab_config();
     config::deploy_to(&cfg, &scratch.app_settings()).expect("deploy scripts");

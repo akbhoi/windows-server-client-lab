@@ -509,7 +509,12 @@ pub fn progress_card(app: &mut LabApp, ui: &mut Ui) {
                 }
             });
             ui.add_space(theme::space::S);
-            if theme::button(ui, !busy, "Check what is already set up") {
+            if theme::button_with_tip(
+                ui,
+                !busy,
+                "Check what is already set up",
+                "Looks on this server which steps are done. Changes nothing.",
+            ) {
                 let task = check_task(app);
                 app.start(task);
             }
@@ -1156,7 +1161,12 @@ fn step_page(app: &mut LabApp, ui: &mut Ui, step: u8) {
         theme::pill(ui, text, fg, bg);
         mark_done_button(app, ui, step);
         let check_label = format!("{} Check what is already set up", theme::icon::REFRESH);
-        if theme::button(ui, !app.runner.is_busy(), &check_label) {
+        if theme::button_with_tip(
+            ui,
+            !app.runner.is_busy(),
+            &check_label,
+            "Looks on this server which steps are done. Changes nothing.",
+        ) {
             let task = check_task(app);
             app.start(task);
         }
@@ -1200,10 +1210,21 @@ fn mark_done_button(app: &mut LabApp, ui: &mut Ui, step: u8) {
         return;
     }
     if app.progress.steps_done.contains(&step) {
-        if theme::button(ui, true, "Mark as not done") {
+        if theme::button_with_tip(
+            ui,
+            true,
+            "Mark as not done",
+            "Takes the tick away, for example to run the step again.",
+        ) {
             set_step_done(app, step, false);
         }
-    } else if theme::button(ui, true, "I did this another way: mark as done") {
+    } else if theme::button_with_tip(
+        ui,
+        true,
+        "I did this another way: mark as done",
+        "Only if this step was done outside Lab Manager and worked. \
+         \"Check what is already set up\" on the Finished page can also find it.",
+    ) {
         set_step_done(app, step, true);
     }
 }
