@@ -1,8 +1,9 @@
 <Project Sdk="WixToolset.Sdk/7.0.1">
-  <!-- The .msi. Build with installer\build.ps1, which passes ProductVersion and ExeSource. -->
+  <!-- The .msi. Build with installer\build.ps1, which passes ProductVersion, ExeSource and ClientSource. -->
   <PropertyGroup>
     <ProductVersion Condition="'$(ProductVersion)' == ''">0.0.0</ProductVersion>
     <ExeSource Condition="'$(ExeSource)' == ''">$(MSBuildThisFileDirectory)..\target\release\lab-manager.exe</ExeSource>
+    <ClientSource Condition="'$(ClientSource)' == ''">$(MSBuildThisFileDirectory)..\target\release\lab-client.exe</ClientSource>
     <OutputName>LabManager-$(ProductVersion)</OutputName>
     <InstallerPlatform>x64</InstallerPlatform>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -10,7 +11,7 @@
          per-machine (Scope="perMachine"), so they are the all-users folders and an HKLM key path
          is correct for the shortcut components. -->
     <SuppressIces>ICE38;ICE43;ICE57</SuppressIces>
-    <DefineConstants>ProductVersion=$(ProductVersion);ExeSource=$(ExeSource);RepoRoot=$(MSBuildThisFileDirectory)..\</DefineConstants>
+    <DefineConstants>ProductVersion=$(ProductVersion);ExeSource=$(ExeSource);ClientSource=$(ClientSource);RepoRoot=$(MSBuildThisFileDirectory)..\</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Package.wxs" />

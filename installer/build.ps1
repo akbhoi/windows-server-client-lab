@@ -4,7 +4,7 @@
     dist\LabManager-Setup-<version>.exe (the setup wizard with the .msi inside).
 
 .DESCRIPTION
-    1. cargo build --release (skip with -SkipCargo)
+    1. cargo build --release --workspace (Lab Manager and Lab Client; skip with -SkipCargo)
     2. docs\Computer Lab Setup Guide.pdf is made again from the .docx when the .docx is newer
        and LibreOffice is installed
     3. dotnet build of installer\LabManager.Bundle.wixproj (WiX Toolset v7 from NuGet), which
@@ -31,9 +31,12 @@ function Invoke-Checked {
 
 Push-Location $repo
 try {
-    if (-not $SkipCargo) { Invoke-Checked -File 'cargo' -Arguments @('build', '--release') }
+    if (-not $SkipCargo) { Invoke-Checked -File 'cargo' -Arguments @('build', '--release', '--workspace') }
     $exe = Join-Path $repo 'target\release\lab-manager.exe'
-    if (-not (Test-Path -LiteralPath $exe)) { throw ('{0} is missing: run cargo build --release.' -f $exe) }
+    $client = Join-Path $repo 'target\release\lab-client.exe'
+    foreach ($built in $exe, $client) {
+        if (-not (Test-Path -LiteralPath $built)) { throw ('{0} is missing: run cargo build --release --workspace.' -f $built) }
+    }
 
     $docx = Join-Path $repo 'docs\Computer Lab Setup Guide.docx'
     $pdf = Join-Path $repo 'docs\Computer Lab Setup Guide.pdf'
@@ -56,7 +59,7 @@ try {
 
     Write-Host ('Building the installer for Lab Manager {0} ...' -f $version)
     Invoke-Checked -File 'dotnet' -Arguments @('build', (Join-Path $PSScriptRoot 'LabManager.Bundle.wixproj'),
-        '-c', 'Release', '-nologo', ('-p:ProductVersion=' + $version), ('-p:ExeSource=' + $exe))
+        '-c', 'Release', '-nologo', ('-p:ProductVersion=' + $version), ('-p:ExeSource=' + $exe), ('-p:ClientSource=' + $client))
 
     $dist = Join-Path $repo 'dist'
     $null = New-Item -ItemType Directory -Path $dist -Force

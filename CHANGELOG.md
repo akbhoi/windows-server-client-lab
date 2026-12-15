@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.15.0 — 2026-12-15
+
+- New: **Practical** page. Start a practical with a starting file or a blank one (Word, Excel,
+  PowerPoint, LibreOffice, text, Java, Python), for all or chosen PCs, with an optional end time.
+  The page shows each seat live: who checked in, whether the file is open, saved or submitted,
+  and warns when the same student checks in twice. The work is collected when a student
+  presses Submit and from every PC when the practical ends (End practical now or the end time),
+  into `D:\LabWork\Practicals\<date title>\<class-roll NAME (PC)>`; PCs that are off are tried
+  again every 2 minutes; Collect again fetches what is still missing.
+- New: **Lab Client** on every lab PC: an icon next to the clock, started at every sign-in, that
+  cannot be closed (no Close or Quit; closing the window hides it). When a practical starts it
+  asks for class, roll number and name, gives the student their own copy of the file and opens
+  it; Open my file, Submit my work, and a "time is up" message. Its menu has What is running now,
+  Help and About. The PCs install it from the share at their next restart.
+- New: Settings, **Classes for practicals** (for example 6 A, 7 A, ... 10 A).
+- Changed: students can no longer open Task Manager (Lab - Student Restrictions). Run the Group
+  Policy step once. Run Allowed programs again so Lab Client is allowed in Enforce mode.
+
 ## 1.14.0 — 2026-12-15
 
 - New: **Updates** page (moved from Maintenance) with a monthly schedule: the third Tuesday (or

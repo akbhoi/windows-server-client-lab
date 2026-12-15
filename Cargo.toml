@@ -1,6 +1,9 @@
+[workspace]
+members = [".", "client"]
+
 [package]
 name = "lab-manager"
-version = "1.14.0"
+version = "1.15.0"
 edition = "2021"
 description = "Manage the school computer lab (Windows Server 2025 domain) without the terminal"
 publish = false
@@ -24,6 +27,8 @@ egui-phosphor = "0.15"
 age = { version = "0.13", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+# The service listens for Lab Client on the lab network (plain HTTP, port 8471).
+tiny_http = "0.12"
 
 # Windows Open dialogs for choosing installer files.
 [target.'cfg(windows)'.dependencies]

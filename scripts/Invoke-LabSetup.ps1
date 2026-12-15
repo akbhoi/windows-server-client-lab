@@ -761,6 +761,8 @@ function Invoke-GroupPolicy {
     Set-LabPolicy $r $system 'DisableRegistryTools' DWord 1
     Set-LabPolicy $r $system 'DisableLockWorkstation' DWord 1
     Set-LabPolicy $r $system 'DisableChangePassword' DWord 1
+    # No Task Manager: students cannot end Lab Client (or the exam tools) that way.
+    Set-LabPolicy $r $system 'DisableTaskMgr' DWord 1
     Set-LabPolicy $r 'HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop' 'ScreenSaverIsSecure' String '0'
     Set-LabPolicy $r $explorer 'HideSCANetwork' DWord 1   # no network icon: students cannot pick a Wi-Fi network
     Set-LabPolicy $r 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop' 'NoChangingWallPaper' DWord 1

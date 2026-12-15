@@ -47,7 +47,38 @@
 | `schedule.rs` | The monthly update schedule (`schedules.json` in `%ProgramData%\LabManager`, written by the Updates page): day rules (Nth or last weekday, or day 1–28), next start, `updates_due` (run, wait, or skip a start missed by more than 3 hours), the script arguments. `schedule-state.json` keeps the last start the service handled, so saving a schedule never repeats or skips a run |
 | `service.rs` | The background service "LabManager" (same exe, `--service`, SYSTEM, automatic start; `windows-service` crate). Every 30 s it writes `service.heartbeat` and checks the schedule; a run switches PCs on (`Start-LabPCs.ps1`), waits 5 minutes, runs `Start-LabWindowsUpdate.ps1`, and again 90 minutes later. Scripts run with the same prelude as the window, output in `Logs\`, one line per event in `activity.log` (shown on the Updates page). The machine-wide lock `task.lock` (`File::try_lock`) is taken by the service for each script and by `Runner` for every changing task, so the two never run one at the same time |
 | `tray.rs` | The window in the notification area (Windows): `tray-icon` with Open/Quit, close hides the window (`ShowWindow` on the Win32 handle: a hidden eframe window draws no frames), a per-user mutex so a second start shows the first window (named event) and exits, `--tray` starts hidden. `window.json` holds Keep running in the tray / Start at sign-in; the sign-in task "Lab Manager window" (Administrators group by SID, highest rights, no time limit) is made by the app for the installed exe and removed by the .msi on uninstall |
+| `client_link.rs` | What Lab Client and the service say to each other over plain HTTP on port 8471 (lab network only): `Report` (check-in, file state, Submit) and `Reply` (PC name, sections, the running practical, folders to clean up); name tidying (`tidy_name`: capitals, letters, dots, hyphens), section/activity-id/extension checks, the work file name `Title_Section_Roll_NAME.ext` |
+| `practical.rs` | The practical as the teacher started it (`practical.json` in `%ProgramData%\LabManager`: id `YYYY-MM-DD_HHMMSS_Title`, title, starting file or blank, extension, PCs, optional end time, ended, `CollectAgain`) and what the service knows per seat (`practical-status.json`: check-in, file state, saved/last seen, submitted, collected, open at the end, problem; the last 20 practicals in `Past` so their folders get cleaned up). Starting files live in `<SoftwareRoot>\Practicals\<id>`, collected work in `<drive>\LabWork\Practicals\<date title>` |
+| `practical_page.rs` | Practical tab: start (name, blank or starting file, kind, which PCs, optional end), the running practical (stat tiles, same student twice warning, seat grid with each seat's state), End practical now and Collect again (write `practical.json`; the service does the work), Open the collected work, Close this practical |
+| `service_link.rs` | Inside the service: a `tiny_http` listener on port 8471 (firewall rule "Lab Manager - Lab Client", remote addresses = the PC addresses) and a worker every 2 s. The PC is known by its fixed address (`LabConfig::pc_ip`), never by what it says. A check-in is accepted only with a section from Settings and a tidy name. Submit queues that seat; the end of the practical (End now or the end time) queues every seat not yet collected after Submit; PCs that do not answer are tried again every 2 minutes. Collection runs `Get-LabPracticalWork.ps1` under `task.lock` and records each `LABCOLLECT:` line |
 | `wallpaper.rs` | Wallpaper tab: picture chosen with the Open dialog (`rfd`, Windows only) or dropped on the window, preview texture, `convert_to_jpeg` (image crate, scaled to at most 3840 px, temp file + rename) to `<SoftwareRoot>\Wallpaper\wallpaper.jpg`, then `Set-LabWallpaper.ps1` |
+
+### Lab Client (`client/`)
+
+A second crate in the workspace, `lab-client.exe`, run on every lab PC by the signed-in user
+(asInvoker manifest; `build.rs` of the main crate would give every bin of its package
+requireAdministrator, hence the separate package). It uses the main crate as a library for
+`client_link`, `theme`, `kit` and `tray`.
+
+- `client/src/lib.rs`: arguments (`--server`, `--files`, `--port`), the report thread (every 5 s,
+  `ureq`, 4 s timeout), check-in (copies the starting file from
+  `\\<server>\Software\Practicals\<id>\` or makes an empty file, keeps `checkin.json` next to it so
+  a restart resumes), Submit, file state (LibreOffice `.~lock.<name>#`, Office `~$` owner file, or a
+  file opened without sharing), clean-up of old practical folders the server names.
+- `client/src/ui.rs`: the window and the icon. No Close, Quit or Exit anywhere: no close button,
+  Alt+F4 hides, no Quit in the menu, no taskbar button, hidden after its first frames. The icon
+  (green) and its menu (Open Lab Client, What is running now, Help, About Lab Client) bring it
+  back; a second start shows the first window. While a practical waits for the student (not
+  checked in, or time is up and not submitted) the window comes forward and stays on top.
+- Students could still end it with Task Manager: `DisableTaskMgr` is set in Lab - Student
+  Restrictions. It comes back at the next sign-in (HKLM `Run`).
+- Distribution: the .msi puts `lab-client.exe` next to `lab-manager.exe`; at each start Lab
+  Manager copies it to `<SoftwareRoot>\LabClient` when it changed (`config::copy_lab_client`);
+  each PC's startup script copies it to `C:\Program Files\Lab Client` and sets the `Run` value
+  `LabClient`. `New-LabAppLockerPolicy.ps1` always allows `%PROGRAMFILES%\Lab Client\*`.
+- Files never travel over the HTTP link: the server fetches them with
+  `Get-LabPracticalWork.ps1` (WinRM, `Copy-Item -FromSession`), so students get no write access to
+  any server folder.
 
 ### Where scripts are run from
 
@@ -103,6 +134,7 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 |---|---|---|
 | `LabCommon.ps1` | — | `Get-LabConfig`, `Get-LabPcNames`, `Get-LabCustomScriptsFolder`, `Write-LabRemoteError`, `Get-LabMacTable`/`Save-LabMacTable`, `Get-LabNeighborMac` |
 | `Invoke-LabSetup.ps1 -Step …` | server | ListAdapters, ServerBasics, Domain, Network, Accounts, Shares, GroupPolicy, EdgeAllowList, EdgeOpen, Veyon, VeyonComputers, Office, RapidTyping, LabComputers (moves LAB-NN computer objects into Lab-Computers), Laps (schema, self-permission, LAPS policy in Lab - Computer Settings) |
+| `Get-LabPracticalWork.ps1 -Id -Folder -Seat [-Final]` | server (service) | copies each seat's files from `<StudentFiles>\Practical\<Id>` on the PC (remoting session, `Copy-Item -FromSession`, lock and owner files left out) to `<Folder>\<who> (<PC>)`; `-Final` PCs also report whether the file was still open; one `LABCOLLECT:` line per PC. `<Folder>` must be under `<drive>\LabWork` and gets an administrators-only ACL when created |
 | `Invoke-LabStartup.ps1` | each PC (GPO startup, SYSTEM) | profile reset, AppIDSvc, student files + desktop shortcuts, wallpaper copy, Wi-Fi allow filters (saved networks + deny-all, marker `C:\ProgramData\Lab\wifi-allowed.txt`), Bluetooth off, software, Windows apps from `WindowsApps` (`Remove-LabWindowsApps`: Store apps deprovisioned + removed for all users at every start; optional features and Windows features only when the list or the Windows build changed, marker `C:\ProgramData\Lab\windows-parts-removed.txt`; `$KeptWindowsApps` never removed; see `docs/WINDOWS-APPS.md`), MySQL Workbench connection for the seat (`labNN`, no password) in the Default profile, printers from `printers.json` (`Sync-LabPrinters`: driver from the share with `pnputil /add-driver /install` + `Add-PrinterDriver`, per-machine connection `printui /ga`, `/gd` for the server's printers no longer listed, Spooler restart when changed, HKLM Run value `LabDefaultPrinter` = `printui /y` for the default) |
 | `New-LabAppLockerPolicy.ps1 -Mode Audit\|Enforce` | server | builds AppLocker XML, `Set-AppLockerPolicy -Ldap` into "Lab - AppLocker" |
 | `Set-LabWebFilter.ps1 -Mode AllowList\|BlockList\|Off\|Show` | server | DNS query resolution policy for the lab client subnets; `Show` ends with `LABFILTER:{json}` (`TaskKind::Filter`) |

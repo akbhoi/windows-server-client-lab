@@ -112,11 +112,13 @@ pub fn sign_in_task(exe: &Path, on: bool) -> PendingTask {
     }
 }
 
-/// A 32 x 32 picture for the notification area: the app mark (white screen on blue).
-#[cfg_attr(not(windows), allow(dead_code))]
-fn icon_rgba() -> (Vec<u8>, u32, u32) {
+/// Lab Manager's icon colour (the app's blue).
+pub const MANAGER_BLUE: [u8; 4] = [0x25, 0x63, 0xEB, 0xFF];
+
+/// A 32 x 32 picture for the notification area: the app mark (white screen on `color`).
+pub fn icon_rgba(color: [u8; 4]) -> (Vec<u8>, u32, u32) {
     const SIZE: u32 = 32;
-    let blue = [0x25, 0x63, 0xEB, 0xFF];
+    let blue = color;
     let white = [0xFF, 0xFF, 0xFF, 0xFF];
     let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for y in 0..SIZE {
@@ -166,8 +168,13 @@ mod imp {
         IsIconic, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
     };
 
-    const MUTEX_NAME: &str = "Local\\LabManager.Window";
-    const SHOW_EVENT_NAME: &str = "Local\\LabManager.ShowWindow";
+    fn mutex_name(app: &str) -> String {
+        format!("Local\\{app}.Window")
+    }
+
+    fn show_event_name(app: &str) -> String {
+        format!("Local\\{app}.ShowWindow")
+    }
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -178,9 +185,9 @@ mod imp {
         _mutex: usize,
     }
 
-    /// `Ok(None)` when Lab Manager already runs for this user: that window was asked to show.
-    pub fn claim() -> Result<Option<Instance>, String> {
-        let name = wide(MUTEX_NAME);
+    /// `Ok(None)` when `app` already runs for this user: that window was asked to show.
+    pub fn claim(app: &str) -> Result<Option<Instance>, String> {
+        let name = wide(&mutex_name(app));
         // SAFETY: plain Win32 call with a NUL-terminated name; the handle is kept open on purpose.
         let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         if mutex.is_null() {
@@ -191,7 +198,7 @@ mod imp {
         }
         // SAFETY: reads the calling thread's last error, set by CreateMutexW above.
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            let event_name = wide(SHOW_EVENT_NAME);
+            let event_name = wide(&show_event_name(app));
             // SAFETY: plain Win32 calls; the event handle is only used here.
             unsafe {
                 let event = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
@@ -208,10 +215,21 @@ mod imp {
 
     /// The window's handle, kept as a number so it can move between threads.
     #[derive(Clone, Copy)]
-    struct Hwnd(isize);
+    pub struct WindowHandle(isize);
 
-    impl Hwnd {
-        fn show(self) {
+    impl WindowHandle {
+        pub fn of(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let handle = cc
+                .window_handle()
+                .map_err(|e| format!("no window handle: {e}"))?;
+            let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+                return Err("not a Win32 window".into());
+            };
+            Ok(WindowHandle(win32.hwnd.get()))
+        }
+
+        pub fn show(self) {
             let hwnd = self.0 as *mut core::ffi::c_void;
             // SAFETY: the handle belongs to this process's main window, which lives as long
             // as the process; showing a window from another thread is allowed.
@@ -224,7 +242,7 @@ mod imp {
             }
         }
 
-        fn hide(self) {
+        pub fn hide(self) {
             // SAFETY: as in `show`.
             unsafe {
                 ShowWindow(self.0 as *mut core::ffi::c_void, SW_HIDE);
@@ -232,22 +250,40 @@ mod imp {
         }
     }
 
+    /// Shows the window whenever a second start of `app` signals it (see [`claim`]).
+    pub fn show_on_second_start(
+        app: &str,
+        hwnd: WindowHandle,
+        ctx: eframe::egui::Context,
+    ) -> Result<(), String> {
+        let event_name = wide(&show_event_name(app));
+        // SAFETY: plain Win32 call; the handle stays open for the life of the process.
+        let event: HANDLE = unsafe { CreateEventW(std::ptr::null(), 0, 0, event_name.as_ptr()) };
+        if event.is_null() {
+            // SAFETY: reads the calling thread's last error.
+            return Err(format!("CreateEventW failed ({})", unsafe {
+                GetLastError()
+            }));
+        }
+        let event_value = event as usize;
+        std::thread::spawn(move || loop {
+            // SAFETY: the event handle is never closed while the process runs.
+            unsafe { WaitForSingleObject(event_value as HANDLE, INFINITE) };
+            hwnd.show();
+            ctx.request_repaint();
+        });
+        Ok(())
+    }
+
     pub struct Background {
-        hwnd: Hwnd,
+        hwnd: WindowHandle,
         quitting: Arc<AtomicBool>,
         _tray: TrayIcon,
     }
 
     impl Background {
         pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let handle = cc
-                .window_handle()
-                .map_err(|e| format!("no window handle: {e}"))?;
-            let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-                return Err("not a Win32 window".into());
-            };
-            let hwnd = Hwnd(win32.hwnd.get());
+            let hwnd = WindowHandle::of(cc)?;
             let ctx = cc.egui_ctx.clone();
             let quitting = Arc::new(AtomicBool::new(false));
 
@@ -256,7 +292,7 @@ mod imp {
             let menu = Menu::new();
             menu.append(&open).map_err(|e| e.to_string())?;
             menu.append(&quit).map_err(|e| e.to_string())?;
-            let (rgba, width, height) = icon_rgba();
+            let (rgba, width, height) = icon_rgba(super::MANAGER_BLUE);
             let icon = Icon::from_rgba(rgba, width, height).map_err(|e| e.to_string())?;
             let tray = TrayIconBuilder::new()
                 .with_tooltip("Lab Manager")
@@ -300,23 +336,7 @@ mod imp {
             })));
 
             // A second start of Lab Manager signals this event (see `claim`).
-            let event_name = wide(SHOW_EVENT_NAME);
-            // SAFETY: plain Win32 call; the handle stays open for the life of the process.
-            let event: HANDLE =
-                unsafe { CreateEventW(std::ptr::null(), 0, 0, event_name.as_ptr()) };
-            if event.is_null() {
-                // SAFETY: reads the calling thread's last error.
-                return Err(format!("CreateEventW failed ({})", unsafe {
-                    GetLastError()
-                }));
-            }
-            let event_value = event as usize;
-            std::thread::spawn(move || loop {
-                // SAFETY: the event handle is never closed while the process runs.
-                unsafe { WaitForSingleObject(event_value as HANDLE, INFINITE) };
-                hwnd.show();
-                ctx.request_repaint();
-            });
+            show_on_second_start(super::MANAGER_APP, hwnd, ctx)?;
 
             Ok(Background {
                 hwnd,
@@ -341,8 +361,29 @@ mod imp {
     /// Other systems run Lab Manager only for development: no single-instance check.
     pub struct Instance;
 
-    pub fn claim() -> Result<Option<Instance>, String> {
+    pub fn claim(_app: &str) -> Result<Option<Instance>, String> {
         Ok(Some(Instance))
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct WindowHandle;
+
+    impl WindowHandle {
+        pub fn of(_cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
+            Err("window handles are used only on Windows".into())
+        }
+
+        pub fn show(self) {}
+
+        pub fn hide(self) {}
+    }
+
+    pub fn show_on_second_start(
+        _app: &str,
+        _hwnd: WindowHandle,
+        _ctx: eframe::egui::Context,
+    ) -> Result<(), String> {
+        Ok(())
     }
 
     pub struct Background;
@@ -360,7 +401,10 @@ mod imp {
     }
 }
 
-pub use imp::{claim, Background, Instance};
+pub use imp::{claim, show_on_second_start, Background, Instance, WindowHandle};
+
+/// The name Lab Manager's window uses for its single-instance mutex and show event.
+pub const MANAGER_APP: &str = "LabManager";
 
 #[cfg(test)]
 mod tests {
@@ -401,7 +445,7 @@ mod tests {
 
     #[test]
     fn icon_is_square_rgba() {
-        let (rgba, w, h) = icon_rgba();
+        let (rgba, w, h) = icon_rgba(MANAGER_BLUE);
         assert_eq!(rgba.len(), (w * h * 4) as usize);
         // Corners transparent, centre of the frame white, background blue.
         assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);

@@ -42,6 +42,9 @@ $Programs = Get-LabConfig -Name 'allowed-programs.json'
 $AllowedProgramFolders = @($Programs.AllowedProgramFolders | Where-Object { $_ })
 $BlockedWindowsTools = @($Programs.BlockedWindowsTools | Where-Object { $_ })
 if ($AllowedProgramFolders.Count -eq 0) { throw 'allowed-programs.json lists no allowed program folders.' }
+# Lab Client always runs for students (it is not in the editable list, so it cannot be removed by mistake).
+$labClientFolder = '%PROGRAMFILES%\Lab Client\*'
+if (-not ($AllowedProgramFolders -contains $labClientFolder)) { $AllowedProgramFolders += $labClientFolder }
 if (-not $PSBoundParameters.ContainsKey('StudentGroup')) { $StudentGroup = [string]$Lab.StudentGroup }
 if (-not $Programs.BlockStoreApps) { $AllowStoreApps = [switch]$true }
 

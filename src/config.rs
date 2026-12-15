@@ -47,6 +47,10 @@ pub struct LabConfig {
     pub reset_student_profile: bool,
     pub block_usb_storage: bool,
     pub class_folders: Vec<String>,
+    /// The classes and sections students choose from when they check in with Lab Client
+    /// ("9 A"). Missing in lab.json files from before 1.15.0: filled in by `fill_missing`.
+    #[serde(default)]
+    pub sections: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -396,6 +400,10 @@ pub const SCRIPTS: &[(&str, &str)] = &[
         include_str!("../scripts/Invoke-LabPolicyRefresh.ps1"),
     ),
     (
+        "Get-LabPracticalWork.ps1",
+        include_str!("../scripts/Get-LabPracticalWork.ps1"),
+    ),
+    (
         "Backup-LabSettings.ps1",
         include_str!("../scripts/Backup-LabSettings.ps1"),
     ),
@@ -543,6 +551,9 @@ impl LabConfig {
         if self.adguard_ip.trim().is_empty() {
             self.adguard_ip = format!("{}11", self.network_prefix);
         }
+        if self.sections.is_empty() {
+            self.sections = Self::default().sections;
+        }
     }
 
     /// Loads the app's copy, or the built-in defaults if there is none yet.
@@ -660,6 +671,13 @@ pub fn deploy_to(cfg: &LabConfig, own_settings: &Path) -> Result<Vec<String>, St
             report.push(format!("{name} created"));
         }
     }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    match exe_dir {
+        Some(dir) => report.push(copy_lab_client(&dir, root)?),
+        None => report.push("Lab Client not copied: the app's own folder is not known".into()),
+    }
     let saved = cfg.save_to(own_settings)?;
     report.push(format!(
         "settings saved to {}",
@@ -672,9 +690,55 @@ pub fn deploy_to(cfg: &LabConfig, own_settings: &Path) -> Result<Vec<String>, St
     Ok(report)
 }
 
+/// The Lab Client program, next to lab-manager.exe and in `<SoftwareRoot>\LabClient`.
+pub const LAB_CLIENT_EXE: &str = "lab-client.exe";
+
+/// Copies Lab Client from the app's folder to `<software_root>\LabClient`, where each PC's
+/// startup script installs it from. Copies only when the file differs.
+pub fn copy_lab_client(exe_dir: &Path, software_root: &Path) -> Result<String, String> {
+    let source = exe_dir.join(LAB_CLIENT_EXE);
+    if !source.is_file() {
+        return Ok(format!(
+            "{LAB_CLIENT_EXE} is not next to Lab Manager: the PCs keep the Lab Client they have"
+        ));
+    }
+    let target = software_root.join("LabClient").join(LAB_CLIENT_EXE);
+    let new = fs::read(&source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+    if fs::read(&target).is_ok_and(|old| old == new) {
+        return Ok("Lab Client on the share is up to date".into());
+    }
+    if let Some(dir) = target.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    fs::write(&target, new).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    Ok(format!(
+        "Lab Client copied to {} (PCs install it at their next restart)",
+        target.display()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lab_client_is_copied_only_when_it_changed() {
+        let base = std::env::temp_dir().join(format!("labmanager-client-{}", std::process::id()));
+        let (exe_dir, root) = (base.join("app"), base.join("Software"));
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        assert!(copy_lab_client(&exe_dir, &root).unwrap().contains("keep"));
+        fs::write(exe_dir.join(LAB_CLIENT_EXE), b"v1").unwrap();
+        assert!(copy_lab_client(&exe_dir, &root).unwrap().contains("copied"));
+        assert!(copy_lab_client(&exe_dir, &root)
+            .unwrap()
+            .contains("up to date"));
+        fs::write(exe_dir.join(LAB_CLIENT_EXE), b"v2").unwrap();
+        assert!(copy_lab_client(&exe_dir, &root).unwrap().contains("copied"));
+        let copied = fs::read(root.join("LabClient").join(LAB_CLIENT_EXE)).unwrap();
+        assert_eq!(copied, b"v2");
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn write_text_skips_identical_files_and_replaces_changed_ones() {

@@ -33,7 +33,17 @@ fn same_file(a: &Path, b: &Path) -> bool {
 pub fn copy_exe() -> Result<String, String> {
     let current =
         std::env::current_exe().map_err(|e| format!("cannot find the running program: {e}"))?;
-    copy_exe_to(&current, &target_exe())
+    let target = target_exe();
+    let mut done = copy_exe_to(&current, &target)?;
+    // Lab Client goes along, so the share copy (config::deploy) comes from Program Files too.
+    let client = current.with_file_name(crate::config::LAB_CLIENT_EXE);
+    let client_target = target.with_file_name(crate::config::LAB_CLIENT_EXE);
+    if client.is_file() && !same_file(&client, &client_target) {
+        fs::copy(&client, &client_target)
+            .map_err(|e| format!("cannot copy to {}: {e}", client_target.display()))?;
+        done.push_str(" with Lab Client");
+    }
+    Ok(done)
 }
 
 fn copy_exe_to(current: &Path, target: &Path) -> Result<String, String> {

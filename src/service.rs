@@ -164,6 +164,14 @@ pub fn run_loop(stop: &Receiver<()>) {
         "Background service started (version {}).",
         env!("CARGO_PKG_VERSION")
     ));
+    let link_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let link = match crate::service_link::start(link_stop.clone()) {
+        Ok(threads) => threads,
+        Err(e) => {
+            note(&format!("Lab Client link not started: {e}"));
+            Vec::new()
+        }
+    };
     loop {
         if let Err(e) = tick(stop) {
             note(&format!("Problem: {e}"));
@@ -172,11 +180,43 @@ pub fn run_loop(stop: &Receiver<()>) {
             break;
         }
     }
+    link_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    for thread in link {
+        if thread.join().is_err() {
+            note("A Lab Client thread stopped with an internal error.");
+        }
+    }
     note("Background service stopped.");
 }
 
+/// Runs a script body (the caller holds the task lock), keeps its output in `Logs`, and
+/// returns that output. Fails when the script could not run or exited with an error.
+pub(crate) fn run_script_capture(title: &str, body: &str) -> Result<String, String> {
+    // Never sent: these scripts are short and are not stopped half-way.
+    let (_keep, never) = std::sync::mpsc::channel::<()>();
+    let log = run_log_path(title);
+    let code = run_powershell(body, &log, &never)?;
+    let output =
+        fs::read_to_string(&log).map_err(|e| format!("cannot read {}: {e}", log.display()))?;
+    if let Err(e) = prune_run_logs(&run_logs_dir(), KEEP_RUN_LOGS) {
+        note(&format!("Old output files not removed: {e}"));
+    }
+    match code {
+        Some(0) => Ok(output),
+        Some(code) => Err(format!(
+            "{title} failed (exit code {code}). Output in {}",
+            log.display()
+        )),
+        None => Err(format!("{title} was stopped.")),
+    }
+}
+
 /// Writes to the activity log; if even that fails, to stderr (seen in console mode only).
-fn note(text: &str) {
+pub(crate) fn note(text: &str) {
+    // Unit tests must not write into an activity log.
+    if cfg!(test) {
+        return;
+    }
     if let Err(e) = log_activity(text) {
         eprintln!("{text} (activity log: {e})");
     }

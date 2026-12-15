@@ -29,7 +29,9 @@
     8. Adds the printers shared on Lab Manager's Printers page (Config\printers.json): installs
        each driver from the share, adds the printer for every user of the PC (per-machine
        connection) and sets the students' default printer; removes printers no longer shared.
-    9. Removes every desktop shortcut except Student Files, Student Work, LibreOffice, NetBeans,
+    9. Installs or updates Lab Client from \\<server>\Software\LabClient into
+       C:\Program Files\Lab Client and starts it at every sign-in (HKLM Run).
+    10. Removes every desktop shortcut except Student Files, Student Work, LibreOffice, NetBeans,
        MySQL Workbench and RapidTyping (public desktop and the Default profile's desktop).
     Writes a log to \\<server>\Logs$\<PC name>.log and C:\Windows\Temp\LabStartup.log.
 
@@ -394,6 +396,33 @@ function Update-Wallpaper {
     elseif (Test-Path -LiteralPath $local) {
         Remove-Item -LiteralPath $local -Force
         Write-Log 'WALLPAPER removed (Windows default)'
+    }
+}
+
+function Install-LabClient {
+    # Lab Client (check-in and practical files) from \\<server>\Software\LabClient, copied into
+    # Program Files (students may run it there, see New-LabAppLockerPolicy.ps1) and started for
+    # everyone who signs in. Nobody is signed in yet, so the old copy is not in use.
+    $source = Join-Path $Share 'LabClient\lab-client.exe'
+    $dir = Join-Path $env:ProgramFiles 'Lab Client'
+    $local = Join-Path $dir 'lab-client.exe'
+    if (-not (Test-Path -LiteralPath $Share)) { Write-Log 'CLIENT   server share not reachable; Lab Client kept as it was'; return }
+    if (-not (Test-Path -LiteralPath $source)) { Write-Log 'CLIENT   lab-client.exe is not on the share yet (save the settings in Lab Manager)'; return }
+    $same = (Test-Path -LiteralPath $local) -and
+        ((Get-FileHash -LiteralPath $local).Hash -eq (Get-FileHash -LiteralPath $source).Hash)
+    if (-not $same) {
+        $null = New-Item -ItemType Directory -Path $dir -Force
+        Copy-Item -LiteralPath $source -Destination $local -Force
+        Write-Log 'CLIENT   Lab Client installed or updated'
+    }
+    # A trailing backslash before the closing quote would escape it: leave it off.
+    $files = ([string]$Lab.StudentFiles).TrimEnd('\')
+    $command = '"{0}" --server {1} --files "{2}"' -f $local, $Lab.ServerName, $files
+    $run = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+    $current = (Get-ItemProperty -LiteralPath $run).PSObject.Properties['LabClient']
+    if (-not $current -or [string]$current.Value -ne $command) {
+        Set-ItemProperty -LiteralPath $run -Name 'LabClient' -Value $command
+        Write-Log 'CLIENT   starts at every sign-in'
     }
 }
 
@@ -1072,6 +1101,8 @@ try {
     catch { $failed++; Write-Log ('ERROR    Workbench connection: {0}' -f $_.Exception.Message) }
     try { Update-Wallpaper }
     catch { $failed++; Write-Log ('ERROR    wallpaper: {0}' -f $_.Exception.Message) }
+    try { Install-LabClient }
+    catch { $failed++; Write-Log ('ERROR    Lab Client: {0}' -f $_.Exception.Message) }
     try { Lock-WifiNetwork }
     catch { $failed++; Write-Log ('ERROR    Wi-Fi lock: {0}' -f $_.Exception.Message) }
     try { Disable-Bluetooth }

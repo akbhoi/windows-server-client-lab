@@ -2,6 +2,7 @@
 <!--
   Lab Manager .msi: installs into C:\Program Files\Lab Manager
     lab-manager.exe  (also registered as the service "LabManager", see ServiceInstall)
+    lab-client.exe   Lab Client for the lab PCs (copied to the Software share, not run here)
     Scripts\*.ps1   the PowerShell scripts (Lab Manager itself runs the copies built into the exe)
     Config\*        the default lists
     Docs\           the setup guide (PDF and Word) and the release notes
@@ -49,6 +50,11 @@
                         Arguments="--service" Vital="yes" />
         <ServiceControl Id="LabManagerServiceControl" Name="LabManager" Start="install"
                         Stop="both" Remove="both" Wait="yes" />
+      </Component>
+      <!-- Lab Client for the lab PCs: Lab Manager copies it to <SoftwareRoot>\LabClient, and each
+           PC's startup script installs it from there. It is not started on the server. -->
+      <Component>
+        <File Id="LabClientExe" Source="$(ClientSource)" Name="lab-client.exe" KeyPath="yes" />
       </Component>
       <Files Directory="ScriptsFolder" Include="$(RepoRoot)scripts\*.ps1" />
       <Files Directory="ConfigFolder" Include="$(RepoRoot)config\*" />
