@@ -122,6 +122,18 @@ pub fn is_simple_name(text: &str, max: usize) -> bool {
         && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// A time of day as `HH:MM` on the 24-hour clock ("16:00", "07:30").
+pub fn is_clock_time(text: &str) -> bool {
+    let Some((h, m)) = text.split_once(':') else {
+        return false;
+    };
+    let two_digits = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit());
+    two_digits(h)
+        && two_digits(m)
+        && h.parse::<u8>().is_ok_and(|h| h < 24)
+        && m.parse::<u8>().is_ok_and(|m| m < 60)
+}
+
 /// A Store app package name or an optional part (capability) name for the Windows apps
 /// list, as Get-AppxPackage / Get-WindowsCapability show it: letters, digits, `.`, `-`, `_`,
 /// and `*` for any text, but not only `*` and `.`.
@@ -212,6 +224,18 @@ pub fn is_printer_share_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_times() {
+        for ok in ["00:00", "07:30", "16:00", "23:59"] {
+            assert!(is_clock_time(ok), "{ok}");
+        }
+        for bad in [
+            "", "7:30", "24:00", "12:60", "12-00", "12:5", "ab:cd", "12:00:00", " 12:00",
+        ] {
+            assert!(!is_clock_time(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn subnets() {

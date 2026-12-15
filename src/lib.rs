@@ -269,6 +269,7 @@ pub struct LabApp {
     pub pcs: Vec<PcStatus>,
     pub pc_selected: BTreeSet<String>,
     pub pcs_page: tabs::PcsPage,
+    pub maintenance: tabs::MaintenancePage,
     pub log_view: Option<(String, String)>,
 
     pub secrets: Secrets,
@@ -431,6 +432,7 @@ impl LabApp {
             pcs: Vec::new(),
             pc_selected: BTreeSet::new(),
             pcs_page: tabs::PcsPage::default(),
+            maintenance: tabs::MaintenancePage::default(),
             log_view: None,
             secrets: Secrets::default(),
             mysql_installer,
