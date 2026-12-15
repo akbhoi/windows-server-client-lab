@@ -351,11 +351,13 @@ fn answer(mut request: tiny_http::Request, hub: &Arc<Mutex<Hub>>) {
         return respond(request, 400, String::new());
     };
     let now = Local::now().naive_local();
-    let reply = lock(hub).report(from, &report, now);
-    match reply.and_then(|r| serde_json::to_string(&r).ok()) {
-        Some(json) => respond(request, 200, json),
-        // Not a lab PC address.
-        None => respond(request, 403, String::new()),
+    // None: not a lab PC address.
+    let Some(reply) = lock(hub).report(from, &report, now) else {
+        return respond(request, 403, String::new());
+    };
+    match serde_json::to_string(&reply) {
+        Ok(json) => respond(request, 200, json),
+        Err(e) => respond(request, 500, format!("reply not serialised: {e}")),
     }
 }
 
@@ -406,10 +408,18 @@ fn collect_pending(hub: &Arc<Mutex<Hub>>, now: NaiveDateTime) -> Result<(), Stri
     let Some(body) = body else {
         return Ok(());
     };
-    let Some(task_lock) = service::try_lock()? else {
-        // The window is running a task: try again next time.
-        lock(hub).pending.extend(pcs);
-        return Ok(());
+    let task_lock = match service::try_lock() {
+        Ok(Some(task_lock)) => task_lock,
+        Ok(None) => {
+            // The window is running a task: try again next time.
+            lock(hub).pending.extend(pcs);
+            return Ok(());
+        }
+        Err(e) => {
+            // Keep the PCs for the next round; the caller logs the error.
+            lock(hub).pending.extend(pcs);
+            return Err(e);
+        }
     };
     let names: Vec<String> = pcs.keys().cloned().collect();
     let output = service::run_script_capture("Collect practical work", &body);

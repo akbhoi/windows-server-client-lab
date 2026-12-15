@@ -151,7 +151,8 @@ fn file_state(dir: &Path, name: &str) -> (FileState, String) {
     // LibreOffice keeps a lock file next to an open document; Office keeps an owner file.
     let lock_files = [
         format!(".~lock.{name}#"),
-        format!("~${}", name.get(2..).unwrap_or(name)),
+        // Office replaces the first two characters (not bytes) of the name.
+        format!("~${}", name.chars().skip(2).collect::<String>()),
     ];
     let open = lock_files.iter().any(|f| dir.join(f).exists()) || is_locked(&path);
     let state = if open {
