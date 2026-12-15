@@ -629,7 +629,10 @@ function Set-LabServerGroup {
     $folder = '\\{0}\SYSVOL\{0}\Policies\{{{1}}}\Machine\Microsoft\Windows NT\SecEdit' -f $Fqdn, $Gpo.Id.ToString().ToUpper()
     $inf = Join-Path $folder 'GptTmpl.inf'
     $lines = @()
-    if (Test-Path -LiteralPath $inf) { $lines = @(Get-Content -LiteralPath $inf -Encoding Unicode) }
+    if (Test-Path -LiteralPath $inf) {
+        # No $null entries, so .Trim() below never fails (reviewer's guard; an empty file gives none).
+        $lines = @(Get-Content -LiteralPath $inf -Encoding Unicode | Where-Object { $null -ne $_ })
+    }
     $securityCse = '[{827D319E-6EAC-11D2-A4EA-00C04F79F83A}{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}]'
     $gpoAd = Get-ADObject -Identity ('CN={{{0}}},CN=Policies,CN=System,{1}' -f $Gpo.Id, (Get-ADDomain).DistinguishedName) -Properties gPCMachineExtensionNames
     $cseMissing = -not ([string]$gpoAd.gPCMachineExtensionNames).Contains($securityCse)
