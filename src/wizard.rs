@@ -1021,10 +1021,7 @@ fn lab(app: &mut LabApp, ui: &mut Ui) {
                 );
                 ui.end_row();
                 ui.label("");
-                ui.checkbox(
-                    &mut c.block_usb_storage,
-                    "Block pen drives and other removable storage",
-                );
+                theme::hint(ui, tabs::USB_NOTE);
                 ui.end_row();
             });
         });
