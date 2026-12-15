@@ -115,7 +115,7 @@ if ($Manifest) {
                     Seat     = Split-Path -Leaf (Split-Path -Parent $_.FullName)
                     File     = $_.Name
                     Bytes    = $_.Length
-                    Modified = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
+                    Modified = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss', [cultureinfo]::InvariantCulture)
                     SHA256   = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
                 }
             })

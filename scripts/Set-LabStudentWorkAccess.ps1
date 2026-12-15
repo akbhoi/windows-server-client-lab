@@ -31,7 +31,7 @@ if (-not $share) { throw ('The share {0} does not exist. Run the setup step "Fol
 if ($Access -eq 'Block') {
     $null = Block-SmbShareAccess -Name $ShareName -AccountName $account -Force
     # Open connections keep their access until they are closed.
-    $open = @(Get-SmbOpenFile | Where-Object { $_.ShareRelativePath -ne $null -and $_.Path -like ($share.Path + '*') })
+    $open = @(Get-SmbOpenFile | Where-Object { $_.ShareRelativePath -ne $null -and ($_.Path -eq $share.Path -or $_.Path -like (Join-Path $share.Path '*')) })
     foreach ($file in $open) { Close-SmbOpenFile -FileId $file.FileId -Force }
     Write-Host ('{0}: students ({1}) cannot open it until exam mode ends; {2} open file(s) closed.' -f $ShareName, $account, $open.Count)
 }
