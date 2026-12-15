@@ -917,7 +917,7 @@ mod tests {
         // A lab that still installs Java 21: its removal is offered unticked.
         old.apps[1].match_pattern = "Eclipse Temurin JDK*21*".into();
         let missing = missing_removals(&old);
-        assert_eq!(missing.len(), 4);
+        assert_eq!(missing.len(), 5);
         let jdk21 = missing.iter().find(|r| r.name.contains("21")).unwrap();
         assert!(!jdk21.enabled);
         assert!(missing
@@ -926,6 +926,20 @@ mod tests {
             .all(|r| r.enabled));
         let defaults: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
         assert!(missing_removals(&defaults).is_empty());
+
+        // A lab whose Workbench entry still matches every version (it installed Workbench 26):
+        // removing Workbench 26 is offered unticked, as it overlaps that entry.
+        let mut wide: SoftwareList = serde_json::from_str(DEFAULT_SOFTWARE_JSON).unwrap();
+        wide.remove.retain(|r| r.match_pattern != "MySQL Workbench");
+        let workbench = wide
+            .apps
+            .iter_mut()
+            .find(|a| a.name == "MySQL Workbench")
+            .unwrap();
+        workbench.match_pattern = "MySQL Workbench*".into();
+        let offered = missing_removals(&wide);
+        assert_eq!(offered.len(), 1);
+        assert!(!offered[0].enabled);
 
         let mut programs: AllowedPrograms = serde_json::from_str(DEFAULT_PROGRAMS_JSON).unwrap();
         assert!(missing_folder_suggestions(&programs).is_empty());

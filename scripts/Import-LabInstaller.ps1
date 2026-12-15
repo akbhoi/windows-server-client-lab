@@ -135,6 +135,10 @@ else {
 $info = Get-InstallerInfo -Path $target -SourceName (Split-Path -Leaf $sourceFull)
 $item = Get-Item -LiteralPath $target
 Write-Host ('{0}: version {1}, {2:N1} MB' -f $Destination, $(if ($info.Version) { $info.Version } else { 'unknown' }), ($item.Length / 1MB))
+if ($info.ProductName -like 'MySQL Workbench*' -and $info.Version -and [int]($info.Version.Split('.')[0]) -ge 26) {
+    # Workbench 26 runs powershell.exe at every start, which students may not run (AppLocker).
+    Write-Warning ('This is MySQL Workbench {0}. Students cannot open it in the lab: it needs PowerShell, which the lab blocks for them. Use the MySQL Workbench 8.0 CE installer (mysql-workbench-community-8.0.47-winx64.msi) instead.' -f $info.Version)
+}
 $result = [ordered]@{
     File        = $Destination
     Version     = $info.Version

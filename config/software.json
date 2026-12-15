@@ -33,7 +33,7 @@
     {
       "Name": "MySQL Workbench",
       "Enabled": true,
-      "Match": "MySQL Workbench*",
+      "Match": "MySQL Workbench 8.0*",
       "Version": "0",
       "File": "MySQL\\mysql-workbench.msi",
       "Args": "/qn /norestart ALLUSERS=1",
@@ -82,6 +82,12 @@
       "Name": "Adobe Acrobat Reader",
       "Enabled": true,
       "Match": "Adobe Acrobat*",
+      "UninstallArgs": ""
+    },
+    {
+      "Name": "MySQL Workbench 26 (needs PowerShell, which students cannot run)",
+      "Enabled": true,
+      "Match": "MySQL Workbench",
       "UninstallArgs": ""
     },
     {

@@ -23,7 +23,8 @@
        Installed apps; NetBeans is pointed at JAVA_HOME.
     5. Turns on "Wake on Magic Packet" on the wired network card, so Lab Manager can switch the PC on.
     6. Saves this seat's MySQL Workbench connection (login labNN, no password) in the Default user
-       profile, so the student finds it in Workbench after every reset.
+       profile, so the student finds it in Workbench after every reset. The Workbench desktop icon
+       opens that connection directly, so Workbench only asks for the password.
     7. Adds the folder of mysql.exe (MySQL Server's bin, or MySQL Workbench) to the system PATH.
     8. Adds the printers shared on Lab Manager's Printers page (Config\printers.json): installs
        each driver from the share, adds the printer for every user of the PC (per-machine
@@ -100,14 +101,17 @@ function Reset-StudentProfile {
 }
 
 function New-DesktopShortcut {
-    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Target, [string]$WorkingDirectory)
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Target, [string]$WorkingDirectory,
+        [string]$Arguments = '')
     $path = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) ($Name + '.lnk')
     $exists = Test-Path -LiteralPath $path
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($path)   # loads the existing shortcut, if there is one
-    # An existing shortcut is kept unless its target changed (e.g. a new version folder after an update).
-    if ($exists -and $shortcut.TargetPath -eq $Target) { return }
+    # An existing shortcut is kept unless its target or arguments changed (e.g. a new version
+    # folder after an update).
+    if ($exists -and $shortcut.TargetPath -eq $Target -and [string]$shortcut.Arguments -eq $Arguments) { return }
     $shortcut.TargetPath = $Target
+    $shortcut.Arguments = $Arguments
     if ($WorkingDirectory) { $shortcut.WorkingDirectory = $WorkingDirectory }
     $shortcut.Save()
     Write-Log ('FILES    desktop shortcut created: {0}' -f $Name)
@@ -169,7 +173,13 @@ function Add-AppShortcuts {
             ForEach-Object { Join-Path $_.FullName 'MySQLWorkbench.exe' } |
             Where-Object { Test-Path -LiteralPath $_ } | Sort-Object) | Select-Object -Last 1
         if ($workbench) {
-            New-DesktopShortcut -Name 'MySQL Workbench' -Target $workbench -WorkingDirectory (Split-Path -Parent $workbench)
+            # On a seat the icon opens the seat's saved connection straight away (--query <name>),
+            # so Workbench only asks for the password. The Start menu entry opens the home screen.
+            $seat = Get-LabSeatNumber -Lab $Lab -ComputerName $env:COMPUTERNAME
+            $arguments = ''
+            if ($seat -gt 0) { $arguments = '--query "{0}"' -f (Get-LabWorkbenchConnectionName -Seat $seat) }
+            New-DesktopShortcut -Name 'MySQL Workbench' -Target $workbench -WorkingDirectory (Split-Path -Parent $workbench) `
+                -Arguments $arguments
         }
     }
     # NetBeans in Program Files\NetBeans (the .zip) or NetBeans-<version> (the old installer). The
@@ -227,6 +237,13 @@ function Set-WorkbenchConnection {
     # Saved MySQL Workbench connection for this seat (login labNN on the lab MySQL server, no saved
     # password), put in the Default user profile. The student profile is deleted at every start and
     # made again from the Default profile at sign-in, so the connection is always there.
+    # MySQL Workbench 26 (an Electron app in Program Files\MySQL\MySQL Workbench) starts
+    # powershell.exe every time it opens, to lock down its settings folder. Students may not run
+    # PowerShell (AppLocker), so for them it stops with "spawnSync powershell.exe UNKNOWN". It also
+    # does not read the 8.0 connections file written below. The lab uses Workbench 8.0 CE.
+    if (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'MySQL\MySQL Workbench\resources\app')) {
+        Write-Log 'WARNING  MySQL Workbench 26 is installed: it needs PowerShell, which students cannot start, so it shows an error for them. Put the Workbench 8.0 CE installer on the Software page and keep "MySQL Workbench 26" in the Remove list.'
+    }
     $seat = Get-LabSeatNumber -Lab $Lab -ComputerName $env:COMPUTERNAME
     if ($seat -eq 0) { Write-Log ('MYSQL    {0} is not a lab seat; no Workbench connection' -f $env:COMPUTERNAME); return }
     if (Set-LabWorkbenchConnection -Lab $Lab -Seat $seat -ProfilePath (Get-LabDefaultProfilePath)) {
