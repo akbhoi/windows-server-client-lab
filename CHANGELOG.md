@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.13.0 — 2026-12-15
 
 - Changed: a fresher look on every page: cards with a light shadow, a blue bar on the chosen
   page in the sidebar, an orange dot on Software, Allowed programs, Websites and Settings while
