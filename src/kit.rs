@@ -547,7 +547,30 @@ pub fn menu_separator(ui: &mut Ui) {
 /// Width of a toast in the stack.
 pub const TOAST_WIDTH: f32 = 380.0;
 
-/// Toasts stacked in the bottom-right corner, newest at the bottom, above the activity bar.
+/// One toast of the stack, always `TOAST_WIDTH` wide so the edges of a stack line up.
+/// Returns true when its close button was clicked.
+pub fn toast(ui: &mut Ui, tone: Tone, message: &str) -> bool {
+    let (_, fg) = tone.colors();
+    let mut closed = false;
+    theme::toast_frame(ui, tone, |ui| {
+        ui.set_width(TOAST_WIDTH);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            ui.label(RichText::new(tone.icon()).size(16.0).color(fg));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::icon_button(ui, icon::CLOSE, "Close") {
+                    closed = true;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(message).color(fg)).wrap());
+                });
+            });
+        });
+    });
+    closed
+}
+
+/// Toasts stacked in the bottom-right corner, newest on top, above the activity bar.
 /// Closed toasts are removed from `toasts`.
 pub fn toast_stack(ctx: &egui::Context, bottom_margin: f32, toasts: &mut Vec<(Tone, String)>) {
     if toasts.is_empty() {
@@ -559,29 +582,10 @@ pub fn toast_stack(ctx: &egui::Context, bottom_margin: f32, toasts: &mut Vec<(To
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-space::M, -bottom_margin))
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = space::S;
-            for (i, (tone, message)) in toasts.iter().enumerate() {
-                // One width for every toast, so their edges line up.
-                let (_, fg) = tone.colors();
-                theme::toast_frame(ui, *tone, |ui| {
-                    ui.set_width(TOAST_WIDTH);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = space::S;
-                        ui.label(RichText::new(tone.icon()).size(16.0).color(fg));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::icon_button(ui, icon::CLOSE, "Close") {
-                                closed = Some(i);
-                            }
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(RichText::new(message).color(fg)).wrap(),
-                                    );
-                                },
-                            );
-                        });
-                    });
-                });
+            for (i, (tone, message)) in toasts.iter().enumerate().rev() {
+                if toast(ui, *tone, message) {
+                    closed = Some(i);
+                }
             }
         });
     if let Some(i) = closed {

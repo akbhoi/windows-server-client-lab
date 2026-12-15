@@ -367,7 +367,7 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
 
         // Reset overlay state, then verify every tab settles to true 0% CPU idle sleep
         // (no 60 FPS repaint loop; Tab::Pcs may schedule its 15 s status poll).
-        app.flash = None;
+        app.flashes.clear();
         app.console_open = false;
         app.filter_live = Some("AllowList".into());
         app.pcs_refreshed = Some(Instant::now());

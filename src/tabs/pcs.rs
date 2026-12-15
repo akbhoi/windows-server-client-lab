@@ -673,7 +673,7 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
     let (state, dot) = match status {
         Some(_) if error => ("Startup error", theme::RED),
         Some(_) if online => ("On", theme::GREEN),
-        Some(_) => ("Off", theme::SIDE_MUTED),
+        Some(_) => ("Off", kit::OFF),
         None => ("Not checked", theme::LINE_STRONG),
     };
     paint_pc_tile(
@@ -719,17 +719,17 @@ fn paint_pc_tile(
 ) {
     let stroke = if selected {
         Stroke::new(2.0, theme::ACCENT)
-    } else if hovered {
-        Stroke::new(1.5, theme::ACCENT.gamma_multiply(0.45))
     } else if error {
-        Stroke::new(1.0, theme::RED.gamma_multiply(0.45))
+        Stroke::new(1.0, theme::RED.gamma_multiply(0.4))
+    } else if hovered {
+        Stroke::new(1.0, theme::LINE_STRONG)
     } else {
         Stroke::new(1.0, theme::LINE)
     };
     let fill = if selected {
         theme::ACCENT_SOFT
-    } else if hovered {
-        egui::Color32::from_rgb(0xFA, 0xFC, 0xFF)
+    } else if error {
+        theme::RED_SOFT
     } else {
         theme::CARD
     };
@@ -748,15 +748,15 @@ fn paint_pc_tile(
             badge,
             egui::Align2::CENTER_CENTER,
             theme::icon::CHECK,
-            egui::FontId::proportional(12.5),
-            egui::Color32::WHITE,
+            egui::FontId::proportional(theme::text::SMALL),
+            theme::CARD,
         );
     } else {
         painter.text(
             egui::pos2(left, rect.top() + 20.0),
             egui::Align2::LEFT_CENTER,
             theme::icon::PCS,
-            egui::FontId::proportional(18.0),
+            egui::FontId::proportional(theme::text::ICON),
             if online {
                 theme::INK
             } else {
@@ -770,7 +770,7 @@ fn paint_pc_tile(
             badge_right,
             egui::Align2::CENTER_CENTER,
             theme::icon::WARNING,
-            egui::FontId::proportional(15.0),
+            egui::FontId::proportional(theme::text::SECTION),
             theme::RED,
         );
     } else {

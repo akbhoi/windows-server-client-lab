@@ -131,6 +131,8 @@ pub struct Flash {
 }
 
 const FLASH_SECONDS: u64 = 12;
+/// Toasts shown at once; the oldest goes when a new one arrives.
+const MAX_FLASHES: usize = 3;
 
 /// Scripts, with their exact arguments, that only read. Only these may run while a task
 /// that changes something is running (`Slot::ReadOnly`); everything else waits its turn.
@@ -282,8 +284,8 @@ pub struct LabApp {
     /// Last RapidTyping stage read from the disk, and when (see `tabs::rapid_typing_stage`).
     pub(crate) rapid_typing_cache: Option<(std::time::Instant, tabs::RapidTypingStage)>,
 
-    /// The latest result, shown on the page it belongs to.
-    pub flash: Option<Flash>,
+    /// Latest results, newest last; at most `MAX_FLASHES` are kept.
+    pub flashes: Vec<Flash>,
     /// The activity console is open (it opens by itself when a task fails).
     pub console_open: bool,
     /// Copying the scripts and reading the lists waits until the window has been drawn once.
@@ -439,7 +441,7 @@ impl LabApp {
             printers: printers::PrintersPage::default(),
             custom_scripts: custom_scripts::CustomScriptsPage::default(),
             rapid_typing_cache: None,
-            flash: None,
+            flashes: Vec::new(),
             console_open: false,
             startup_pending,
             frames: 0,
@@ -699,11 +701,7 @@ impl LabApp {
             LineKind::Info => None,
         };
         if let Some(tone) = tone {
-            self.flash = Some(Flash {
-                tone,
-                text: text.clone(),
-                at: Instant::now(),
-            });
+            self.push_flash(tone, text.clone());
         }
         self.runner.note(kind, text);
     }
@@ -974,11 +972,18 @@ impl LabApp {
                 format!("{} did not finish: {reason}", done.title),
             )
         };
-        self.flash = Some(Flash {
+        self.push_flash(tone, text);
+    }
+
+    /// Adds a result toast on top of the stack, dropping the oldest beyond `MAX_FLASHES`.
+    fn push_flash(&mut self, tone: theme::Tone, text: String) {
+        self.flashes.push(Flash {
             tone,
             text,
             at: Instant::now(),
         });
+        let extra = self.flashes.len().saturating_sub(MAX_FLASHES);
+        self.flashes.drain(..extra);
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -1077,10 +1082,10 @@ impl LabApp {
         // The output reads like a console: dark background, monospace, coloured by kind.
         ui.style_mut().visuals = egui::Visuals::dark();
         let widgets = &mut ui.style_mut().visuals.widgets;
-        widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(0x1E, 0x29, 0x3B);
-        widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(0x33, 0x41, 0x55);
+        widgets.inactive.weak_bg_fill = theme::CONSOLE_RAISED;
+        widgets.hovered.weak_bg_fill = theme::CONSOLE_RAISED_HOVER;
         for state in [&mut widgets.inactive, &mut widgets.hovered] {
-            state.corner_radius = egui::CornerRadius::same(6);
+            state.corner_radius = egui::CornerRadius::same(theme::radius::CONTROL);
         }
         ui.horizontal(|ui| {
             ui.label(
@@ -1189,28 +1194,35 @@ impl LabApp {
     /// The corner of the window above the activity bar: what is running and the latest
     /// result. An overlay, so the page does not jump when it appears.
     fn toasts(&mut self, ctx: &egui::Context, page: egui::Rect) {
-        if let Some(flash) = &self.flash {
-            let lasts = matches!(flash.tone, theme::Tone::Error | theme::Tone::Warning);
-            let left = Duration::from_secs(FLASH_SECONDS).saturating_sub(flash.at.elapsed());
-            if !lasts && left.is_zero() {
-                self.flash = None;
-            } else if !lasts {
-                ctx.request_repaint_after(left);
+        // Successes fade after FLASH_SECONDS; errors and warnings stay until closed.
+        let mut next_expiry: Option<Duration> = None;
+        self.flashes.retain(|flash| {
+            if matches!(flash.tone, theme::Tone::Error | theme::Tone::Warning) {
+                return true;
             }
+            let left = Duration::from_secs(FLASH_SECONDS).saturating_sub(flash.at.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            next_expiry = Some(next_expiry.map_or(left, |n| n.min(left)));
+            true
+        });
+        if let Some(left) = next_expiry {
+            ctx.request_repaint_after(left);
         }
         let running = self.runner.running();
-        if running.is_empty() && self.flash.is_none() {
+        if running.is_empty() && self.flashes.is_empty() {
             return;
         }
-        let mut close = false;
+        let mut close = None;
         egui::Area::new(egui::Id::unique("lab-manager-toasts"))
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::RIGHT_BOTTOM)
             .fixed_pos(page.right_bottom() - egui::Vec2::new(28.0, 16.0))
             .show(ctx, |ui| {
-                ui.set_max_width(page.width().min(520.0));
                 for (title, secs) in &running {
                     theme::toast_frame(ui, theme::Tone::Info, |ui| {
+                        ui.set_width(kit::TOAST_WIDTH);
                         ui.horizontal(|ui| {
                             theme::busy_mark(ui, theme::ACCENT);
                             ui.label(
@@ -1221,12 +1233,18 @@ impl LabApp {
                     });
                     ui.add_space(theme::space::S);
                 }
-                if let Some(flash) = &self.flash {
-                    close = theme::toast(ui, flash.tone, &flash.text);
+                // Newest on top, a small gap between them.
+                for (i, flash) in self.flashes.iter().enumerate().rev() {
+                    if kit::toast(ui, flash.tone, &flash.text) {
+                        close = Some(i);
+                    }
+                    if i > 0 {
+                        ui.add_space(theme::space::S);
+                    }
                 }
             });
-        if close {
-            self.flash = None;
+        if let Some(i) = close {
+            self.flashes.remove(i);
         }
     }
 
@@ -1423,7 +1441,7 @@ impl LabApp {
         ui.painter().hline(
             out_rect.x_range(),
             out_rect.top() + 0.5,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(0x1E, 0x29, 0x3B)),
+            egui::Stroke::new(1.0, theme::CONSOLE_RAISED),
         );
         if wizard {
             let nav_rect = egui::Panel::bottom("wizard-nav")
@@ -1591,7 +1609,7 @@ fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool, dot: bool
         rect.left_center() + egui::Vec2::new(12.0, 0.0),
         egui::Align2::LEFT_CENTER,
         icon,
-        egui::FontId::proportional(18.0),
+        egui::FontId::proportional(theme::text::ICON),
         icon_color,
     );
     painter.text(
@@ -1751,6 +1769,18 @@ mod tests {
             after: None,
             setup_step: None,
         }
+    }
+
+    #[test]
+    fn toasts_stack_newest_last_and_keep_at_most_three() {
+        let ctx = egui::Context::default();
+        let mut app =
+            LabApp::new_headless(&ctx, LabConfig::default(), true, SetupProgress::default());
+        for n in 1..=5 {
+            app.push_flash(theme::Tone::Success, format!("result {n}"));
+        }
+        let texts: Vec<&str> = app.flashes.iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(texts, ["result 3", "result 4", "result 5"]);
     }
 
     #[test]

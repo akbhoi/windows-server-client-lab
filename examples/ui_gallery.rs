@@ -380,7 +380,7 @@ impl Gallery {
                             });
                         });
                         ui.vertical(|ui| {
-                            theme::toast(ui, Tone::Success, "Backup saved: 3.2 MB");
+                            kit::toast(ui, Tone::Success, "Backup saved: 3.2 MB");
                         });
                     });
                 });
