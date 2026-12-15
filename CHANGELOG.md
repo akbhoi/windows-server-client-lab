@@ -57,6 +57,20 @@
   they have unsaved changes, the web filter mode and the version at the bottom of the sidebar,
   and the number of errors on the closed Activity bar. Escape closes a confirmation or a log;
   Enter confirms once the required word (DELETE) is typed.
+- New: **Backup** page. One file, locked with a password (age format), with every Lab Manager
+  setting: the lab policies, Veyon keys and settings, AdGuard Home settings, the installer list,
+  the app's settings and lists, custom scripts and the wallpaper. The newest 8 stay in
+  `D:\Backups` (administrators only). Restore shows what the file holds, puts it back and applies
+  the policies, web filter, allowed programs, Veyon and wallpaper again in the saved modes. The
+  wizard can fill in its settings from a backup when you move to a new server.
+- New: **Apply now on PCs** after any Group Policy change (banner, PCs page, right-click menu):
+  the PCs that are on refresh their policies at once instead of at the next restart.
+- Changed: Windows updates run with the web filter on (it always lets the Windows Update sites
+  through) and take a restart choice: at a set time, now or never. Switching the filter off is
+  still there as a fallback.
+- Changed: pen drives are always blocked for students on the lab PCs and, through Lab - Student
+  Restrictions, on the server seat too; administrators keep theirs. `BlockUsbStorage: false` no
+  longer turns the block off. Run the Group Policy step once.
 - New: Lab PCs: show All, On, Off or only PCs with Problems, and find a seat by name or address.
   Selections add up across searches, but Restart, Power off, Delete student files and the other
   actions only reach the selected PCs on screen; the count shows how many are hidden and left out.
