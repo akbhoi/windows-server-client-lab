@@ -10,6 +10,8 @@ pub mod backup_page;
 pub mod client_link;
 pub mod config;
 pub mod custom_scripts;
+pub mod exam;
+pub mod exam_page;
 pub mod help;
 mod install;
 pub mod installers;
@@ -42,6 +44,7 @@ use wizard::{SetupProgress, Wizard};
 pub enum Tab {
     Pcs,
     Practical,
+    Exam,
     Software,
     Programs,
     Websites,
@@ -63,6 +66,7 @@ impl Tab {
             &[
                 Tab::Pcs,
                 Tab::Practical,
+                Tab::Exam,
                 Tab::Software,
                 Tab::Programs,
                 Tab::Websites,
@@ -80,6 +84,7 @@ impl Tab {
         match self {
             Tab::Pcs => theme::icon::PCS,
             Tab::Practical => theme::icon::PRACTICAL,
+            Tab::Exam => theme::icon::EXAM,
             Tab::Software => theme::icon::SOFTWARE,
             Tab::Programs => theme::icon::PROGRAMS,
             Tab::Websites => theme::icon::WEBSITES,
@@ -97,6 +102,7 @@ impl Tab {
         match self {
             Tab::Pcs => "PCs",
             Tab::Practical => "Practical",
+            Tab::Exam => "Exam",
             Tab::Software => "Software",
             Tab::Programs => "Allowed programs",
             Tab::Websites => "Websites",
@@ -148,6 +154,8 @@ pub enum After {
     Restored,
     /// The sign-in task was made (true) or removed (false).
     SignInTask(bool),
+    /// Exam mode was switched on (true) or off (false).
+    ExamMode(bool),
 }
 
 /// A short result shown in the corner of the window: errors until closed, other results
@@ -305,6 +313,7 @@ pub struct LabApp {
     pub pcs_page: tabs::PcsPage,
     pub updates: tabs::UpdatesPage,
     pub practical: practical_page::PracticalPage,
+    pub exam: practical_page::PracticalPage,
     pub backup: backup_page::BackupPage,
     /// The notification-area icon (Windows; `None` elsewhere or when it could not be added).
     background: Option<tray::Background>,
@@ -498,6 +507,7 @@ impl LabApp {
             pcs_page: tabs::PcsPage::default(),
             updates: tabs::UpdatesPage::default(),
             practical: practical_page::PracticalPage::default(),
+            exam: practical_page::PracticalPage::exam(),
             backup: backup_page::BackupPage::default(),
             background: None,
             window_prefs: tray::WindowPrefs::default(),
@@ -1076,6 +1086,7 @@ impl LabApp {
                 };
                 self.save_window_prefs();
             }
+            Some(After::ExamMode(on)) => exam_page::switched(self, on),
             Some(
                 After::FilterOffForUpdates
                 | After::ReloadCustomScripts
@@ -1801,11 +1812,16 @@ pub const POLICY_REFRESH_SCRIPT: &str = "Invoke-LabPolicyRefresh.ps1";
 
 /// True when a task body runs a script that changes Group Policy that lab PCs read: the lab
 /// policies (GroupPolicy step), Edge's site lists, the allowed programs, the wallpaper.
+/// A task that restarts the PCs or refreshes their policy itself (exam mode) needs no reminder.
 pub fn changes_group_policy(body: &str) -> bool {
+    if body.contains(POLICY_REFRESH_SCRIPT) || body.contains("-Action Restart") {
+        return false;
+    }
     [
         "-Step GroupPolicy",
         "-Step EdgeAllowList",
         "-Step EdgeOpen",
+        "-Step EdgeExam",
         "New-LabAppLockerPolicy.ps1",
         "Set-LabWallpaper.ps1",
     ]
@@ -1823,7 +1839,8 @@ impl LabApp {
             Tab::Wallpaper => wallpaper::page(self, ui),
             Tab::Printers => printers::page(self, ui),
             Tab::CustomScripts => custom_scripts::page(self, ui),
-            Tab::Practical => practical_page::page(self, ui),
+            Tab::Practical => practical_page::page(self, ui, client_link::ActivityKind::Practical),
+            Tab::Exam => practical_page::page(self, ui, client_link::ActivityKind::Exam),
             Tab::Updates => tabs::updates(self, ui),
             Tab::Maintenance => tabs::maintenance(self, ui),
             Tab::Backup => backup_page::page(self, ui),
@@ -2063,6 +2080,11 @@ mod tests {
             &path(POLICY_REFRESH_SCRIPT),
             ""
         )));
+        let on = crate::exam::on_body(path, &["%PROGRAMFILES%\\LibreOffice\\*".to_string()])
+            .expect("exam mode body");
+        assert!(!changes_group_policy(&on));
+        let off = crate::exam::off_body(path, &crate::exam::ExamMode::default());
+        assert!(!changes_group_policy(&off));
     }
 
     #[test]

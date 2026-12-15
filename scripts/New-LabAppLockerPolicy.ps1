@@ -22,6 +22,9 @@
     .\New-LabAppLockerPolicy.ps1 -Mode Audit       # only log what would be blocked (test first!)
 .EXAMPLE
     .\New-LabAppLockerPolicy.ps1 -Mode Enforce     # really block
+.EXAMPLE
+    # exam mode (Exam page): only these folders instead of the allowed-programs list
+    .\New-LabAppLockerPolicy.ps1 -Mode Enforce -ExamFolders '%PROGRAMFILES%\Lab Client\*','%PROGRAMFILES%\LibreOffice\*'
 #>
 [CmdletBinding()]
 param(
@@ -29,6 +32,8 @@ param(
     [string]$GpoName = 'Lab - AppLocker',
     [string]$StudentGroup,
     [switch]$AllowStoreApps,
+    # Exam mode: these program folders replace the allowed-programs list, RapidTyping is left out.
+    [string[]]$ExamFolders,
     [string]$OutFile = (Join-Path $PSScriptRoot 'lab-applocker.xml')
 )
 $ErrorActionPreference = 'Stop'
@@ -45,6 +50,11 @@ if ($AllowedProgramFolders.Count -eq 0) { throw 'allowed-programs.json lists no 
 # Lab Client always runs for students (it is not in the editable list, so it cannot be removed by mistake).
 $labClientFolder = '%PROGRAMFILES%\Lab Client\*'
 if (-not ($AllowedProgramFolders -contains $labClientFolder)) { $AllowedProgramFolders += $labClientFolder }
+if ($ExamFolders) {
+    $AllowedProgramFolders = @($ExamFolders | Where-Object { $_ })
+    if (-not ($AllowedProgramFolders -contains $labClientFolder)) { $AllowedProgramFolders += $labClientFolder }
+    Write-Host ('Exam mode: students may start only the programs in {0}.' -f ($AllowedProgramFolders -join ', '))
+}
 if (-not $PSBoundParameters.ContainsKey('StudentGroup')) { $StudentGroup = [string]$Lab.StudentGroup }
 if (-not $Programs.BlockStoreApps) { $AllowStoreApps = [switch]$true }
 
@@ -93,7 +103,7 @@ foreach ($tool in $BlockedWindowsTools) {
 # (by the server's short and full name). Only once it is installed: Invoke-LabSetup.ps1
 # -Step RapidTyping lets students write there only after that, and never to the program files.
 $rapidTyping = Join-Path (Get-LabRapidTypingFolder -Lab $Lab) 'RapidTyping.exe'
-if (Test-Path -LiteralPath $rapidTyping) {
+if ((-not $ExamFolders) -and (Test-Path -LiteralPath $rapidTyping)) {
     $serverNames = @([string]$Lab.ServerName, ('{0}.{1}' -f $Lab.ServerName, (Get-ADDomain).DNSRoot))
     foreach ($server in $serverNames) {
         $exeRules += New-PathRule -Name ('Lab Students: RapidTyping on \\{0}' -f $server) -Sid $students -Action Allow `

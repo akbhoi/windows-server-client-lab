@@ -22,6 +22,8 @@ const WORK_EVERY: Duration = Duration::from_secs(2);
 const CONFIG_EVERY: Duration = Duration::from_secs(60);
 /// A PC that missed the collection at the end is tried again this long after its last try.
 const RETRY_MINUTES: i64 = 2;
+/// During an exam every checked-in seat is copied to the server this often (safety copies).
+const SAFETY_MINUTES: i64 = 10;
 /// The prefix of the collection script's result lines.
 const COLLECT_PREFIX: &str = "LABCOLLECT:";
 
@@ -53,6 +55,8 @@ pub struct Hub {
     pending: BTreeMap<String, bool>,
     /// When each PC was last tried.
     tried: BTreeMap<String, NaiveDateTime>,
+    /// When the last round of exam safety copies was queued.
+    last_safety: Option<NaiveDateTime>,
 }
 
 impl Hub {
@@ -67,6 +71,7 @@ impl Hub {
             dirty: false,
             pending: BTreeMap::new(),
             tried: BTreeMap::new(),
+            last_safety: None,
         };
         hub.map_addresses();
         hub
@@ -96,9 +101,14 @@ impl Hub {
                 self.status.switch_to(&d.id, folder);
                 self.pending.clear();
                 self.tried.clear();
+                self.last_safety = None;
                 self.collect_again = d.collect_again;
                 self.dirty = true;
-                note(&format!("Practical \"{}\" started.", d.title));
+                note(&format!(
+                    "{} \"{}\" started.",
+                    capital(d.kind.noun()),
+                    d.title
+                ));
             }
             Some(d) if d.collect_again != self.collect_again => {
                 self.collect_again = d.collect_again;
@@ -213,9 +223,36 @@ impl Hub {
         self.status.end_collected = true;
         self.dirty = true;
         note(&format!(
-            "Practical \"{}\" ended: collecting the work.",
+            "{} \"{}\" ended: collecting the work.",
+            capital(def.kind.noun()),
             def.title
         ));
+    }
+
+    /// During an exam, every seat with a check-in is copied every [`SAFETY_MINUTES`], so a PC
+    /// that fails loses little work. Submitted seats already collected are left alone.
+    fn queue_safety_copies(&mut self, now: NaiveDateTime) {
+        let Some(def) = self.def.clone() else {
+            return;
+        };
+        if !def.is_exam() || def.id != self.status.id || def.is_over(now) {
+            return;
+        }
+        let due = self
+            .last_safety
+            .is_none_or(|t| now - t >= chrono::Duration::minutes(SAFETY_MINUTES));
+        if !due {
+            return;
+        }
+        self.last_safety = Some(now);
+        for pc in self.taking_part(&def) {
+            let wanted = self.status.seats.get(&pc).is_some_and(|s| {
+                s.check_in.is_some() && !(s.submitted_at.is_some() && s.collected_at.is_some())
+            });
+            if wanted {
+                self.pending.entry(pc).or_insert(false);
+            }
+        }
     }
 
     /// The collection script's arguments for these PCs, or `None` when there is nothing to do.
@@ -243,7 +280,7 @@ impl Hub {
             .map(|(pc, _)| ps_quote(pc))
             .collect();
         Some(format!(
-            "& {} -Id {} -Folder {} -Seat {}{}",
+            "& {} -Id {} -Folder {} -Seat {}{}{}",
             ps_quote(&self.cfg.script("Get-LabPracticalWork.ps1")),
             ps_quote(&def.id),
             ps_quote(&self.status.folder),
@@ -252,6 +289,11 @@ impl Hub {
                 String::new()
             } else {
                 format!(" -Final {}", finals.join(","))
+            },
+            if def.is_exam() {
+                " -Kind Exam -Manifest"
+            } else {
+                ""
             }
         ))
     }
@@ -273,6 +315,15 @@ impl Hub {
         }
         self.dirty = true;
     }
+}
+
+/// "Practical" from "practical".
+fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 fn parse_collected(output: &str) -> Vec<Collected> {
@@ -387,7 +438,11 @@ fn work_once(hub: &Arc<Mutex<Hub>>, config_read: &mut Instant) -> Result<(), Str
         hub.def_stamp = stamp;
         hub.set_def(def, now);
     }
-    lock(hub).queue_end_collection(now);
+    {
+        let mut hub = lock(hub);
+        hub.queue_end_collection(now);
+        hub.queue_safety_copies(now);
+    }
     collect_pending(hub, now)?;
     let mut hub = lock(hub);
     if hub.dirty {
@@ -600,6 +655,42 @@ mod tests {
         assert!(hub.pending.is_empty(), "tried a minute ago");
         hub.report(ip(102), &Report::default(), at(11, 40));
         assert_eq!(hub.pending.get("LAB-02"), Some(&true));
+    }
+
+    #[test]
+    fn exams_take_safety_copies_every_ten_minutes() {
+        let mut hub = hub();
+        let mut def = hub.def.clone().unwrap();
+        // A practical takes no safety copies.
+        hub.report(ip(101), &report("ASHA VERMA", false), at(10, 45));
+        hub.queue_safety_copies(at(10, 45));
+        assert!(hub.pending.is_empty());
+        def.id = "e1".into();
+        def.kind = client_link::ActivityKind::Exam;
+        def.session = "2026-27".into();
+        hub.set_def(Some(def), at(10, 46));
+        let mut exam_report = report("ASHA VERMA", false);
+        if let Some(c) = exam_report.check_in.as_mut() {
+            c.activity = "e1".into();
+        }
+        hub.report(ip(101), &exam_report, at(10, 47));
+        hub.report(ip(102), &Report::default(), at(10, 47));
+        hub.queue_safety_copies(at(10, 47));
+        assert_eq!(hub.pending.get("LAB-01"), Some(&false), "checked in");
+        assert!(!hub.pending.contains_key("LAB-02"), "nobody checked in");
+        let body = hub.collect_body(&hub.pending.clone()).unwrap();
+        assert!(body.ends_with(" -Kind Exam -Manifest"), "{body}");
+        hub.pending.clear();
+        hub.queue_safety_copies(at(10, 56));
+        assert!(hub.pending.is_empty(), "not 10 minutes yet");
+        hub.queue_safety_copies(at(10, 57));
+        assert_eq!(hub.pending.len(), 1);
+        hub.pending.clear();
+        hub.queue_safety_copies(at(11, 40));
+        assert!(
+            hub.pending.is_empty(),
+            "over: the end collection takes over"
+        );
     }
 
     #[test]

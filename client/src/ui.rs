@@ -10,7 +10,7 @@ use crate::{
     APP,
 };
 use eframe::egui::{self, RichText, Ui};
-use lab_manager::client_link::{self, Activity, FileState, MAX_ROLL};
+use lab_manager::client_link::{self, Activity, ActivityKind, FileState, MAX_ROLL};
 use lab_manager::kit;
 use lab_manager::theme::{self, space, text, Tone, GREEN, INK, MUTED};
 use lab_manager::tray::WindowHandle;
@@ -269,15 +269,15 @@ impl ClientApp {
             heading(ui, "Nothing to do now");
             body(
                 ui,
-                "No practical is running for this computer. This window opens by itself when \
-                 your teacher starts one.",
+                "No practical or exam is running for this computer. This window opens by itself \
+                 when your teacher starts one.",
             );
             return;
         };
         match work {
             None if activity.ended => {
                 heading(ui, &activity.title);
-                body(ui, "This practical has ended.");
+                body(ui, &format!("This {} has ended.", activity.kind.noun()));
             }
             None => self.check_in_form(ui, &activity, &sections),
             Some(work) => self.working(ui, &activity, work, file_state, &saved_at),
@@ -295,7 +295,13 @@ impl ClientApp {
         heading(ui, &activity.title);
         body(
             ui,
-            "Your teacher started a practical. Tell Lab Client who you are, then press Start.",
+            &format!(
+                "Your teacher started {}. Tell Lab Client who you are, then press Start.",
+                match activity.kind {
+                    ActivityKind::Exam => "the exam",
+                    ActivityKind::Practical => "a practical",
+                }
+            ),
         );
         if !activity.ends_at.is_empty() {
             ui.add_space(space::XS);
@@ -367,7 +373,11 @@ impl ClientApp {
         }
         ui.add_space(space::M);
         let ready = name.is_some() && !self.form.section.is_empty();
-        if kit::client_button(ui, ready, "Start practical") {
+        let start = match activity.kind {
+            ActivityKind::Exam => "Start the exam",
+            ActivityKind::Practical => "Start practical",
+        };
+        if kit::client_button(ui, ready, start) {
             match check_in(
                 &self.args,
                 activity,
@@ -520,9 +530,13 @@ impl ClientApp {
                 } else if !a.ends_at.is_empty() {
                     what.push_str(&format!(" (ends at {})", a.ends_at));
                 }
-                rows.push(("Practical", what));
+                let label = match a.kind {
+                    ActivityKind::Exam => "Exam",
+                    ActivityKind::Practical => "Practical",
+                };
+                rows.push((label, what));
             }
-            None => rows.push(("Practical", "none".into())),
+            None => rows.push(("Practical or exam", "none".into())),
         }
         if let Some(work) = &state.work {
             rows.push(("Checked in as", work.check_in.label()));
@@ -552,7 +566,11 @@ impl ClientApp {
             ("Server", self.args.server.clone()),
             (
                 "Your work",
-                self.args.files.join("Practical").display().to_string(),
+                format!(
+                    "{} and {}",
+                    self.args.files.join("Practical").display(),
+                    self.args.files.join("Exam").display()
+                ),
             ),
         ];
         info_grid(ui, "about", &rows);
@@ -762,6 +780,7 @@ mod tests {
         });
         assert!(needs_student(&state), "not checked in");
         state.work = Some(LocalWork {
+            kind: ActivityKind::Practical,
             check_in: CheckIn {
                 section: "9 A".into(),
                 roll: 1,

@@ -8,6 +8,9 @@
       AllowList - lab PCs can reach ONLY the sites in AllowedSites.txt (and their sub-sites),
                   plus the Microsoft Defender and SmartScreen sites ($RequiredSites).
       BlockList - lab PCs can reach everything EXCEPT the sites in BlockedSites.txt.
+      Exam      - exam mode: lab PCs reach nothing outside the lab, only the lab domain and the
+                  Microsoft Defender, SmartScreen and update sites ($RequiredSites). Set by the
+                  Exam page; it puts the earlier mode back when exam mode ends.
       Off       - no filtering (use during the maintenance window for Windows Update).
       Show      - shows the current filter, then one line starting with LABFILTER: with the
                   mode (AllowList, BlockList, Off or Unknown) and the domain count as JSON
@@ -23,7 +26,7 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('AllowList', 'BlockList', 'Off', 'Show')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('AllowList', 'BlockList', 'Exam', 'Off', 'Show')][string]$Mode,
     [string]$AllowFile,
     [string]$BlockFile,
     # Default: FilterSubnets from lab.json (192.168.10.96/27 and .128/28 cover LAB-01 ... LAB-39).
@@ -138,6 +141,20 @@ switch ($Mode) {
         catch { throw ('Could not apply the filter - the web filter is now OFF: {0}' -f $_.Exception.Message) }
         Clear-DnsServerCache -Force
         Write-Host ('Web filter is ON (allow-list): lab PCs can reach only {0} listed domain(s).' -f ($names.Count / 2))
+    }
+    'Exam' {
+        # The lab domain is listed too, so sign-in, shares and policies keep working.
+        $domain = ([string]$Lab.Domain).ToLower().TrimEnd('.')
+        $names = @(@($RequiredSites + @($domain)) | ForEach-Object { $_; ('*.{0}' -f $_) } | Sort-Object -Unique)
+        Remove-LabFilter
+        Set-LabSubnet
+        try {
+            $null = Add-DnsServerQueryResolutionPolicy -Name $PolicyName -Action DENY -Condition AND -ProcessingOrder 1 `
+                -ClientSubnet ('EQ,{0}' -f $SubnetName) -Fqdn ('NE,' + ($names -join ','))
+        }
+        catch { throw ('Could not apply the exam filter - the web filter is now OFF: {0}' -f $_.Exception.Message) }
+        Clear-DnsServerCache -Force
+        Write-Host 'Web filter is in EXAM mode: lab PCs reach no website.'
     }
     'BlockList' {
         $names = Read-SiteList -Path $BlockFile

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.16.0 — 2026-12-15
+
+- New: **Exam** page. Start an exam like a practical, with a session (for example 2026-27) and
+  an optional **seat plan** (one line per PC, `LAB-07 = 9 A-23`, or CSV `LAB-07,9 A,23`). A
+  student who checks in at the wrong PC is shown in red. Work goes to
+  `D:\Exams\<session>\<date title>\<class-roll NAME (PC)>` (administrators only, not shared) with
+  `collected.csv` (file, size, time, SHA-256). While the exam runs the service takes a
+  **safety copy** of every checked-in seat every 10 minutes. Export as one zip when it ends.
+- New: **exam mode** on the Exam page, one switch that asks first and then: lets the lab PCs
+  reach only the lab itself (web filter Exam and Edge blocks every site), allows only the
+  programs you tick (Lab Client and Veyon always), blocks students from the Student Work
+  share, and restarts the PCs. Monthly updates by the service are skipped while it is on.
+  Turning it off puts back the earlier web filter and program modes and opens the share.
+- Changed: Lab Client keeps exam work in `C:\StudentFiles\Exam\<id>` and says "exam" in its
+  window during an exam.
+- Changed: the Websites and Allowed programs pages warn while exam mode is on.
+
 ## 1.15.0 — 2026-12-15
 
 - New: **Practical** page. Start a practical with a starting file or a blank one (Word, Excel,

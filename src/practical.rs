@@ -2,7 +2,7 @@
 //! and how each seat is doing (`practical-status.json`, written by the service). Each file
 //! has one writer, so the window and the service never overwrite each other.
 
-use crate::client_link::{self, Activity, CheckIn, FileState};
+use crate::client_link::{self, Activity, ActivityKind, CheckIn, FileState};
 use crate::config::{self, app_data_dir, LabConfig};
 use chrono::{NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,12 @@ pub const KEEP_PAST: usize = 20;
 pub struct PracticalDef {
     /// `2026-12-15_1040_Spreadsheet-3`: [`client_link::is_activity_id`].
     pub id: String,
+    /// A daily practical or an exam; only one runs at a time.
+    pub kind: ActivityKind,
+    /// Exams only: the academic session, e.g. `2026-27` (the folder in `<drive>\Exams`).
+    pub session: String,
+    /// Exams only: PC name -> "9 A-23" (section and roll number expected at that seat).
+    pub seat_plan: BTreeMap<String, String>,
     pub title: String,
     /// The starting file in `<SoftwareRoot>\Practicals\<id>\`, or empty for a blank file.
     pub start_file: String,
@@ -60,6 +66,7 @@ impl PracticalDef {
     pub fn activity(&self, now: NaiveDateTime, collected: bool) -> Activity {
         Activity {
             id: self.id.clone(),
+            kind: self.kind,
             title: self.title.clone(),
             start_file: self.start_file.clone(),
             extension: self.extension.clone(),
@@ -69,10 +76,31 @@ impl PracticalDef {
         }
     }
 
+    pub fn is_exam(&self) -> bool {
+        self.kind == ActivityKind::Exam
+    }
+
+    /// The seat plan's entry for `pc` when the check-in there does not match it.
+    pub fn plan_mismatch(&self, pc: &str, check_in: Option<&CheckIn>) -> Option<String> {
+        let planned = self.seat_plan.get(pc)?;
+        let actual = check_in.map(|c| format!("{}-{}", c.section, c.roll));
+        match actual {
+            Some(a) if a.eq_ignore_ascii_case(planned) => None,
+            _ => Some(planned.clone()),
+        }
+    }
+
     /// Why it cannot start, if it cannot.
     pub fn problem(&self) -> Option<&'static str> {
         if self.title.trim().is_empty() {
-            return Some("Give the practical a name.");
+            return Some(if self.is_exam() {
+                "Give the exam a name."
+            } else {
+                "Give the practical a name."
+            });
+        }
+        if self.is_exam() && !is_session(&self.session) {
+            return Some("Write the session like 2026-27.");
         }
         if !client_link::is_extension(&self.extension) {
             return Some("Choose the kind of file.");
@@ -95,6 +123,75 @@ impl PracticalDef {
     pub fn save(&self) -> Result<(), String> {
         config::save_json(&def_path(), self)
     }
+}
+
+/// An academic session such as `2026-27`: digits and one hyphen, used as a folder name.
+pub fn is_session(text: &str) -> bool {
+    let text = text.trim();
+    let mut parts = text.split('-');
+    let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    a.len() == 4
+        && (2..=4).contains(&b.len())
+        && a.chars().chain(b.chars()).all(|c| c.is_ascii_digit())
+}
+
+/// Reads a seat plan: one seat per line, `LAB-07 = 9 A-23` or `LAB-07,9 A,23` (from a CSV).
+/// Returns the plan, or the first line that could not be read.
+pub fn parse_seat_plan(
+    text: &str,
+    pcs: &[String],
+    sections: &[String],
+) -> Result<BTreeMap<String, String>, String> {
+    let mut plan = BTreeMap::new();
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bad = || {
+            format!(
+                "Seat plan line {}: \"{line}\" (write LAB-07 = 9 A-23)",
+                n + 1
+            )
+        };
+        let (pc, section, roll) = if let Some((pc, who)) = line.split_once('=') {
+            let (section, roll) = who.trim().rsplit_once('-').ok_or_else(bad)?;
+            (pc.trim(), section.trim(), roll.trim())
+        } else {
+            let fields: Vec<&str> = line.split([',', ';', '\t']).map(str::trim).collect();
+            match fields.as_slice() {
+                [pc, section, roll, ..] => (*pc, *section, *roll),
+                _ => return Err(bad()),
+            }
+        };
+        let pc = pcs
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(pc))
+            .ok_or_else(|| format!("Seat plan line {}: {pc} is not a lab PC", n + 1))?;
+        let section = sections
+            .iter()
+            .find(|s| s.eq_ignore_ascii_case(section))
+            .ok_or_else(|| {
+                format!(
+                    "Seat plan line {}: class {section} is not in Settings, Classes for practicals",
+                    n + 1
+                )
+            })?;
+        let roll: u8 = roll
+            .parse()
+            .ok()
+            .filter(|r| (1..=client_link::MAX_ROLL).contains(r))
+            .ok_or_else(bad)?;
+        if plan
+            .insert(pc.clone(), format!("{section}-{roll}"))
+            .is_some()
+        {
+            return Err(format!("Seat plan line {}: {pc} is planned twice", n + 1));
+        }
+    }
+    Ok(plan)
 }
 
 /// `2026-12-15_1040_Spreadsheet-3`
@@ -201,8 +298,8 @@ pub fn share_dir(cfg: &LabConfig) -> PathBuf {
     Path::new(&cfg.software_root).join("Practicals")
 }
 
-/// `<drive of SoftwareRoot>\LabWork\Practicals`: the collected work, administrators only.
-pub fn work_root(cfg: &LabConfig) -> PathBuf {
+/// The drive of `SoftwareRoot` ("D:"): the collected work and the exams live there.
+fn data_drive(cfg: &LabConfig) -> String {
     // The drive from the path itself (Windows), else its first two characters, else D:.
     let prefix = Path::new(&cfg.software_root)
         .components()
@@ -211,23 +308,27 @@ pub fn work_root(cfg: &LabConfig) -> PathBuf {
             std::path::Component::Prefix(p) => Some(p.as_os_str().to_string_lossy().into_owned()),
             _ => None,
         });
-    let drive = prefix
+    prefix
         .or_else(|| {
             let start: String = cfg.software_root.chars().take(2).collect();
             (start.len() == 2 && start.ends_with(':')).then_some(start)
         })
-        .unwrap_or_else(|| "D:".to_string());
-    PathBuf::from(format!(r"{drive}\LabWork\Practicals"))
+        .unwrap_or_else(|| "D:".to_string())
 }
 
-/// The folder for one practical's collected work: "2026-12-15 Spreadsheet 3".
-pub fn work_folder(cfg: &LabConfig, def: &PracticalDef) -> PathBuf {
-    let date = def
-        .started
-        .map(|s| s.format("%Y-%m-%d").to_string())
-        .unwrap_or_default();
-    let title: String = def
-        .title
+/// `<drive of SoftwareRoot>\LabWork\Practicals`: the collected work, administrators only.
+pub fn work_root(cfg: &LabConfig) -> PathBuf {
+    PathBuf::from(format!(r"{}\LabWork\Practicals", data_drive(cfg)))
+}
+
+/// `<drive of SoftwareRoot>\Exams`: the collected exams, administrators only, not shared.
+pub fn exam_root(cfg: &LabConfig) -> PathBuf {
+    PathBuf::from(format!(r"{}\Exams", data_drive(cfg)))
+}
+
+/// A title as a folder name: letters, digits, spaces and hyphens.
+fn folder_title(title: &str) -> String {
+    title
         .chars()
         .map(|c| {
             if c.is_alphanumeric() || c == ' ' || c == '-' {
@@ -239,7 +340,25 @@ pub fn work_folder(cfg: &LabConfig, def: &PracticalDef) -> PathBuf {
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+}
+
+/// Where the work is collected: `<drive>\LabWork\Practicals\2026-12-15 Spreadsheet 3` for a
+/// practical, `<drive>\Exams\2026-27\Practical Exam` for an exam.
+pub fn work_folder(cfg: &LabConfig, def: &PracticalDef) -> PathBuf {
+    let title = folder_title(&def.title);
+    if def.is_exam() {
+        let name = if title.is_empty() {
+            def.id.clone()
+        } else {
+            title
+        };
+        return exam_root(cfg).join(def.session.trim()).join(name);
+    }
+    let date = def
+        .started
+        .map(|s| s.format("%Y-%m-%d").to_string())
+        .unwrap_or_default();
     work_root(cfg).join(format!("{date} {title}").trim())
 }
 
@@ -299,6 +418,63 @@ mod tests {
         assert!(folder
             .to_string_lossy()
             .starts_with(r"D:\LabWork\Practicals"));
+    }
+
+    #[test]
+    fn exams_sessions_and_seat_plans() {
+        assert!(is_session("2026-27"));
+        assert!(is_session(" 2026-2027 "));
+        assert!(!is_session("2026"));
+        assert!(!is_session("26-27"));
+        assert!(!is_session("2026-27-28"));
+        assert!(!is_session("2026-2x"));
+        let cfg = LabConfig {
+            software_root: r"D:\Software".into(),
+            ..LabConfig::default()
+        };
+        let mut def = PracticalDef {
+            kind: ActivityKind::Exam,
+            title: "Practical Exam".into(),
+            session: "2026-27".into(),
+            extension: "ods".into(),
+            ..PracticalDef::default()
+        };
+        assert!(def.problem().is_none());
+        assert!(work_folder(&cfg, &def)
+            .to_string_lossy()
+            .starts_with(r"D:\Exams"));
+        assert!(work_folder(&cfg, &def).ends_with("Practical Exam"));
+        def.session = "next year".into();
+        assert!(def.problem().is_some());
+
+        let pcs = vec!["LAB-01".to_string(), "LAB-02".to_string()];
+        let sections = vec!["9 A".to_string(), "10 B".to_string()];
+        let plan = parse_seat_plan(
+            "# seat plan\nlab-01 = 9 a-23\nLAB-02,10 B,4\n",
+            &pcs,
+            &sections,
+        )
+        .unwrap();
+        assert_eq!(plan["LAB-01"], "9 A-23");
+        assert_eq!(plan["LAB-02"], "10 B-4");
+        assert!(parse_seat_plan("LAB-09 = 9 A-1", &pcs, &sections).is_err());
+        assert!(parse_seat_plan("LAB-01 = 8 C-1", &pcs, &sections).is_err());
+        assert!(parse_seat_plan("LAB-01 = 9 A-99", &pcs, &sections).is_err());
+        assert!(parse_seat_plan("LAB-01 = 9 A-1\nLAB-01 = 9 A-2", &pcs, &sections).is_err());
+        def.seat_plan = plan;
+        let asha = CheckIn {
+            section: "9 A".into(),
+            roll: 23,
+            name: "ASHA VERMA".into(),
+            activity: "x".into(),
+        };
+        assert_eq!(def.plan_mismatch("LAB-01", Some(&asha)), None);
+        assert_eq!(
+            def.plan_mismatch("LAB-02", Some(&asha)),
+            Some("10 B-4".into())
+        );
+        assert_eq!(def.plan_mismatch("LAB-02", None), Some("10 B-4".into()));
+        assert_eq!(def.plan_mismatch("LAB-03", Some(&asha)), None);
     }
 
     #[test]

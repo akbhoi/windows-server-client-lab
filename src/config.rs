@@ -404,6 +404,10 @@ pub const SCRIPTS: &[(&str, &str)] = &[
         include_str!("../scripts/Get-LabPracticalWork.ps1"),
     ),
     (
+        "Set-LabStudentWorkAccess.ps1",
+        include_str!("../scripts/Set-LabStudentWorkAccess.ps1"),
+    ),
+    (
         "Backup-LabSettings.ps1",
         include_str!("../scripts/Backup-LabSettings.ps1"),
     ),

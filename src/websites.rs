@@ -276,12 +276,26 @@ pub fn current_mode(app: &LabApp) -> String {
         .unwrap_or_else(|| app.progress.web_filter_mode.clone())
 }
 
+/// While exam mode is on, applying a filter mode here would open the exam's lock.
+fn exam_warning(ui: &mut Ui) {
+    if crate::exam::is_on() {
+        theme::callout(
+            ui,
+            theme::Tone::Warning,
+            "Exam mode is on. Changing the filter here would undo the exam's website lock. \
+             Turn exam mode off on the Exam page first.",
+        );
+        ui.add_space(theme::space::M);
+    }
+}
+
 pub fn page(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
         "Websites",
         "The web filter works in the server's DNS, so it covers every program on the lab PCs.",
     );
+    exam_warning(ui);
     lists_problem(app, ui);
     // Before step 5 there is no Config folder: saving here would create a stray folder tree.
     if !app.cfg.config_dir().is_dir() {

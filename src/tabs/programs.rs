@@ -56,6 +56,15 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
         "Students can open only programs in the allowed folders, plus what Windows itself needs. \
          Administrators are never restricted.",
     );
+    if crate::exam::is_on() {
+        theme::callout(
+            ui,
+            theme::Tone::Warning,
+            "Exam mode is on. Applying the list here would replace the exam's program list. \
+             Turn exam mode off on the Exam page first.",
+        );
+        ui.add_space(theme::space::M);
+    }
     lists_problem(app, ui);
     let Some(p) = app.programs.as_ref() else {
         return;

@@ -19,6 +19,7 @@
                       Needs $env:LAB_STUDENT_PASSWORD (for automatic sign-in).
       EdgeAllowList - Edge: block every site except Config\AllowedSites.txt (matches the AllowList filter).
       EdgeOpen      - Edge: remove the block-all and allow lists (matches the BlockList and Off filter).
+      EdgeExam      - Edge: block every site with no exceptions (matches the Exam filter).
       Veyon         - creates the Veyon key pair, lets the group Lab Teachers (with the admin
                       account) read the private key for Veyon Master, and exports the public
                       key and configuration to the share.
@@ -44,7 +45,7 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('ListAdapters', 'ServerBasics', 'Domain', 'Network', 'Accounts', 'Shares', 'GroupPolicy',
-        'EdgeAllowList', 'EdgeOpen', 'Veyon', 'VeyonComputers', 'Office', 'RapidTyping', 'LabComputers', 'Laps')]
+        'EdgeAllowList', 'EdgeOpen', 'EdgeExam', 'Veyon', 'VeyonComputers', 'Office', 'RapidTyping', 'LabComputers', 'Laps')]
     [string]$Step,
     [string]$AdapterName
 )
@@ -1184,6 +1185,15 @@ switch ($Step) {
         Clear-LabPolicyKey -Gpo $gpo -Key 'HKCU\Software\Policies\Microsoft\Edge\URLBlocklist'
         Clear-LabPolicyKey -Gpo $gpo -Key 'HKCU\Software\Policies\Microsoft\Edge\URLAllowlist'
         Write-Host 'Edge: site restrictions removed (the DNS web filter decides what is reachable).'
+    }
+    'EdgeExam' {
+        Import-Module GroupPolicy
+        $gpo = @(Get-GPO -All | Where-Object DisplayName -eq 'Lab - Student Restrictions') | Select-Object -First 1
+        if (-not $gpo) { throw 'Run the Group Policy setup step first.' }
+        Clear-LabPolicyKey -Gpo $gpo -Key 'HKCU\Software\Policies\Microsoft\Edge\URLAllowlist'
+        Clear-LabPolicyKey -Gpo $gpo -Key 'HKCU\Software\Policies\Microsoft\Edge\URLBlocklist'
+        Set-LabPolicy $gpo 'HKCU\Software\Policies\Microsoft\Edge\URLBlocklist' '1' String '*'
+        Write-Host 'Edge: every site blocked (exam mode).'
     }
     'Veyon' { Invoke-Veyon }
     'VeyonComputers' { Invoke-VeyonComputers }

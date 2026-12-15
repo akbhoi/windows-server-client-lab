@@ -247,6 +247,13 @@ fn tick(stop: &Receiver<()>) -> Result<(), String> {
             // Marked first, so a crash during the run never starts it again.
             state.updates_handled = Some(at);
             state.save()?;
+            if crate::exam::is_on() {
+                note(&format!(
+                    "Updates: the run of {} was skipped because the lab is in exam mode.",
+                    describe_time(at)
+                ));
+                return Ok(());
+            }
             run_updates(&schedules.updates, stop)
         }
     }
