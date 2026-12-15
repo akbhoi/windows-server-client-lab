@@ -36,6 +36,7 @@ const FIRST_STEP_INDEX: usize = 4;
 const EXTRAS_INDEX: usize = FIRST_STEP_INDEX + STEP_COUNT as usize;
 
 impl Page {
+    #[allow(clippy::cast_possible_truncation)]
     pub fn from_index(index: usize) -> Page {
         match index {
             0 => Page::Welcome,
@@ -75,6 +76,7 @@ impl Page {
 
 // ---------------------------------------------------------------------------- Progress
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct SetupProgress {
@@ -325,7 +327,7 @@ pub struct TimeZoneEntry {
 }
 
 /// Reads this PC's network adapters, their IPv4 settings and the time zones. Changes nothing.
-pub(crate) const DETECT_SCRIPT: &str = r#"$ips = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '169.254.*' })
+pub(crate) const DETECT_SCRIPT: &str = r"$ips = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '169.254.*' })
 $routes = @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
 $adapters = @(Get-NetAdapter -Physical | Sort-Object Name | ForEach-Object {
     $index = $_.ifIndex
@@ -347,7 +349,7 @@ foreach ($a in $adapters) {
     if ($a.Ip -ne '') { $where = '{0}/{1}' -f $a.Ip, $a.PrefixLength }
     if ($a.Gateway -ne '') { $where = '{0}, router {1}' -f $where, $a.Gateway }
     Write-Output ('  {0} ({1}): {2}' -f $a.Name, $a.Status, $where)
-}"#;
+}";
 
 pub fn detect_task() -> PendingTask {
     PendingTask {
@@ -378,8 +380,8 @@ pub fn apply_detected(app: &mut LabApp, detected: Detected) {
             .find(|a| a.status == "Up")
             .or(detected.adapters.first());
         if let Some(adapter) = connected {
-            app.adapter = adapter.name.clone();
-            app.progress.adapter = adapter.name.clone();
+            app.adapter.clone_from(&adapter.name);
+            app.progress.adapter.clone_from(&adapter.name);
             app.save_progress();
         }
     }
@@ -396,7 +398,7 @@ pub const CHECK_PREFIX: &str = "LABCHECK:";
 pub struct SetupState {
     pub steps: Vec<StepState>,
     /// Lab PCs in the domain that are not in the Lab-Computers OU.
-    #[serde(deserialize_with = "crate::string_or_list")]
+    #[serde(deserialize_with = "crate::config::one_or_many")]
     pub outside_ou: Vec<String>,
 }
 
@@ -507,7 +509,12 @@ pub fn progress_card(app: &mut LabApp, ui: &mut Ui) {
                 }
             });
             ui.add_space(theme::space::S);
-            if theme::button(ui, !busy, "Check what is already set up") {
+            if theme::button_with_tip(
+                ui,
+                !busy,
+                "Check what is already set up",
+                "Looks on this server which steps are done. Changes nothing.",
+            ) {
                 let task = check_task(app);
                 app.start(task);
             }
@@ -562,8 +569,15 @@ fn go_to(app: &mut LabApp, index: usize) {
 /// The left column: every page, done ones ticked, the current one highlighted.
 pub fn rail(app: &mut LabApp, ui: &mut Ui) {
     let current = app.progress.page().index();
+    let done = (1..=STEP_COUNT)
+        .filter(|&n| step_done(&app.progress, &app.cfg, n))
+        .count();
     ui.add_space(theme::space::L);
-    theme::app_mark(ui, "Lab Manager setup", "Most of a day, mostly waiting");
+    theme::app_mark(
+        ui,
+        "Lab Manager setup",
+        &format!("{done} of {STEP_COUNT} steps done"),
+    );
     ui.add_space(theme::space::M);
     let unlocked = welcome_complete(&app.progress, &app.cfg);
     egui::ScrollArea::vertical()
@@ -725,6 +739,8 @@ pub fn nav_bar(app: &mut LabApp, ui: &mut Ui) {
             "Reopen it any time from \"Setup wizard\" in the sidebar.",
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let back_label = format!("{} Back", theme::icon::BACK);
+            let next_label = format!("Next {}", theme::icon::NEXT);
             if page == Page::Finished {
                 if theme::primary_button(ui, true, "Open Lab Manager") {
                     app.progress.finished = true;
@@ -733,17 +749,17 @@ pub fn nav_bar(app: &mut LabApp, ui: &mut Ui) {
                 }
             } else {
                 let allowed = page != Page::Welcome || welcome_complete(&app.progress, &app.cfg);
-                if theme::primary_button(ui, allowed, "Next") {
+                if theme::primary_button(ui, allowed, &next_label) {
                     go_to(app, index + 1);
                 }
-                if index > 0 && theme::button(ui, true, "Back") {
+                if index > 0 && theme::button(ui, true, &back_label) {
                     go_to(app, index - 1);
                 }
                 if !allowed {
                     theme::hint(ui, "Tick every item to continue.");
                 }
             }
-            if page == Page::Finished && theme::button(ui, true, "Back") {
+            if page == Page::Finished && theme::button(ui, true, &back_label) {
                 go_to(app, index - 1);
             }
         });
@@ -752,6 +768,7 @@ pub fn nav_bar(app: &mut LabApp, ui: &mut Ui) {
 
 // -------------------------------------------------------------------------------- Pages
 
+#[allow(clippy::cast_precision_loss)]
 pub fn page(app: &mut LabApp, ui: &mut Ui) {
     let index = app.progress.page().index();
     ui.label(
@@ -1143,16 +1160,13 @@ fn step_page(app: &mut LabApp, ui: &mut Ui, step: u8) {
         };
         theme::pill(ui, text, fg, bg);
         mark_done_button(app, ui, step);
-        if ui
-            .add_enabled(
-                !app.runner.is_busy(),
-                egui::Button::new("Check what is already set up")
-                    .min_size(egui::Vec2::new(0.0, theme::CONTROL_HEIGHT)),
-            )
-            .on_hover_text("Looks on this server which steps are done. Changes nothing.")
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
+        let check_label = format!("{} Check what is already set up", theme::icon::REFRESH);
+        if theme::button_with_tip(
+            ui,
+            !app.runner.is_busy(),
+            &check_label,
+            "Looks on this server which steps are done. Changes nothing.",
+        ) {
             let task = check_task(app);
             app.start(task);
         }
@@ -1196,29 +1210,21 @@ fn mark_done_button(app: &mut LabApp, ui: &mut Ui, step: u8) {
         return;
     }
     if app.progress.steps_done.contains(&step) {
-        if ui
-            .add(
-                egui::Button::new("Mark as not done")
-                    .min_size(egui::Vec2::new(0.0, theme::CONTROL_HEIGHT)),
-            )
-            .on_hover_text("Takes the tick away, for example to run the step again.")
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
+        if theme::button_with_tip(
+            ui,
+            true,
+            "Mark as not done",
+            "Takes the tick away, for example to run the step again.",
+        ) {
             set_step_done(app, step, false);
         }
-    } else if ui
-        .add(
-            egui::Button::new("I did this another way: mark as done")
-                .min_size(egui::Vec2::new(0.0, theme::CONTROL_HEIGHT)),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(
-            "Only if this step was done outside Lab Manager and worked. \
-             \"Check what is already set up\" on the Finished page can also find it.",
-        )
-        .clicked()
-    {
+    } else if theme::button_with_tip(
+        ui,
+        true,
+        "I did this another way: mark as done",
+        "Only if this step was done outside Lab Manager and worked. \
+         \"Check what is already set up\" on the Finished page can also find it.",
+    ) {
         set_step_done(app, step, true);
     }
 }

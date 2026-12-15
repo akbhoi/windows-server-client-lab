@@ -29,10 +29,11 @@ const DOCUMENT_WIDTH: f32 = 300.0;
 #[serde(rename_all = "PascalCase")]
 pub struct ServerPrinters {
     pub server: String,
-    #[serde(default, deserialize_with = "one_or_many")]
+    #[serde(default, deserialize_with = "crate::config::one_or_many")]
     pub printers: Vec<Printer>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 pub struct Printer {
@@ -56,7 +57,7 @@ pub struct Printer {
     pub on_lab_pcs: bool,
     /// The students' default printer on the lab PCs.
     pub default: bool,
-    #[serde(default, deserialize_with = "one_or_many")]
+    #[serde(default, deserialize_with = "crate::config::one_or_many")]
     pub jobs: Vec<PrintJob>,
 }
 
@@ -75,26 +76,6 @@ pub struct PrintJob {
     /// "HH:mm" on the server.
     #[serde(default)]
     pub submitted: String,
-}
-
-/// ConvertTo-Json in Windows PowerShell can write a one-item list as the item itself and an
-/// empty one as null: accept all three.
-fn one_or_many<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany<T> {
-        Many(Vec<T>),
-        One(T),
-    }
-    Ok(match Option::<OneOrMany<T>>::deserialize(de)? {
-        None => Vec::new(),
-        Some(OneOrMany::One(item)) => vec![item],
-        Some(OneOrMany::Many(list)) => list,
-    })
 }
 
 /// The printers in the last `LABPRINTERS:` line of a task's output.
@@ -164,7 +145,7 @@ pub struct PrintersPage {
     selected: Option<String>,
     /// The share name typed for the chosen printer, and which printer it belongs to.
     share_input: (String, String),
-    refreshed: Option<Instant>,
+    pub refreshed: Option<Instant>,
     /// A background read failed: no more until Refresh is pressed.
     paused: bool,
 }
@@ -255,7 +236,8 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            if theme::button(ui, app.can_start(&refresh_task), "Refresh") {
+            let label = format!("{} Refresh", theme::icon::REFRESH);
+            if theme::button(ui, app.can_start(&refresh_task), &label) {
                 app.printers.paused = false;
                 app.printers.refreshed = Some(Instant::now());
                 app.start(refresh_task.clone());
@@ -460,7 +442,8 @@ fn shared_controls(app: &mut LabApp, ui: &mut Ui, server: &str, printer: &Printe
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Address on the network").color(theme::INK));
         ui.label(RichText::new(&path).monospace());
-        if theme::button(ui, true, "Copy") {
+        let copy_label = format!("{} Copy", theme::icon::COPY);
+        if theme::button(ui, true, &copy_label) {
             ui.ctx().copy_text(path.clone());
         }
         if theme::danger_button(ui, !busy, "Stop sharing") {

@@ -218,12 +218,32 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
     }
     let mut rest = &text[first.len()..text.len() - last.len()];
     for part in &parts[1..parts.len() - 1] {
-        match rest.find(part) {
-            Some(i) => rest = &rest[i + part.len()..],
-            None => return false,
-        }
+        let Some(i) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[i + part.len()..];
     }
     true
+}
+
+/// PowerShell's `ConvertTo-Json` turns a one-item list into a single value and an empty
+/// one into `null`; this accepts `null`, one item, or an array.
+pub(crate) fn one_or_many<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany<T> {
+        One(T),
+        Many(Vec<T>),
+    }
+    Ok(match Option::<OneOrMany<T>>::deserialize(de)? {
+        None => Vec::new(),
+        Some(OneOrMany::One(item)) => vec![item],
+        Some(OneOrMany::Many(items)) => items,
+    })
 }
 
 /// The built-in removals a list saved by an older Lab Manager does not have yet. They are
@@ -400,8 +420,7 @@ pub const JOIN_KIT_LAUNCHER: &str = "Join this PC.cmd";
 /// The app's own folder, `%ProgramData%\LabManager`.
 pub fn app_data_dir() -> PathBuf {
     std::env::var_os("ProgramData")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
         .join("LabManager")
 }
 
@@ -531,11 +550,15 @@ impl LabConfig {
 
     /// Saves the app's copy and, if the share folder exists, Config\lab.json for the scripts.
     pub fn save(&self) -> Result<Vec<PathBuf>, String> {
+        self.save_to(&app_settings_path())
+    }
+
+    /// Saves `lab.json` to `own` and, if the share folder exists, `Config\lab.json` and `JoinPC`.
+    pub fn save_to(&self, own: &Path) -> Result<Vec<PathBuf>, String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         let mut written = Vec::new();
-        let own = app_settings_path();
-        write_text(&own, &json)?;
-        written.push(own);
+        write_text(own, &json)?;
+        written.push(own.to_path_buf());
         if Path::new(&self.software_root).is_dir() {
             let shared = self.config_dir().join("lab.json");
             write_text(&shared, &json)?;
@@ -587,6 +610,11 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
 /// Copies the scripts (always, they belong to the app) and the default lists (only where
 /// no list exists yet, so your edits are never overwritten) to the share.
 pub fn deploy(cfg: &LabConfig) -> Result<Vec<String>, String> {
+    deploy_to(cfg, &app_settings_path())
+}
+
+/// Like [`deploy`], writing the app's private `lab.json` copy to `own_settings`.
+pub fn deploy_to(cfg: &LabConfig, own_settings: &Path) -> Result<Vec<String>, String> {
     let root = Path::new(&cfg.software_root);
     if !root.is_dir() {
         return Err(format!(
@@ -620,7 +648,7 @@ pub fn deploy(cfg: &LabConfig) -> Result<Vec<String>, String> {
             report.push(format!("{name} created"));
         }
     }
-    let saved = cfg.save()?;
+    let saved = cfg.save_to(own_settings)?;
     report.push(format!(
         "settings saved to {}",
         saved
@@ -1081,5 +1109,20 @@ mod tests {
         let back: SoftwareList = load_json(&path).unwrap();
         assert_eq!(back, software);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_or_many_accepts_null_single_and_array() {
+        #[derive(Deserialize)]
+        struct Sample {
+            #[serde(default, deserialize_with = "one_or_many")]
+            items: Vec<String>,
+        }
+        let empty: Sample = serde_json::from_str(r#"{"items":null}"#).unwrap();
+        assert!(empty.items.is_empty());
+        let one: Sample = serde_json::from_str(r#"{"items":"LAB-01"}"#).unwrap();
+        assert_eq!(one.items, vec!["LAB-01"]);
+        let many: Sample = serde_json::from_str(r#"{"items":["LAB-01","LAB-02"]}"#).unwrap();
+        assert_eq!(many.items, vec!["LAB-01", "LAB-02"]);
     }
 }

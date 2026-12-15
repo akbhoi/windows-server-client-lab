@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Changed: a fresher look on every page: cards with a light shadow, a blue bar on the chosen
+  page in the sidebar, an orange dot on Software, Allowed programs, Websites and Settings while
+  they have unsaved changes, the web filter mode and the version at the bottom of the sidebar,
+  and the number of errors on the closed Activity bar. Escape closes a confirmation or a log;
+  Enter confirms once the required word (DELETE) is typed.
+- New: Lab PCs: show All, On, Off or only PCs with Problems, and find a seat by name or address.
+  Selections add up across searches, but Restart, Power off, Delete student files and the other
+  actions only reach the selected PCs on screen; the count shows how many are hidden and left out.
+- Fixed: the MySQL step reported mysql.exe's exit code after it could already have changed.
+- Fixed: installer paths in setup steps are passed to msiexec in double quotes; a path with a
+  double quote is refused.
+
 ## 1.12.0 — 2026-12-14
 
 - New: Software > **Windows apps to remove**. The PCs take the apps that come with Windows and

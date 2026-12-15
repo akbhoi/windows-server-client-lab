@@ -13,8 +13,7 @@ const SHORTCUT: &str = "Lab Manager.lnk";
 /// `C:\Program Files\Lab Manager\lab-manager.exe` (from %ProgramFiles%).
 pub fn target_exe() -> PathBuf {
     let base = std::env::var_os("ProgramFiles")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+        .map_or_else(|| PathBuf::from(r"C:\Program Files"), PathBuf::from);
     base.join(FOLDER).join(EXE_NAME)
 }
 
@@ -57,10 +56,9 @@ fn copy_exe_to(current: &Path, target: &Path) -> Result<String, String> {
     let tmp = target.with_extension("exe.new");
     fs::copy(current, &tmp).map_err(|e| format!("cannot copy to {}: {e}", tmp.display()))?;
     if let Err(e) = fs::rename(&tmp, target) {
-        let cleanup = fs::remove_file(&tmp)
-            .err()
-            .map(|c| format!(" ({} was left behind: {c})", tmp.display()))
-            .unwrap_or_default();
+        let cleanup = fs::remove_file(&tmp).err().map_or_else(String::new, |c| {
+            format!(" ({} was left behind: {c})", tmp.display())
+        });
         return Err(format!(
             "cannot replace {}: {e}. Close any other Lab Manager window and try again.{cleanup}",
             target.display()

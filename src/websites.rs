@@ -139,6 +139,7 @@ fn off_domains(text: &str) -> Vec<String> {
 /// Switches the site on one line (by its number in the file) on or off. The line keeps its
 /// note; a site switched off becomes a comment the scripts skip.
 pub fn set_line_on(text: &mut String, line: usize, on: bool) {
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(text.len() + OFF_PREFIX.len());
     for (i, l) in text.lines().enumerate() {
         let trimmed = l.trim();
@@ -149,7 +150,7 @@ pub fn set_line_on(text: &mut String, line: usize, on: bool) {
         } else if trimmed.starts_with(OFF_PREFIX) {
             out.push_str(trimmed);
         } else {
-            out.push_str(&format!("{OFF_PREFIX} {trimmed}"));
+            let _ = write!(out, "{OFF_PREFIX} {trimmed}");
         }
         out.push('\n');
     }
@@ -327,6 +328,11 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
 
 /// The filter's mode and the buttons that change it.
 fn mode_strip(app: &mut LabApp, ui: &mut Ui) {
+    const MODES: [(&str, &str); 3] = [
+        ("Allow-list", "AllowList"),
+        ("Block-list", "BlockList"),
+        ("Off", "Off"),
+    ];
     let mode = current_mode(app);
     let source = if app.filter_live.is_some() {
         "as read from the server"
@@ -364,18 +370,14 @@ fn mode_strip(app: &mut LabApp, ui: &mut Ui) {
     let busy = app.runner.is_busy();
     ui.horizontal_wrapped(|ui| {
         ui.label("Mode:");
-        const MODES: [(&str, &str); 3] = [
-            ("Allow-list", "AllowList"),
-            ("Block-list", "BlockList"),
-            ("Off", "Off"),
-        ];
         let labels: Vec<&str> = MODES.iter().map(|(label, _)| *label).collect();
         let chosen = MODES.iter().position(|(_, m)| *m == mode);
         if let Some(i) = theme::segmented(ui, !busy, &labels, chosen) {
             switch_mode(app, MODES[i].1);
         }
         ui.add_space(theme::space::M);
-        if theme::button(ui, !app.runner.query_busy(), "Check") {
+        let check_label = format!("{} Check", theme::icon::REFRESH);
+        if theme::button(ui, !app.runner.query_busy(), &check_label) {
             let task = status_task(app);
             app.start(task);
         }
@@ -577,8 +579,8 @@ fn apply_bar(app: &mut LabApp, ui: &mut Ui) {
     match theme::save_bar(ui, "Apply to the lab", changed && !busy, changes) {
         Some(theme::BarAction::Save) => apply(app, allowed_changed, blocked_changed),
         Some(theme::BarAction::Undo) => {
-            app.allowed_sites = app.websites.saved.0.clone();
-            app.blocked_sites = app.websites.saved.1.clone();
+            app.allowed_sites.clone_from(&app.websites.saved.0);
+            app.blocked_sites.clone_from(&app.websites.saved.1);
         }
         None => {}
     }
