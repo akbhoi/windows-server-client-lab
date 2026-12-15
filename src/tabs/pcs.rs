@@ -2,6 +2,7 @@
 
 use super::{contains_ignore_case, names_arg};
 use crate::config;
+use crate::kit;
 use crate::runner::TaskKind;
 use crate::theme;
 use crate::{LabApp, PcStatus, PendingTask};
@@ -148,13 +149,15 @@ pub fn pcs(app: &mut LabApp, ui: &mut Ui) {
             for name in &shown {
                 let status = app.pcs.iter().find(|p| &p.name == name);
                 let selected = app.pc_selected.contains(name);
-                if pc_tile(ui, name, status, selected).clicked() {
+                let tile = pc_tile(ui, name, status, selected);
+                if tile.clicked() {
                     if selected {
                         app.pc_selected.remove(name);
                     } else {
                         app.pc_selected.insert(name.clone());
                     }
                 }
+                tile.context_menu(|ui| pc_menu(app, ui, busy, name, names.len()));
             }
         });
     }
@@ -353,6 +356,21 @@ fn pcs_toolbar_actions(
             );
             app.start(task);
         }
+        let apply = if selected.is_empty() {
+            "Apply rules now on all PCs".to_string()
+        } else {
+            pcs_label("Apply rules now on", selected.len())
+        };
+        if theme::button_with_tip(
+            ui,
+            !busy,
+            &format!("{}  {apply}", theme::icon::PROGRAMS),
+            "PCs that are on pick up the lab's policies (websites, allowed programs, pen drive \
+             block, wallpaper) now instead of within two hours. Nobody is signed out.",
+        ) {
+            let task = app.policy_refresh_task(Some(&selected));
+            app.start(task);
+        }
     });
     ui.add_space(theme::space::XS);
     pc_danger_actions(app, ui, busy, names, &selected);
@@ -362,6 +380,64 @@ fn pcs_toolbar_actions(
         "Power on works for PCs that were switched on at least once since Refresh status \
          recorded their network card, with Wake-on-LAN on in their BIOS and a network cable.",
     );
+}
+
+/// Asks to run one of `PC_ACTIONS` on `targets` (confirmed in the dialog first).
+fn ask_pc_action(app: &mut LabApp, spec: &PcActionSpec, targets: &[String]) {
+    let args = format!("-Action {} {}", spec.script_action, names_arg(targets));
+    let title = format!("{} PCs", spec.verb);
+    let task = app.script_task(&title, "Invoke-LabPcAction.ps1", args.trim_end());
+    app.ask(
+        spec.question,
+        &pcs_label(spec.verb, targets.len()),
+        spec.warning,
+        None,
+        task,
+    );
+}
+
+/// The right-click menu of one PC tile: the same actions as the toolbar, for that PC only.
+/// Every action that changes the PC still goes through the confirmation dialog.
+fn pc_menu(app: &mut LabApp, ui: &mut Ui, busy: bool, name: &str, pc_count: usize) {
+    let target = [name.to_string()];
+    ui.set_min_width(220.0);
+    ui.set_max_width(240.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.label(
+        RichText::new(name)
+            .font(theme::semibold(theme::text::SMALL))
+            .color(theme::MUTED),
+    );
+    let mut chosen = false;
+    if busy {
+        theme::hint(ui, "Wait until the running task has finished.");
+    } else {
+        if kit::menu_item(ui, theme::icon::POWER, "Power on", false) {
+            let task = app.script_task("Power on PCs", "Start-LabPCs.ps1", &names_arg(&target));
+            app.start(task);
+            chosen = true;
+        }
+        if kit::menu_item(ui, theme::icon::PROGRAMS, "Apply rules now", false) {
+            let task = app.policy_refresh_task(Some(&target));
+            app.start(task);
+            chosen = true;
+        }
+        kit::menu_separator(ui);
+        for spec in &PC_ACTIONS {
+            if kit::menu_item(ui, spec.icon, spec.verb, true) {
+                ask_pc_action(app, spec, &target);
+                chosen = true;
+            }
+        }
+        kit::menu_separator(ui);
+        if kit::menu_item(ui, theme::icon::REMOVE, "Delete student files", true) {
+            delete_files(app, &target, pc_count == 1);
+            chosen = true;
+        }
+    }
+    if chosen {
+        ui.close();
+    }
 }
 
 /// Session and destructive actions on the selected PCs, after "With N selected:".
@@ -383,19 +459,10 @@ fn pc_danger_actions(
                 .color(theme::MUTED),
         );
         let ready = !busy && !selected.is_empty();
-        for spec in PC_ACTIONS {
+        for spec in &PC_ACTIONS {
             let label = format!("{}  {}", spec.icon, spec.verb);
             if theme::danger_button(ui, ready, &label) {
-                let args = format!("-Action {} {}", spec.script_action, names_arg(selected));
-                let title = format!("{} PCs", spec.verb);
-                let task = app.script_task(&title, "Invoke-LabPcAction.ps1", args.trim_end());
-                app.ask(
-                    spec.question,
-                    &pcs_label(spec.verb, selected.len()),
-                    spec.warning,
-                    None,
-                    task,
-                );
+                ask_pc_action(app, spec, selected);
             }
         }
         let all = selected.len() == names.len();
@@ -448,21 +515,14 @@ fn pcs_summary(app: &LabApp, ui: &mut Ui, names: &[String], shown: &[String]) {
             .collect();
         let on = known.iter().filter(|p| p.online).count();
         let errors = known.iter().filter(|p| pc_has_error(p)).count();
-        theme::pill(ui, &format!("{on} on"), theme::GREEN, theme::GREEN_SOFT);
-        theme::pill(
+        kit::stat_tile(ui, &on.to_string(), "on", Some(theme::Tone::Success));
+        kit::stat_tile(ui, &(known.len() - on).to_string(), "off", None);
+        kit::stat_tile(
             ui,
-            &format!("{} off", known.len() - on),
-            theme::MUTED,
-            theme::LINE,
+            &errors.to_string(),
+            "startup error",
+            (errors > 0).then_some(theme::Tone::Error),
         );
-        if errors > 0 {
-            theme::pill(
-                ui,
-                &format!("{errors} with a startup error"),
-                theme::RED,
-                theme::RED_SOFT,
-            );
-        }
         if !app.pc_selected.is_empty() {
             let visible = shown_selected(app, shown).len();
             let hidden = app.pc_selected.len() - visible;
@@ -633,7 +693,7 @@ fn pc_tile(ui: &mut Ui, name: &str, status: Option<&PcStatus>, selected: bool) -
     let (state, dot) = match status {
         Some(_) if error => ("Startup error", theme::RED),
         Some(_) if online => ("On", theme::GREEN),
-        Some(_) => ("Off", theme::SIDE_MUTED),
+        Some(_) => ("Off", kit::OFF),
         None => ("Not checked", theme::LINE_STRONG),
     };
     paint_pc_tile(
@@ -679,17 +739,17 @@ fn paint_pc_tile(
 ) {
     let stroke = if selected {
         Stroke::new(2.0, theme::ACCENT)
-    } else if hovered {
-        Stroke::new(1.5, theme::ACCENT.gamma_multiply(0.45))
     } else if error {
-        Stroke::new(1.0, theme::RED.gamma_multiply(0.45))
+        Stroke::new(1.0, theme::RED.gamma_multiply(0.4))
+    } else if hovered {
+        Stroke::new(1.0, theme::LINE_STRONG)
     } else {
         Stroke::new(1.0, theme::LINE)
     };
     let fill = if selected {
         theme::ACCENT_SOFT
-    } else if hovered {
-        egui::Color32::from_rgb(0xFA, 0xFC, 0xFF)
+    } else if error {
+        theme::RED_SOFT
     } else {
         theme::CARD
     };
@@ -708,15 +768,15 @@ fn paint_pc_tile(
             badge,
             egui::Align2::CENTER_CENTER,
             theme::icon::CHECK,
-            egui::FontId::proportional(12.5),
-            egui::Color32::WHITE,
+            egui::FontId::proportional(theme::text::SMALL),
+            theme::CARD,
         );
     } else {
         painter.text(
             egui::pos2(left, rect.top() + 20.0),
             egui::Align2::LEFT_CENTER,
             theme::icon::PCS,
-            egui::FontId::proportional(18.0),
+            egui::FontId::proportional(theme::text::ICON),
             if online {
                 theme::INK
             } else {
@@ -730,7 +790,7 @@ fn paint_pc_tile(
             badge_right,
             egui::Align2::CENTER_CENTER,
             theme::icon::WARNING,
-            egui::FontId::proportional(15.0),
+            egui::FontId::proportional(theme::text::SECTION),
             theme::RED,
         );
     } else {

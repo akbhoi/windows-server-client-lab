@@ -7,7 +7,7 @@ mod settings;
 mod setup;
 mod software;
 
-pub use maintenance::maintenance;
+pub use maintenance::{maintenance, MaintenancePage, UpdateRestart};
 pub use pcs::{pcs, pcs_action_targets, PcFilter, PcsPage};
 pub use programs::programs;
 pub(crate) use programs::programs_changes;
@@ -27,6 +27,11 @@ use crate::validate;
 use crate::{After, LabApp, PendingTask};
 use eframe::egui::{self, Ui, Vec2};
 use std::path::Path;
+
+/// Shown where the pen drive checkbox used to be: the block is always on now.
+pub const USB_NOTE: &str =
+    "Pen drives, phones in file transfer mode and CD/DVD drives are always blocked \
+     for students.";
 
 pub(crate) const LABEL_WIDTH: f32 = 230.0;
 

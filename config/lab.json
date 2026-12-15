@@ -23,6 +23,6 @@
   "LogRoot": "D:\\Logs",
   "HomePage": "https://www.khanacademy.org",
   "ResetStudentProfile": true,
-  "BlockUsbStorage": false,
+  "BlockUsbStorage": true,
   "ClassFolders": ["Class6", "Class7", "Class8", "Class9", "Class10"]
 }

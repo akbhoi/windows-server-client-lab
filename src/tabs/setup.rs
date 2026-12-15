@@ -2,7 +2,7 @@
 
 use super::{
     check_new_password, check_student_password, env, field_label, open_join_kit, password_field,
-    plain_task, save_settings, text_field,
+    plain_task, text_field, USB_NOTE,
 };
 use crate::config::{self, LabConfig};
 use crate::runner::{ps_quote, LineKind};
@@ -403,16 +403,7 @@ fn step_8(app: &mut LabApp, ui: &mut Ui) {
         |ui| {
             let label = format!("Password of {} (from step 4):", app.cfg.student_user);
             password_field(ui, &label, &mut app.secrets.student);
-            let mut block_usb = app.cfg.block_usb_storage;
-            if ui
-                .checkbox(&mut block_usb, "Block pen drives and other removable storage")
-                .changed()
-            {
-                app.cfg.block_usb_storage = block_usb;
-                if !save_settings(app) {
-                    app.cfg.block_usb_storage = !block_usb;
-                }
-            }
+            theme::hint(ui, USB_NOTE);
             if theme::primary_button(ui, !busy && !app.secrets.student.is_empty(), "Run step 8") {
                 let mut task = step_task(
                     app,

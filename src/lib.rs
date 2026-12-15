@@ -5,11 +5,14 @@
 //! copied to the server). This app edits the settings and lists those scripts read, and runs
 //! the scripts with the right arguments.
 
+pub mod backup;
+pub mod backup_page;
 pub mod config;
 pub mod custom_scripts;
 pub mod help;
 mod install;
 pub mod installers;
+pub mod kit;
 pub mod printers;
 pub mod runner;
 pub mod tabs;
@@ -38,6 +41,7 @@ pub enum Tab {
     Printers,
     CustomScripts,
     Maintenance,
+    Backup,
     Settings,
     Help,
 }
@@ -56,6 +60,7 @@ impl Tab {
                 Tab::Printers,
                 Tab::CustomScripts,
                 Tab::Maintenance,
+                Tab::Backup,
             ],
         ),
         ("Setting up", &[Tab::Settings, Tab::Help]),
@@ -70,6 +75,7 @@ impl Tab {
             Tab::Printers => theme::icon::PRINTERS,
             Tab::CustomScripts => theme::icon::CUSTOM_SCRIPTS,
             Tab::Maintenance => theme::icon::MAINTENANCE,
+            Tab::Backup => theme::icon::BACKUP,
             Tab::Settings => theme::icon::SETTINGS,
             Tab::Help => theme::icon::HELP,
         }
@@ -84,6 +90,7 @@ impl Tab {
             Tab::Printers => "Printers",
             Tab::CustomScripts => "Custom scripts",
             Tab::Maintenance => "Maintenance",
+            Tab::Backup => "Backup",
             Tab::Settings => "Settings",
             Tab::Help => "Help",
         }
@@ -119,6 +126,11 @@ pub enum After {
     /// Maintenance turned the web filter off for Windows updates (recorded even when the
     /// task failed afterwards, since the filter may be off by then).
     FilterOffForUpdates,
+    /// Backup-LabSettings.ps1 gathered the server parts: pack and encrypt the backup (also
+    /// reported when it failed, so the gathered folder is deleted).
+    BackupGathered,
+    /// A backup was restored: read the settings again (the folder is deleted either way).
+    Restored,
 }
 
 /// A short result shown in the corner of the window: errors until closed, other results
@@ -130,6 +142,8 @@ pub struct Flash {
 }
 
 const FLASH_SECONDS: u64 = 12;
+/// Toasts shown at once; the oldest goes when a new one arrives.
+const MAX_FLASHES: usize = 3;
 
 /// Scripts, with their exact arguments, that only read. Only these may run while a task
 /// that changes something is running (`Slot::ReadOnly`); everything else waits its turn.
@@ -230,6 +244,10 @@ pub struct LabApp {
     pub after: Option<After>,
     /// The setup step of the task that is running, if it is one.
     pub running_step: Option<u8>,
+    /// The running task changes Group Policy (see `changes_group_policy`).
+    running_changes_policy: bool,
+    /// Group Policy changed since the last "Apply now on PCs": the banner offers it.
+    pub policy_refresh_due: bool,
     pub progress: SetupProgress,
     pub wizard: Wizard,
 
@@ -266,6 +284,8 @@ pub struct LabApp {
     pub pcs: Vec<PcStatus>,
     pub pc_selected: BTreeSet<String>,
     pub pcs_page: tabs::PcsPage,
+    pub maintenance: tabs::MaintenancePage,
+    pub backup: backup_page::BackupPage,
     pub log_view: Option<(String, String)>,
 
     pub secrets: Secrets,
@@ -281,8 +301,8 @@ pub struct LabApp {
     /// Last RapidTyping stage read from the disk, and when (see `tabs::rapid_typing_stage`).
     pub(crate) rapid_typing_cache: Option<(std::time::Instant, tabs::RapidTypingStage)>,
 
-    /// The latest result, shown on the page it belongs to.
-    pub flash: Option<Flash>,
+    /// Latest results, newest last; at most `MAX_FLASHES` are kept.
+    pub flashes: Vec<Flash>,
     /// The activity console is open (it opens by itself when a task fails).
     pub console_open: bool,
     /// Copying the scripts and reading the lists waits until the window has been drawn once.
@@ -399,6 +419,8 @@ impl LabApp {
             confirm: None,
             after: None,
             running_step: None,
+            running_changes_policy: false,
+            policy_refresh_due: false,
             wizard: Wizard {
                 open: !progress.finished,
                 ..Wizard::default()
@@ -428,6 +450,8 @@ impl LabApp {
             pcs: Vec::new(),
             pc_selected: BTreeSet::new(),
             pcs_page: tabs::PcsPage::default(),
+            maintenance: tabs::MaintenancePage::default(),
+            backup: backup_page::BackupPage::default(),
             log_view: None,
             secrets: Secrets::default(),
             mysql_installer,
@@ -438,7 +462,7 @@ impl LabApp {
             printers: printers::PrintersPage::default(),
             custom_scripts: custom_scripts::CustomScriptsPage::default(),
             rapid_typing_cache: None,
-            flash: None,
+            flashes: Vec::new(),
             console_open: false,
             startup_pending,
             frames: 0,
@@ -629,6 +653,30 @@ impl LabApp {
         }
     }
 
+    /// Reads the settings, setup progress, lists and custom scripts from disk again (after a
+    /// restore replaced them) and writes the scripts and settings to the share.
+    pub fn reload_from_disk(&mut self) {
+        match LabConfig::load_or_default() {
+            Ok((cfg, existed)) => {
+                self.saved_cfg = existed.then(|| cfg.clone());
+                self.cfg = cfg;
+                self.refresh_settings_text();
+            }
+            Err(err) => self.note(LineKind::Error, err),
+        }
+        if let Some(path) = self.progress_path.clone() {
+            match SetupProgress::load_from(&path) {
+                Ok(Some(progress)) => self.progress = progress,
+                Ok(None) => {}
+                Err(err) => self.note(LineKind::Error, err),
+            }
+        }
+        self.filter_live = None;
+        self.deploy_to_share();
+        self.reload_lists();
+        self.custom_scripts.reload();
+    }
+
     pub fn reload_lists(&mut self) {
         self.lists_error = None;
         let dir = self.cfg.config_dir();
@@ -698,11 +746,7 @@ impl LabApp {
             LineKind::Info => None,
         };
         if let Some(tone) = tone {
-            self.flash = Some(Flash {
-                tone,
-                text: text.clone(),
-                at: Instant::now(),
-            });
+            self.push_flash(tone, text.clone());
         }
         self.runner.note(kind, text);
     }
@@ -770,6 +814,10 @@ impl LabApp {
         if slot == Slot::Exclusive {
             self.after = task.after;
             self.running_step = task.setup_step;
+            self.running_changes_policy = changes_group_policy(&task.body);
+            if task.body.contains(POLICY_REFRESH_SCRIPT) {
+                self.policy_refresh_due = false;
+            }
         }
         true
     }
@@ -804,6 +852,10 @@ impl LabApp {
         } else {
             (self.after.take(), self.running_step.take())
         };
+        // Even a failed task may have changed part of a policy.
+        if !done.read_only && std::mem::take(&mut self.running_changes_policy) {
+            self.policy_refresh_due = true;
+        }
         // A task may have installed, protected or allowed RapidTyping: read it again.
         self.rapid_typing_cache = None;
         if done.kind == TaskKind::Status && done.quiet && !done.success {
@@ -818,6 +870,9 @@ impl LabApp {
             self.progress.filter_off_for_updates = true;
             self.filter_live = None;
             self.save_progress();
+        }
+        if let Some(after @ (After::BackupGathered | After::Restored)) = after {
+            backup_page::task_finished(self, after, done.success);
         }
         if after == Some(After::ReloadCustomScripts) {
             // Also after a failure: part of the folder may be gone.
@@ -917,7 +972,13 @@ impl LabApp {
                 self.progress.rapid_typing_protected = file_stamp(&self.cfg.rapid_typing_exe());
                 self.save_progress();
             }
-            Some(After::FilterOffForUpdates | After::ReloadCustomScripts) | None => {}
+            Some(
+                After::FilterOffForUpdates
+                | After::ReloadCustomScripts
+                | After::BackupGathered
+                | After::Restored,
+            )
+            | None => {}
         }
     }
 
@@ -973,11 +1034,18 @@ impl LabApp {
                 format!("{} did not finish: {reason}", done.title),
             )
         };
-        self.flash = Some(Flash {
+        self.push_flash(tone, text);
+    }
+
+    /// Adds a result toast on top of the stack, dropping the oldest beyond `MAX_FLASHES`.
+    fn push_flash(&mut self, tone: theme::Tone, text: String) {
+        self.flashes.push(Flash {
             tone,
             text,
             at: Instant::now(),
         });
+        let extra = self.flashes.len().saturating_sub(MAX_FLASHES);
+        self.flashes.drain(..extra);
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -1076,10 +1144,10 @@ impl LabApp {
         // The output reads like a console: dark background, monospace, coloured by kind.
         ui.style_mut().visuals = egui::Visuals::dark();
         let widgets = &mut ui.style_mut().visuals.widgets;
-        widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(0x1E, 0x29, 0x3B);
-        widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(0x33, 0x41, 0x55);
+        widgets.inactive.weak_bg_fill = theme::CONSOLE_RAISED;
+        widgets.hovered.weak_bg_fill = theme::CONSOLE_RAISED_HOVER;
         for state in [&mut widgets.inactive, &mut widgets.hovered] {
-            state.corner_radius = egui::CornerRadius::same(6);
+            state.corner_radius = egui::CornerRadius::same(theme::radius::CONTROL);
         }
         ui.horizontal(|ui| {
             ui.label(
@@ -1188,28 +1256,35 @@ impl LabApp {
     /// The corner of the window above the activity bar: what is running and the latest
     /// result. An overlay, so the page does not jump when it appears.
     fn toasts(&mut self, ctx: &egui::Context, page: egui::Rect) {
-        if let Some(flash) = &self.flash {
-            let lasts = matches!(flash.tone, theme::Tone::Error | theme::Tone::Warning);
-            let left = Duration::from_secs(FLASH_SECONDS).saturating_sub(flash.at.elapsed());
-            if !lasts && left.is_zero() {
-                self.flash = None;
-            } else if !lasts {
-                ctx.request_repaint_after(left);
+        // Successes fade after FLASH_SECONDS; errors and warnings stay until closed.
+        let mut next_expiry: Option<Duration> = None;
+        self.flashes.retain(|flash| {
+            if matches!(flash.tone, theme::Tone::Error | theme::Tone::Warning) {
+                return true;
             }
+            let left = Duration::from_secs(FLASH_SECONDS).saturating_sub(flash.at.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            next_expiry = Some(next_expiry.map_or(left, |n| n.min(left)));
+            true
+        });
+        if let Some(left) = next_expiry {
+            ctx.request_repaint_after(left);
         }
         let running = self.runner.running();
-        if running.is_empty() && self.flash.is_none() {
+        if running.is_empty() && self.flashes.is_empty() {
             return;
         }
-        let mut close = false;
+        let mut close = None;
         egui::Area::new(egui::Id::unique("lab-manager-toasts"))
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::RIGHT_BOTTOM)
             .fixed_pos(page.right_bottom() - egui::Vec2::new(28.0, 16.0))
             .show(ctx, |ui| {
-                ui.set_max_width(page.width().min(520.0));
                 for (title, secs) in &running {
                     theme::toast_frame(ui, theme::Tone::Info, |ui| {
+                        ui.set_width(kit::TOAST_WIDTH);
                         ui.horizontal(|ui| {
                             theme::busy_mark(ui, theme::ACCENT);
                             ui.label(
@@ -1220,12 +1295,18 @@ impl LabApp {
                     });
                     ui.add_space(theme::space::S);
                 }
-                if let Some(flash) = &self.flash {
-                    close = theme::toast(ui, flash.tone, &flash.text);
+                // Newest on top, a small gap between them.
+                for (i, flash) in self.flashes.iter().enumerate().rev() {
+                    if kit::toast(ui, flash.tone, &flash.text) {
+                        close = Some(i);
+                    }
+                    if i > 0 {
+                        ui.add_space(theme::space::S);
+                    }
                 }
             });
-        if close {
-            self.flash = None;
+        if let Some(i) = close {
+            self.flashes.remove(i);
         }
     }
 
@@ -1233,49 +1314,26 @@ impl LabApp {
         let Some(confirm) = self.confirm.as_mut() else {
             return;
         };
-        let mut decision: Option<bool> = None;
-        let frame = egui::Frame::popup(&ctx.global_style())
-            .corner_radius(egui::CornerRadius::same(theme::radius::CARD))
-            .inner_margin(egui::Margin::same(24));
-        let modal = egui::Modal::new(egui::Id::unique("lab-manager-confirm")).frame(frame);
-        modal.show(ctx, |ui| {
-            ui.set_max_width(480.0);
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                decision = Some(false);
-            }
-            ui.label(
-                egui::RichText::new(&confirm.title)
-                    .font(theme::semibold(theme::text::HEADING))
-                    .color(theme::INK),
-            );
-            ui.add_space(theme::space::XS);
-            ui.label(egui::RichText::new(&confirm.body).color(theme::MUTED));
-            let mut enter_pressed = false;
-            if let Some(word) = confirm.require_word {
-                ui.add_space(theme::space::S);
-                theme::callout(
-                    ui,
-                    theme::Tone::Error,
-                    &format!("This cannot be undone. Type {word} to confirm."),
-                );
-                let field = ui.add(theme::field(&mut confirm.typed, theme::FIELD_SHORT));
-                enter_pressed = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            }
-            ui.add_space(theme::space::M);
-            ui.horizontal(|ui| {
-                let allowed = confirm
-                    .require_word
-                    .is_none_or(|w| confirm.typed.trim() == w);
-                if (enter_pressed && allowed)
-                    || theme::danger_filled_button(ui, allowed, &confirm.action)
-                {
-                    decision = Some(true);
+        let mut dialog = kit::Dialog::new(
+            "lab-manager-confirm",
+            &confirm.title,
+            kit::DialogKind::Danger,
+            &confirm.action,
+        );
+        let word = confirm.require_word;
+        if let Some(word) = word {
+            dialog.require_word = Some((word, &mut confirm.typed));
+        }
+        let body = &confirm.body;
+        let decision = dialog
+            .show(ctx, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(body).color(theme::INK)).wrap());
+                if word.is_some() {
+                    ui.add_space(theme::space::S);
+                    theme::callout(ui, theme::Tone::Error, "This cannot be undone.");
                 }
-                if theme::button(ui, true, "Cancel") {
-                    decision = Some(false);
-                }
-            });
-        });
+            })
+            .map(|result| result == kit::DialogResult::Confirm);
         match decision {
             Some(true) => {
                 if let Some(confirm) = self.confirm.take() {
@@ -1321,6 +1379,46 @@ impl LabApp {
             self.start(task);
         }
         ui.add_space(theme::space::M);
+    }
+
+    /// After a Group Policy change: PCs pick it up within two hours, or now with this button.
+    fn policy_refresh_bar(&mut self, ui: &mut egui::Ui) {
+        if !self.policy_refresh_due {
+            return;
+        }
+        theme::callout(
+            ui,
+            theme::Tone::Info,
+            "The lab rules changed. PCs pick them up by themselves within two hours, or now if \
+             you apply them.",
+        );
+        ui.add_space(theme::space::XS);
+        ui.horizontal(|ui| {
+            if theme::primary_button(ui, !self.runner.is_busy(), "Apply now on PCs") {
+                let task = self.policy_refresh_task(None);
+                self.start(task);
+            }
+            if theme::button(ui, true, "Later") {
+                self.policy_refresh_due = false;
+            }
+        });
+        ui.add_space(theme::space::M);
+    }
+
+    /// "Apply now on PCs": a policy refresh on the given PCs, or on every lab PC.
+    pub fn policy_refresh_task(&self, pcs: Option<&[String]>) -> PendingTask {
+        let args = match pcs {
+            Some(names) if !names.is_empty() => format!(
+                "-ComputerName {}",
+                names
+                    .iter()
+                    .map(|n| ps_quote(n))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            _ => String::new(),
+        };
+        self.script_task("Apply now on PCs", POLICY_REFRESH_SCRIPT, &args)
     }
 
     /// Warns that the settings on screen are not the ones the scripts use.
@@ -1400,6 +1498,7 @@ impl LabApp {
         self.frames += 1;
         self.handle_finished();
         wallpaper::poll(self, ui.ctx());
+        backup_page::poll(self, ui.ctx());
         custom_scripts::poll(self, ui.ctx());
         if self.runner.is_busy() || self.runner.query_busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -1445,7 +1544,7 @@ impl LabApp {
         ui.painter().hline(
             out_rect.x_range(),
             out_rect.top() + 0.5,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(0x1E, 0x29, 0x3B)),
+            egui::Stroke::new(1.0, theme::CONSOLE_RAISED),
         );
         if wizard {
             let nav_rect = egui::Panel::bottom("wizard-nav")
@@ -1501,6 +1600,7 @@ impl LabApp {
                                 // The wizard's first pages edit the settings; Install saves them.
                                 if !wizard {
                                     self.filter_off_bar(ui);
+                                    self.policy_refresh_bar(ui);
                                 }
                                 // Settings has its own top save bar; warn inside the wizard after Install.
                                 if wizard && wizard::page_after_install(&self.progress) {
@@ -1560,6 +1660,23 @@ fn console_color(kind: &LineKind) -> egui::Color32 {
 
 const MAX_PAGE_WIDTH: f32 = 1040.0;
 
+/// Pushes a Group Policy refresh to the lab PCs ("Apply now on PCs").
+pub const POLICY_REFRESH_SCRIPT: &str = "Invoke-LabPolicyRefresh.ps1";
+
+/// True when a task body runs a script that changes Group Policy that lab PCs read: the lab
+/// policies (GroupPolicy step), Edge's site lists, the allowed programs, the wallpaper.
+pub fn changes_group_policy(body: &str) -> bool {
+    [
+        "-Step GroupPolicy",
+        "-Step EdgeAllowList",
+        "-Step EdgeOpen",
+        "New-LabAppLockerPolicy.ps1",
+        "Set-LabWallpaper.ps1",
+    ]
+    .iter()
+    .any(|marker| body.contains(marker))
+}
+
 impl LabApp {
     fn page(&mut self, ui: &mut egui::Ui) {
         match self.tab {
@@ -1571,6 +1688,7 @@ impl LabApp {
             Tab::Printers => printers::page(self, ui),
             Tab::CustomScripts => custom_scripts::page(self, ui),
             Tab::Maintenance => tabs::maintenance(self, ui),
+            Tab::Backup => backup_page::page(self, ui),
             Tab::Settings => tabs::settings(self, ui),
             Tab::Help => help::page(self, ui),
         }
@@ -1613,7 +1731,7 @@ fn nav_item(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool, dot: bool
         rect.left_center() + egui::Vec2::new(12.0, 0.0),
         egui::Align2::LEFT_CENTER,
         icon,
-        egui::FontId::proportional(18.0),
+        egui::FontId::proportional(theme::text::ICON),
         icon_color,
     );
     painter.text(
@@ -1773,6 +1891,42 @@ mod tests {
             after: None,
             setup_step: None,
         }
+    }
+
+    #[test]
+    fn group_policy_changes_are_recognised() {
+        assert!(changes_group_policy(&script_body(
+            &path("Invoke-LabSetup.ps1"),
+            "-Step GroupPolicy"
+        )));
+        assert!(changes_group_policy(&script_body(
+            &path("New-LabAppLockerPolicy.ps1"),
+            "-Mode Enforce"
+        )));
+        assert!(changes_group_policy(&script_body(
+            &path("Set-LabWallpaper.ps1"),
+            ""
+        )));
+        assert!(!changes_group_policy(&script_body(
+            &path("Invoke-LabSetup.ps1"),
+            "-Step Veyon"
+        )));
+        assert!(!changes_group_policy(&script_body(
+            &path(POLICY_REFRESH_SCRIPT),
+            ""
+        )));
+    }
+
+    #[test]
+    fn toasts_stack_newest_last_and_keep_at_most_three() {
+        let ctx = egui::Context::default();
+        let mut app =
+            LabApp::new_headless(&ctx, LabConfig::default(), true, SetupProgress::default());
+        for n in 1..=5 {
+            app.push_flash(theme::Tone::Success, format!("result {n}"));
+        }
+        let texts: Vec<&str> = app.flashes.iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(texts, ["result 3", "result 4", "result 5"]);
     }
 
     #[test]

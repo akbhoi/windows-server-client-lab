@@ -36,6 +36,9 @@ pub const RED_SOFT: Color32 = Color32::from_rgb(0xFE, 0xE2, 0xE2);
 pub const AMBER: Color32 = Color32::from_rgb(0xB4, 0x53, 0x09);
 pub const AMBER_SOFT: Color32 = Color32::from_rgb(0xFE, 0xF3, 0xC7);
 pub const CONSOLE: Color32 = Color32::from_rgb(0x0F, 0x17, 0x2A);
+/// Raised controls on the console (buttons), and their hover.
+pub const CONSOLE_RAISED: Color32 = Color32::from_rgb(0x1E, 0x29, 0x3B);
+pub const CONSOLE_RAISED_HOVER: Color32 = Color32::from_rgb(0x33, 0x41, 0x55);
 pub const CONSOLE_TEXT: Color32 = Color32::from_rgb(0xCB, 0xD5, 0xE1);
 pub const CONSOLE_ERROR: Color32 = Color32::from_rgb(0xFC, 0xA5, 0xA5);
 pub const CONSOLE_WARNING: Color32 = Color32::from_rgb(0xFC, 0xD3, 0x4D);
@@ -53,6 +56,8 @@ pub mod text {
     /// Hints, pills and notes.
     pub const SMALL: f32 = 12.5;
     pub const MONO: f32 = 13.0;
+    /// Icons in the sidebar and on PC tiles.
+    pub const ICON: f32 = 18.0;
 }
 
 /// The spacing scale: every gap between blocks is one of these.
@@ -950,11 +955,11 @@ pub fn toast_frame(ui: &mut Ui, tone: Tone, add: impl FnOnce(&mut Ui)) {
 /// The icons the app uses (Phosphor regular).
 pub mod icon {
     pub use egui_phosphor::regular::{
-        ARROWS_CLOCKWISE as REFRESH, ARROW_LEFT as BACK, ARROW_RIGHT as NEXT, CHECK,
-        CHECK_CIRCLE as SUCCESS, COPY, DESKTOP as PCS, FILE_TEXT as LOG, FOLDER_OPEN as FOLDER,
-        GEAR as SETTINGS, GLOBE as WEBSITES, IMAGE as WALLPAPER, INFO, KEY, LOCK,
-        MAGIC_WAND as WIZARD, MAGNIFYING_GLASS as SEARCH, PACKAGE as SOFTWARE, PLUS as ADD, POWER,
-        PRINTER as PRINTERS, QUESTION as HELP, SHIELD_CHECK as PROGRAMS, SIGN_OUT,
+        ARCHIVE as BACKUP, ARROWS_CLOCKWISE as REFRESH, ARROW_LEFT as BACK, ARROW_RIGHT as NEXT,
+        CHECK, CHECK_CIRCLE as SUCCESS, COPY, DESKTOP as PCS, FILE_TEXT as LOG,
+        FOLDER_OPEN as FOLDER, GEAR as SETTINGS, GLOBE as WEBSITES, IMAGE as WALLPAPER, INFO, KEY,
+        LOCK, MAGIC_WAND as WIZARD, MAGNIFYING_GLASS as SEARCH, PACKAGE as SOFTWARE, PLUS as ADD,
+        POWER, PRINTER as PRINTERS, QUESTION as HELP, SHIELD_CHECK as PROGRAMS, SIGN_OUT,
         TERMINAL_WINDOW as CUSTOM_SCRIPTS, TRASH as REMOVE, UPLOAD_SIMPLE as UPLOAD, USERS,
         WARNING, WARNING_CIRCLE as ERROR, WRENCH as MAINTENANCE, X as CLOSE,
     };
@@ -1002,23 +1007,6 @@ pub fn two_columns(ui: &mut Ui, mut add: impl FnMut(&mut Ui, usize)) {
 
 /// Page width from which two columns fit.
 pub const TWO_COLUMNS: f32 = 900.0;
-
-/// A result toast with an icon and a close button (x). Returns true when it was closed.
-pub fn toast(ui: &mut Ui, tone: Tone, text: &str) -> bool {
-    let (_, fg) = tone.colors();
-    let mut closed = false;
-    toast_frame(ui, tone, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new(tone.icon()).size(16.0).color(fg));
-            ui.add(egui::Label::new(RichText::new(text).color(fg)).wrap());
-            if icon_button(ui, icon::CLOSE, "Close") {
-                closed = true;
-            }
-        });
-    });
-    closed
-}
 
 /// A switch of several options where one is chosen (a mode switch): the options sit on a
 /// grey track and the chosen one is filled blue. Returns the index clicked, if it is not the

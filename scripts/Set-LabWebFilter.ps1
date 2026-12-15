@@ -42,9 +42,13 @@ if ($LabSubnets.Count -eq 0) { throw 'No filter subnets: set FilterSubnets in la
 # Microsoft Defender virus-definition updates and cloud protection, the Windows Update servers
 # they come from, and SmartScreen (Windows, Edge, network protection). Sources: Microsoft Learn,
 # "Configure and validate Microsoft Defender Antivirus network connections", "Allow list for
-# Microsoft Edge endpoints" and "Windows 11 connection endpoints".
+# Microsoft Edge endpoints" and "Windows 11 connection endpoints". The four Windows Update hosts
+# on the second line (Delivery Optimization, its traffic shaping, and two update services) let the
+# monthly updates download with the filter on; they serve update files only, and Edge still blocks
+# every site that is not on the teacher's list.
 $RequiredSites = @(
     'definitionupdates.microsoft.com', 'go.microsoft.com', 'download.microsoft.com',
+    'prod.do.dsp.mp.microsoft.com', 'tsfe.trafficshaping.dsp.mp.microsoft.com', 'adl.windows.com', 'api.cdp.microsoft.com',
     'update.microsoft.com', 'delivery.mp.microsoft.com', 'windowsupdate.com',
     'crl.microsoft.com', 'wdcp.microsoft.com', 'wdcpalt.microsoft.com', 'wd.microsoft.com',
     'smartscreen.microsoft.com', 'smartscreen-prod.microsoft.com', 'urs.microsoft.com',

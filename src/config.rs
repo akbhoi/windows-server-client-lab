@@ -392,6 +392,18 @@ pub const SCRIPTS: &[(&str, &str)] = &[
         include_str!("../scripts/Invoke-LabPcAction.ps1"),
     ),
     (
+        "Invoke-LabPolicyRefresh.ps1",
+        include_str!("../scripts/Invoke-LabPolicyRefresh.ps1"),
+    ),
+    (
+        "Backup-LabSettings.ps1",
+        include_str!("../scripts/Backup-LabSettings.ps1"),
+    ),
+    (
+        "Restore-LabSettings.ps1",
+        include_str!("../scripts/Restore-LabSettings.ps1"),
+    ),
+    (
         "Start-LabPCs.ps1",
         include_str!("../scripts/Start-LabPCs.ps1"),
     ),

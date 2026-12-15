@@ -224,7 +224,7 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) -> Result<(), St
 
 /// Creates the scripts folder; on Windows it is then closed to everyone but Administrators
 /// and SYSTEM (students may sign in on the server seat).
-fn ensure_root(root: &Path) -> Result<(), String> {
+pub(crate) fn ensure_root(root: &Path) -> Result<(), String> {
     if root.is_dir() {
         return Ok(());
     }

@@ -642,8 +642,13 @@ function Invoke-GroupPolicy {
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\AppPrivacy' 'LetAppsAccessRadios' DWord 2
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\Network Connections' 'NC_ShowSharedAccessUI' DWord 0
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\Network Connections' 'NC_AllowNetBridge_NLA' DWord 0
-    $usbKey = 'HKLM\Software\Policies\Microsoft\Windows\RemovableStorageDevices'
-    if ($Lab.BlockUsbStorage) { Set-LabPolicy $c $usbKey 'Deny_All' DWord 1 } else { Clear-LabPolicyKey -Gpo $c -Key $usbKey }
+    # Pen drives, phones in file transfer mode, CD/DVD and every other removable storage class are
+    # always blocked ("All Removable Storage classes: Deny all access" wins over the single-class
+    # settings). BlockUsbStorage is kept in lab.json for old files, but false no longer turns it off.
+    if (-not $Lab.BlockUsbStorage) {
+        Write-Warning 'lab.json has BlockUsbStorage false: pen drives are now always blocked on lab PCs.'
+    }
+    Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\RemovableStorageDevices' 'Deny_All' DWord 1
     # Printers (Printers page): the startup script installs the driver as SYSTEM, so students never
     # install drivers themselves. Point and Print stays locked: drivers only by an administrator,
     # printer connections only to the lab server, with Windows' warning and elevation prompts.
@@ -689,6 +694,9 @@ function Invoke-GroupPolicy {
     Set-LabPolicy $r 'HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop' 'ScreenSaverIsSecure' String '0'
     Set-LabPolicy $r $explorer 'HideSCANetwork' DWord 1   # no network icon: students cannot pick a Wi-Fi network
     Set-LabPolicy $r 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop' 'NoChangingWallPaper' DWord 1
+    # The same removable storage block for the student account: it covers the server seat, where
+    # the machine setting above does not apply, while an administrator there can still use a pen drive.
+    Set-LabPolicy $r 'HKCU\Software\Policies\Microsoft\Windows\RemovableStorageDevices' 'Deny_All' DWord 1
     # No system icons on the desktop (This PC, Network, the user's files, Control Panel, Libraries,
     # "Learn about this picture"); the Recycle Bin stays. These are Explorer's own "Desktop icon
     # settings" values, so they go in as a Preferences item; students cannot open Settings to change them.
