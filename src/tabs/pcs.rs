@@ -356,6 +356,21 @@ fn pcs_toolbar_actions(
             );
             app.start(task);
         }
+        let apply = if selected.is_empty() {
+            "Apply rules now on all PCs".to_string()
+        } else {
+            pcs_label("Apply rules now on", selected.len())
+        };
+        if theme::button_with_tip(
+            ui,
+            !busy,
+            &format!("{}  {apply}", theme::icon::PROGRAMS),
+            "PCs that are on pick up the lab's policies (websites, allowed programs, pen drive \
+             block, wallpaper) now instead of within two hours. Nobody is signed out.",
+        ) {
+            let task = app.policy_refresh_task(Some(&selected));
+            app.start(task);
+        }
     });
     ui.add_space(theme::space::XS);
     pc_danger_actions(app, ui, busy, names, &selected);
@@ -399,6 +414,11 @@ fn pc_menu(app: &mut LabApp, ui: &mut Ui, busy: bool, name: &str, pc_count: usiz
     } else {
         if kit::menu_item(ui, theme::icon::POWER, "Power on", false) {
             let task = app.script_task("Power on PCs", "Start-LabPCs.ps1", &names_arg(&target));
+            app.start(task);
+            chosen = true;
+        }
+        if kit::menu_item(ui, theme::icon::PROGRAMS, "Apply rules now", false) {
+            let task = app.policy_refresh_task(Some(&target));
             app.start(task);
             chosen = true;
         }

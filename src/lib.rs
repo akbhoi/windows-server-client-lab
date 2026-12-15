@@ -233,6 +233,10 @@ pub struct LabApp {
     pub after: Option<After>,
     /// The setup step of the task that is running, if it is one.
     pub running_step: Option<u8>,
+    /// The running task changes Group Policy (see `changes_group_policy`).
+    running_changes_policy: bool,
+    /// Group Policy changed since the last "Apply now on PCs": the banner offers it.
+    pub policy_refresh_due: bool,
     pub progress: SetupProgress,
     pub wizard: Wizard,
 
@@ -403,6 +407,8 @@ impl LabApp {
             confirm: None,
             after: None,
             running_step: None,
+            running_changes_policy: false,
+            policy_refresh_due: false,
             wizard: Wizard {
                 open: !progress.finished,
                 ..Wizard::default()
@@ -771,6 +777,10 @@ impl LabApp {
         if slot == Slot::Exclusive {
             self.after = task.after;
             self.running_step = task.setup_step;
+            self.running_changes_policy = changes_group_policy(&task.body);
+            if task.body.contains(POLICY_REFRESH_SCRIPT) {
+                self.policy_refresh_due = false;
+            }
         }
         true
     }
@@ -805,6 +815,10 @@ impl LabApp {
         } else {
             (self.after.take(), self.running_step.take())
         };
+        // Even a failed task may have changed part of a policy.
+        if !done.read_only && std::mem::take(&mut self.running_changes_policy) {
+            self.policy_refresh_due = true;
+        }
         // A task may have installed, protected or allowed RapidTyping: read it again.
         self.rapid_typing_cache = None;
         if done.kind == TaskKind::Status && done.quiet && !done.success {
@@ -1321,6 +1335,46 @@ impl LabApp {
         ui.add_space(theme::space::M);
     }
 
+    /// After a Group Policy change: PCs pick it up within two hours, or now with this button.
+    fn policy_refresh_bar(&mut self, ui: &mut egui::Ui) {
+        if !self.policy_refresh_due {
+            return;
+        }
+        theme::callout(
+            ui,
+            theme::Tone::Info,
+            "The lab rules changed. PCs pick them up by themselves within two hours, or now if \
+             you apply them.",
+        );
+        ui.add_space(theme::space::XS);
+        ui.horizontal(|ui| {
+            if theme::primary_button(ui, !self.runner.is_busy(), "Apply now on PCs") {
+                let task = self.policy_refresh_task(None);
+                self.start(task);
+            }
+            if theme::button(ui, true, "Later") {
+                self.policy_refresh_due = false;
+            }
+        });
+        ui.add_space(theme::space::M);
+    }
+
+    /// "Apply now on PCs": a policy refresh on the given PCs, or on every lab PC.
+    pub fn policy_refresh_task(&self, pcs: Option<&[String]>) -> PendingTask {
+        let args = match pcs {
+            Some(names) if !names.is_empty() => format!(
+                "-ComputerName {}",
+                names
+                    .iter()
+                    .map(|n| ps_quote(n))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            _ => String::new(),
+        };
+        self.script_task("Apply now on PCs", POLICY_REFRESH_SCRIPT, &args)
+    }
+
     /// Warns that the settings on screen are not the ones the scripts use.
     fn unsaved_banner(&mut self, ui: &mut egui::Ui) {
         if !self.settings_unsaved() {
@@ -1499,6 +1553,7 @@ impl LabApp {
                                 // The wizard's first pages edit the settings; Install saves them.
                                 if !wizard {
                                     self.filter_off_bar(ui);
+                                    self.policy_refresh_bar(ui);
                                 }
                                 // Settings has its own top save bar; warn inside the wizard after Install.
                                 if wizard && wizard::page_after_install(&self.progress) {
@@ -1557,6 +1612,23 @@ fn console_color(kind: &LineKind) -> egui::Color32 {
 }
 
 const MAX_PAGE_WIDTH: f32 = 1040.0;
+
+/// Pushes a Group Policy refresh to the lab PCs ("Apply now on PCs").
+pub const POLICY_REFRESH_SCRIPT: &str = "Invoke-LabPolicyRefresh.ps1";
+
+/// True when a task body runs a script that changes Group Policy that lab PCs read: the lab
+/// policies (GroupPolicy step), Edge's site lists, the allowed programs, the wallpaper.
+pub fn changes_group_policy(body: &str) -> bool {
+    [
+        "-Step GroupPolicy",
+        "-Step EdgeAllowList",
+        "-Step EdgeOpen",
+        "New-LabAppLockerPolicy.ps1",
+        "Set-LabWallpaper.ps1",
+    ]
+    .iter()
+    .any(|marker| body.contains(marker))
+}
 
 impl LabApp {
     fn page(&mut self, ui: &mut egui::Ui) {
@@ -1771,6 +1843,30 @@ mod tests {
             after: None,
             setup_step: None,
         }
+    }
+
+    #[test]
+    fn group_policy_changes_are_recognised() {
+        assert!(changes_group_policy(&script_body(
+            &path("Invoke-LabSetup.ps1"),
+            "-Step GroupPolicy"
+        )));
+        assert!(changes_group_policy(&script_body(
+            &path("New-LabAppLockerPolicy.ps1"),
+            "-Mode Enforce"
+        )));
+        assert!(changes_group_policy(&script_body(
+            &path("Set-LabWallpaper.ps1"),
+            ""
+        )));
+        assert!(!changes_group_policy(&script_body(
+            &path("Invoke-LabSetup.ps1"),
+            "-Step Veyon"
+        )));
+        assert!(!changes_group_policy(&script_body(
+            &path(POLICY_REFRESH_SCRIPT),
+            ""
+        )));
     }
 
     #[test]
