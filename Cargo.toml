@@ -19,6 +19,10 @@ serde_json = "1"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp"] }
 egui-phosphor = "0.15"
+# Backup files: a zip, encrypted with a password in the age format (scrypt + ChaCha20-Poly1305).
+# No plugin or SSH support: only passwords.
+age = { version = "0.13", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 # Windows Open dialogs for choosing installer files.
 [target.'cfg(windows)'.dependencies]

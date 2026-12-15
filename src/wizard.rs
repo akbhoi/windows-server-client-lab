@@ -831,6 +831,18 @@ fn welcome(app: &mut LabApp, ui: &mut Ui) {
         Tone::Info,
         "Passwords are never saved. Each step asks for the ones it needs.",
     );
+    theme::card(
+        ui,
+        None,
+        "Moving a lab to a new server?",
+        "A backup file from the old server fills in every setting. Open it on the Backup page, \
+         press \"Use only its settings\", then come back here.",
+        |ui| {
+            if theme::button(ui, true, "Restore from a backup file") {
+                app.show_tab(crate::Tab::Backup);
+            }
+        },
+    );
 }
 
 /// Problems in the settings, shown on the pages where they are entered.

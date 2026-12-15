@@ -243,7 +243,7 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
             );
         }
 
-        // 2. Render all 10 main tabs + sub-tabs, filters, modals and console states.
+        // 2. Render all 11 main tabs + sub-tabs, filters, modals and console states.
         app.wizard.open = false;
         let all_tabs = [
             Tab::Pcs,
@@ -254,6 +254,7 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
             Tab::Printers,
             Tab::CustomScripts,
             Tab::Maintenance,
+            Tab::Backup,
             Tab::Settings,
             Tab::Help,
         ];

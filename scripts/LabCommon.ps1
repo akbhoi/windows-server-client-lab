@@ -192,6 +192,49 @@ function Get-LabCustomScriptsFolder {
     return (Join-Path (Split-Path -Qualifier ([string]$Lab.SoftwareRoot)) '\LabScripts')
 }
 
+function Get-LabBackupFolder {
+    # Folder on the server for backup files (Backup page): on the same drive as SoftwareRoot, e.g.
+    # D:\Backups. Not shared, only Administrators and SYSTEM may read it. Same rule as
+    # backup::backups_dir in the app.
+    param([Parameter(Mandatory)]$Lab)
+    return (Join-Path (Split-Path -Qualifier ([string]$Lab.SoftwareRoot)) '\Backups')
+}
+
+function Assert-LabInFolder {
+    # Throws unless $Path is a folder strictly inside $Folder (no .. tricks), and returns its full path.
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Folder)
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $root = [System.IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\'
+    if (-not $full.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw ('{0} is not inside {1}.' -f $Path, $Folder)
+    }
+    return $full
+}
+
+function Set-LabAdminOnlyAcl {
+    # Only Administrators and SYSTEM (by SID: names depend on the Windows language) may use $Path.
+    param([Parameter(Mandatory)][string]$Path)
+    $acl = Get-Acl -LiteralPath $Path
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.Access)) { $null = $acl.RemoveAccessRule($rule) }
+    foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {
+        $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($identity, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function Invoke-LabNative {
+    # Runs a program and returns its output; throws with the output when the exit code is not 0.
+    param([Parameter(Mandatory)][string]$Path, [string[]]$Arguments)
+    $ErrorActionPreference = 'Continue'   # PS 5.1 turns stderr lines into errors under Stop
+    $output = & $Path @Arguments 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($code -ne 0) { throw ('{0} {1} failed (exit code {2}): {3}' -f (Split-Path -Leaf $Path), ($Arguments -join ' '), $code, $output.Trim()) }
+    return $output
+}
+
 function Write-LabRemoteError {
     # Prints the errors collected by Invoke-Command -ErrorVariable, one line per PC.
     param($ErrorList)

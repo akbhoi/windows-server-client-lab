@@ -5,6 +5,8 @@
 //! copied to the server). This app edits the settings and lists those scripts read, and runs
 //! the scripts with the right arguments.
 
+pub mod backup;
+pub mod backup_page;
 pub mod config;
 pub mod custom_scripts;
 pub mod help;
@@ -39,6 +41,7 @@ pub enum Tab {
     Printers,
     CustomScripts,
     Maintenance,
+    Backup,
     Settings,
     Help,
 }
@@ -57,6 +60,7 @@ impl Tab {
                 Tab::Printers,
                 Tab::CustomScripts,
                 Tab::Maintenance,
+                Tab::Backup,
             ],
         ),
         ("Setting up", &[Tab::Settings, Tab::Help]),
@@ -71,6 +75,7 @@ impl Tab {
             Tab::Printers => theme::icon::PRINTERS,
             Tab::CustomScripts => theme::icon::CUSTOM_SCRIPTS,
             Tab::Maintenance => theme::icon::MAINTENANCE,
+            Tab::Backup => theme::icon::BACKUP,
             Tab::Settings => theme::icon::SETTINGS,
             Tab::Help => theme::icon::HELP,
         }
@@ -85,6 +90,7 @@ impl Tab {
             Tab::Printers => "Printers",
             Tab::CustomScripts => "Custom scripts",
             Tab::Maintenance => "Maintenance",
+            Tab::Backup => "Backup",
             Tab::Settings => "Settings",
             Tab::Help => "Help",
         }
@@ -120,6 +126,11 @@ pub enum After {
     /// Maintenance turned the web filter off for Windows updates (recorded even when the
     /// task failed afterwards, since the filter may be off by then).
     FilterOffForUpdates,
+    /// Backup-LabSettings.ps1 gathered the server parts: pack and encrypt the backup (also
+    /// reported when it failed, so the gathered folder is deleted).
+    BackupGathered,
+    /// A backup was restored: read the settings again (the folder is deleted either way).
+    Restored,
 }
 
 /// A short result shown in the corner of the window: errors until closed, other results
@@ -274,6 +285,7 @@ pub struct LabApp {
     pub pc_selected: BTreeSet<String>,
     pub pcs_page: tabs::PcsPage,
     pub maintenance: tabs::MaintenancePage,
+    pub backup: backup_page::BackupPage,
     pub log_view: Option<(String, String)>,
 
     pub secrets: Secrets,
@@ -439,6 +451,7 @@ impl LabApp {
             pc_selected: BTreeSet::new(),
             pcs_page: tabs::PcsPage::default(),
             maintenance: tabs::MaintenancePage::default(),
+            backup: backup_page::BackupPage::default(),
             log_view: None,
             secrets: Secrets::default(),
             mysql_installer,
@@ -640,6 +653,30 @@ impl LabApp {
         }
     }
 
+    /// Reads the settings, setup progress, lists and custom scripts from disk again (after a
+    /// restore replaced them) and writes the scripts and settings to the share.
+    pub fn reload_from_disk(&mut self) {
+        match LabConfig::load_or_default() {
+            Ok((cfg, existed)) => {
+                self.saved_cfg = existed.then(|| cfg.clone());
+                self.cfg = cfg;
+                self.refresh_settings_text();
+            }
+            Err(err) => self.note(LineKind::Error, err),
+        }
+        if let Some(path) = self.progress_path.clone() {
+            match SetupProgress::load_from(&path) {
+                Ok(Some(progress)) => self.progress = progress,
+                Ok(None) => {}
+                Err(err) => self.note(LineKind::Error, err),
+            }
+        }
+        self.filter_live = None;
+        self.deploy_to_share();
+        self.reload_lists();
+        self.custom_scripts.reload();
+    }
+
     pub fn reload_lists(&mut self) {
         self.lists_error = None;
         let dir = self.cfg.config_dir();
@@ -834,6 +871,9 @@ impl LabApp {
             self.filter_live = None;
             self.save_progress();
         }
+        if let Some(after @ (After::BackupGathered | After::Restored)) = after {
+            backup_page::task_finished(self, after, done.success);
+        }
         if after == Some(After::ReloadCustomScripts) {
             // Also after a failure: part of the folder may be gone.
             self.custom_scripts.reload();
@@ -932,7 +972,13 @@ impl LabApp {
                 self.progress.rapid_typing_protected = file_stamp(&self.cfg.rapid_typing_exe());
                 self.save_progress();
             }
-            Some(After::FilterOffForUpdates | After::ReloadCustomScripts) | None => {}
+            Some(
+                After::FilterOffForUpdates
+                | After::ReloadCustomScripts
+                | After::BackupGathered
+                | After::Restored,
+            )
+            | None => {}
         }
     }
 
@@ -1452,6 +1498,7 @@ impl LabApp {
         self.frames += 1;
         self.handle_finished();
         wallpaper::poll(self, ui.ctx());
+        backup_page::poll(self, ui.ctx());
         custom_scripts::poll(self, ui.ctx());
         if self.runner.is_busy() || self.runner.query_busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -1641,6 +1688,7 @@ impl LabApp {
             Tab::Printers => printers::page(self, ui),
             Tab::CustomScripts => custom_scripts::page(self, ui),
             Tab::Maintenance => tabs::maintenance(self, ui),
+            Tab::Backup => backup_page::page(self, ui),
             Tab::Settings => tabs::settings(self, ui),
             Tab::Help => help::page(self, ui),
         }
