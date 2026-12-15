@@ -10,6 +10,7 @@ pub mod custom_scripts;
 pub mod help;
 mod install;
 pub mod installers;
+pub mod kit;
 pub mod printers;
 pub mod runner;
 pub mod tabs;
