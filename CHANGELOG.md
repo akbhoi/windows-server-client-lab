@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.14.0 — 2026-12-15
+
+- New: **Updates** page (moved from Maintenance) with a monthly schedule: the third Tuesday (or
+  any Nth/last weekday or day 1–28) at a set time, all or chosen PCs, when they restart, switch
+  the PCs on first, a second round 90 minutes later, and the server too if you want. The
+  **Lab Manager service** on the server runs it, also when nobody is signed in, and the page
+  shows what it did. The sidebar shows whether the service is running.
+- New: the installer (and "Install Lab Manager" in the wizard) installs the service. Run the
+  Group Policy step once: it adds the group **Lab Manager Servers** (only the server) to the
+  lab PCs' Administrators, which the service needs to reach them.
+- New: closing the window keeps Lab Manager in the notification area; starting it again brings
+  the same window back; it starts there when an administrator signs in (Settings, "The Lab
+  Manager window").
+- Changed: the window and the service never run a task at the same time.
+
 ## 1.13.0 — 2026-12-15
 
 - Changed: a fresher look on every page: cards with a light shadow, a blue bar on the chosen

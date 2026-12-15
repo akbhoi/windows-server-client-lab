@@ -253,6 +253,7 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
             Tab::Wallpaper,
             Tab::Printers,
             Tab::CustomScripts,
+            Tab::Updates,
             Tab::Maintenance,
             Tab::Backup,
             Tab::Settings,

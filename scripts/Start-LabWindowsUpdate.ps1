@@ -18,6 +18,8 @@
     .\Start-LabWindowsUpdate.ps1
 .EXAMPLE
     .\Start-LabWindowsUpdate.ps1 -ComputerName LAB-01,LAB-02 -Restart Never
+.EXAMPLE
+    .\Start-LabWindowsUpdate.ps1 -ComputerName SERVER01 -Restart At -RestartAt 22:00   # the server itself
 #>
 [CmdletBinding()]
 param(
@@ -135,9 +137,17 @@ $remote = {
     '{0}: Windows Update started' -f $env:COMPUTERNAME
 }
 
+# The server itself (the "also update the server" choice of the monthly schedule) is updated
+# directly: no remoting to itself, which the Lab Manager service (SYSTEM) may not be allowed.
+$here = @($ComputerName | Where-Object { $_ -eq $env:COMPUTERNAME })
+$pcs = @($ComputerName | Where-Object { $_ -ne $env:COMPUTERNAME })
 $remoteErrors = @()
-$started = @(Invoke-Command -ComputerName $ComputerName -ScriptBlock $remote -ArgumentList $updateScript `
-        -ErrorAction SilentlyContinue -ErrorVariable remoteErrors)
+$started = @()
+if ($pcs.Count -gt 0) {
+    $started += @(Invoke-Command -ComputerName $pcs -ScriptBlock $remote -ArgumentList $updateScript `
+            -ErrorAction SilentlyContinue -ErrorVariable remoteErrors)
+}
+if ($here.Count -gt 0) { $started += @(& $remote $updateScript) }
 $started | Sort-Object | Out-Host
 
 Write-LabRemoteError -ErrorList $remoteErrors

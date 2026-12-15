@@ -100,6 +100,9 @@ struct RunningTask {
     last_error: Option<String>,
     /// A background refresh: only its errors go to the console.
     quiet: bool,
+    /// The machine-wide task lock, held by a changing task so that the background service
+    /// does not start a scheduled job at the same time. Released when the task is dropped.
+    _lock: Option<crate::service::TaskLock>,
 }
 
 /// Runs at most one task that changes something, plus at most one read-only task next to it
@@ -109,6 +112,9 @@ pub struct Runner {
     current: Option<RunningTask>,
     query: Option<RunningTask>,
     pub log: Vec<LogLine>,
+    /// The machine-wide task lock file ([`crate::service::lock_path`]) that changing tasks
+    /// take; `None` in tests, which must not touch `%ProgramData%`.
+    pub task_lock: Option<std::path::PathBuf>,
 }
 
 /// How a task is run.
@@ -539,6 +545,32 @@ impl Runner {
             }
             return false;
         }
+        let lock = match slot {
+            Slot::ReadOnly { .. } => None,
+            Slot::Exclusive => match self
+                .task_lock
+                .as_deref()
+                .map_or(Ok(None::<Option<_>>), |path| {
+                    crate::service::try_lock_at(path).map(Some)
+                }) {
+                Ok(None) => None,
+                Ok(Some(Some(lock))) => Some(lock),
+                Ok(Some(None)) => {
+                    self.note(
+                        LineKind::Warning,
+                        "The background service is running a scheduled job (see the Updates \
+                         page). Try again when it has finished.",
+                    );
+                    return false;
+                }
+                Err(e) => {
+                    // Without the lock file the task still runs: a broken lock must not stop
+                    // all work. The service could then start a job at the same time.
+                    self.note(LineKind::Warning, format!("Task lock not taken: {e}"));
+                    None
+                }
+            },
+        };
         let (tx, rx) = mpsc::channel();
         if !quiet {
             self.note(LineKind::Success, format!(">> {title}"));
@@ -553,6 +585,7 @@ impl Runner {
             output: Vec::new(),
             last_error: None,
             quiet,
+            _lock: lock,
         };
         match slot {
             Slot::Exclusive => self.current = Some(task),
@@ -662,6 +695,33 @@ fn timing_text(total: Duration, first_output: Option<Duration>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_task_lock_refuses_a_changing_task_only() {
+        let dir =
+            std::env::temp_dir().join(format!("labmanager-runner-lock-{}", std::process::id()));
+        let path = dir.join("task.lock");
+        let held = crate::service::try_lock_at(&path).unwrap().unwrap();
+        let mut runner = Runner {
+            task_lock: Some(path.clone()),
+            ..Runner::default()
+        };
+        assert!(!runner.start(
+            TaskKind::Generic,
+            "Change",
+            "Write-Output 1",
+            &[],
+            Slot::Exclusive
+        ));
+        assert!(runner
+            .log
+            .last()
+            .unwrap()
+            .text
+            .contains("background service"));
+        drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn quotes_single_quotes() {

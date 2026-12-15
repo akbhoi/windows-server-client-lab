@@ -71,6 +71,62 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     );
     ui.add_space(theme::space::S);
     adguard_card(app, ui);
+    ui.add_space(theme::space::M);
+    ui.label(
+        RichText::new("Lab Manager itself")
+            .font(theme::semibold(theme::text::SECTION))
+            .color(theme::INK),
+    );
+    ui.add_space(theme::space::S);
+    window_card(app, ui);
+}
+
+/// How the Lab Manager window behaves; saved at once (not with "Save settings").
+fn window_card(app: &mut LabApp, ui: &mut Ui) {
+    let mut keep = app.window_prefs.keep_in_tray;
+    let mut sign_in = app.window_prefs.start_at_sign_in;
+    let installed = crate::install::is_installed();
+    let busy = app.runner.is_busy();
+    theme::card(
+        ui,
+        None,
+        "The Lab Manager window",
+        "Saved as soon as you change it.",
+        |ui| {
+            ui.checkbox(
+                &mut keep,
+                "Closing the window keeps Lab Manager running in the notification area \
+                 (next to the clock)",
+            );
+            ui.add_enabled_ui(installed && !busy, |ui| {
+                ui.checkbox(
+                    &mut sign_in,
+                    "Start Lab Manager there when an administrator signs in",
+                );
+            });
+            if !installed {
+                theme::hint(
+                    ui,
+                    "Starting at sign-in needs the installed Lab Manager (setup program, or \
+                     the page \"Install Lab Manager\" in the setup wizard).",
+                );
+            }
+            theme::hint(
+                ui,
+                "The monthly updates do not need the window: the Lab Manager service runs \
+                 them. A change to \"Closing the window\" counts from the next start.",
+            );
+        },
+    );
+    if keep != app.window_prefs.keep_in_tray {
+        app.window_prefs.keep_in_tray = keep;
+        app.save_window_prefs();
+    }
+    if sign_in != app.window_prefs.start_at_sign_in {
+        app.window_prefs.start_at_sign_in = sign_in;
+        app.save_window_prefs();
+        app.apply_sign_in_choice();
+    }
 }
 
 fn settings_network_card(app: &mut LabApp, ui: &mut Ui) {
