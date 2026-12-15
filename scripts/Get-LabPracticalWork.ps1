@@ -67,7 +67,7 @@ function Write-Collected {
 }
 
 foreach ($entry in $Seat) {
-    $parts = $entry.Split('=', 2)
+    $parts = @($entry.Split('=', 2))
     $pc = $parts[0].Trim()
     $who = ''
     if ($parts.Count -gt 1) { $who = $parts[1].Trim() }

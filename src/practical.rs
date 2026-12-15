@@ -203,7 +203,20 @@ pub fn share_dir(cfg: &LabConfig) -> PathBuf {
 
 /// `<drive of SoftwareRoot>\LabWork\Practicals`: the collected work, administrators only.
 pub fn work_root(cfg: &LabConfig) -> PathBuf {
-    let drive = cfg.software_root.get(..2).unwrap_or("D:");
+    // The drive from the path itself (Windows), else its first two characters, else D:.
+    let prefix = Path::new(&cfg.software_root)
+        .components()
+        .next()
+        .and_then(|c| match c {
+            std::path::Component::Prefix(p) => Some(p.as_os_str().to_string_lossy().into_owned()),
+            _ => None,
+        });
+    let drive = prefix
+        .or_else(|| {
+            let start: String = cfg.software_root.chars().take(2).collect();
+            (start.len() == 2 && start.ends_with(':')).then_some(start)
+        })
+        .unwrap_or_else(|| "D:".to_string());
     PathBuf::from(format!(r"{drive}\LabWork\Practicals"))
 }
 
