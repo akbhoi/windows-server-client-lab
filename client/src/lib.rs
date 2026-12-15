@@ -1,0 +1,502 @@
+//! Lab Client: runs on every lab PC as the signed-in student, only as an icon in the
+//! notification area. When the teacher starts a practical, it asks who is sitting there
+//! (section, roll number, name), gives the student their own copy of the practical file in
+//! `<StudentFiles>\Practical\<id>`, and tells the Lab Manager service on the server how the
+//! work is going. The server collects the files itself; Lab Client never sends files.
+//!
+//! It has no Close, Quit or Exit: closing the window only hides it.
+
+mod ui;
+
+use chrono::{DateTime, Local};
+use lab_manager::client_link::{
+    self, Activity, CheckIn, FileState, Reply, Report, PORT, REPORT_PATH, REPORT_SECONDS,
+};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// The name used for the single-instance mutex and the show event.
+pub const APP: &str = "LabClient";
+/// The file next to the student's work that remembers the check-in.
+const LOCAL_FILE: &str = "checkin.json";
+
+/// Command line: `lab-client.exe --server SERVER01 --files C:\StudentFiles [--port 8471]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Args {
+    pub server: String,
+    pub files: PathBuf,
+    pub port: u16,
+}
+
+pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
+    let mut server = None;
+    let mut files = None;
+    let mut port = PORT;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--server" => server = Some(value()?),
+            "--files" => files = Some(PathBuf::from(value()?)),
+            "--port" => {
+                port = value()?
+                    .parse()
+                    .map_err(|_| "--port needs a number".to_string())?;
+            }
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    let server = server.ok_or("--server is missing")?;
+    if server.is_empty()
+        || !server
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
+        return Err(format!("\"{server}\" is not a server name"));
+    }
+    Ok(Args {
+        server,
+        files: files.unwrap_or_else(|| PathBuf::from(r"C:\StudentFiles")),
+        port,
+    })
+}
+
+/// What Lab Client remembers on the PC for one practical (survives a restart).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub struct LocalWork {
+    pub check_in: CheckIn,
+    /// The student's file name in the practical folder.
+    pub file: String,
+    pub submitted: bool,
+    /// "HH:MM" when Submit was pressed.
+    #[serde(default)]
+    pub submitted_at: String,
+}
+
+pub fn practical_dir(files: &Path, id: &str) -> PathBuf {
+    files.join("Practical").join(id)
+}
+
+fn load_local(files: &Path, id: &str) -> Option<LocalWork> {
+    let text = fs::read_to_string(practical_dir(files, id).join(LOCAL_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn save_local(files: &Path, work: &LocalWork) -> Result<(), String> {
+    let path = practical_dir(files, &work.check_in.activity).join(LOCAL_FILE);
+    let json = serde_json::to_string_pretty(work).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// Which page the window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Main,
+    /// "What is running now": connection, practical, file.
+    Status,
+    Help,
+    About,
+}
+
+/// Everything the network thread and the window share.
+#[derive(Default)]
+pub struct Shared {
+    pub reply: Option<Reply>,
+    /// Why the last report failed; empty when it worked.
+    pub problem: String,
+    pub reported_once: bool,
+    pub work: Option<LocalWork>,
+    pub file_state: FileState,
+    pub saved_at: String,
+    pub page: Page,
+    /// The window should come to the front (the network thread asks, the window does it).
+    pub show: bool,
+    /// The practical whose check-in was already shown, so it pops up once.
+    shown_for: Option<String>,
+    /// The practical whose "time is up" was already shown.
+    told_time_up: Option<String>,
+}
+
+impl Shared {
+    pub fn activity(&self) -> Option<&Activity> {
+        self.reply.as_ref().and_then(|r| r.activity.as_ref())
+    }
+}
+
+pub type SharedState = Arc<Mutex<Shared>>;
+
+pub fn lock(shared: &SharedState) -> MutexGuard<'_, Shared> {
+    // A panic elsewhere leaves the data usable: take it anyway.
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The state of the student's file: open in its program, saved, or not there yet.
+fn file_state(dir: &Path, name: &str) -> (FileState, String) {
+    let path = dir.join(name);
+    let Ok(meta) = fs::metadata(&path) else {
+        return (FileState::None, String::new());
+    };
+    let saved_at = meta
+        .modified()
+        .ok()
+        .map(|t| DateTime::<Local>::from(t).format("%H:%M").to_string())
+        .unwrap_or_default();
+    // LibreOffice keeps a lock file next to an open document; Office keeps an owner file.
+    let lock_files = [
+        format!(".~lock.{name}#"),
+        // Office replaces the first two characters (not bytes) of the name.
+        format!("~${}", name.chars().skip(2).collect::<String>()),
+    ];
+    let open = lock_files.iter().any(|f| dir.join(f).exists()) || is_locked(&path);
+    let state = if open {
+        FileState::Open
+    } else {
+        FileState::Saved
+    };
+    (state, saved_at)
+}
+
+/// True when another program holds the file without sharing it (Office, Notepad++ ...).
+#[cfg(windows)]
+fn is_locked(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    match fs::OpenOptions::new().read(true).share_mode(0).open(path) {
+        Ok(_) => false,
+        Err(e) => e.raw_os_error() == Some(ERROR_SHARING_VIOLATION),
+    }
+}
+
+#[cfg(not(windows))]
+fn is_locked(_path: &Path) -> bool {
+    false
+}
+
+/// The report for the server from what is known now.
+fn build_report(shared: &mut Shared, files: &Path) -> Report {
+    let current = shared.activity().map(|a| a.id.clone());
+    if let (Some(work), Some(id)) = (&shared.work, &current) {
+        if &work.check_in.activity != id {
+            shared.work = None;
+        }
+    }
+    let (state, saved_at) = match &shared.work {
+        Some(work) => file_state(&practical_dir(files, &work.check_in.activity), &work.file),
+        None => (FileState::None, String::new()),
+    };
+    shared.file_state = state;
+    shared.saved_at = saved_at.clone();
+    let submitted = shared.work.as_ref().is_some_and(|w| w.submitted);
+    Report {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        check_in: shared.work.as_ref().map(|w| w.check_in.clone()),
+        file_state: if submitted {
+            FileState::Submitted
+        } else {
+            state
+        },
+        saved_at,
+        submitted,
+    }
+}
+
+/// Takes the server's answer: picks up an earlier check-in (after a restart), asks the
+/// window to show the check-in or "time is up" once, and deletes old practical folders.
+fn take_reply(shared: &mut Shared, files: &Path, reply: Reply) -> Vec<String> {
+    let mut problems = Vec::new();
+    if let Some(activity) = &reply.activity {
+        if shared.work.is_none() && client_link::is_activity_id(&activity.id) {
+            shared.work = load_local(files, &activity.id);
+        }
+        let checked_in = shared.work.is_some();
+        if !activity.ended && !checked_in && shared.shown_for.as_deref() != Some(&activity.id) {
+            shared.shown_for = Some(activity.id.clone());
+            shared.page = Page::Main;
+            shared.show = true;
+        }
+        let submitted = shared.work.as_ref().is_some_and(|w| w.submitted);
+        if activity.ended
+            && checked_in
+            && !submitted
+            && shared.told_time_up.as_deref() != Some(&activity.id)
+        {
+            shared.told_time_up = Some(activity.id.clone());
+            shared.page = Page::Main;
+            shared.show = true;
+        }
+    }
+    let current = reply.activity.as_ref().map(|a| a.id.as_str());
+    for id in &reply.cleanup {
+        if Some(id.as_str()) == current || !client_link::is_activity_id(id) {
+            continue;
+        }
+        let dir = practical_dir(files, id);
+        if dir.is_dir() {
+            if let Err(e) = fs::remove_dir_all(&dir) {
+                problems.push(format!("cannot delete {}: {e}", dir.display()));
+            }
+        }
+        if shared
+            .work
+            .as_ref()
+            .is_some_and(|w| &w.check_in.activity == id)
+        {
+            shared.work = None;
+        }
+    }
+    shared.reply = Some(reply);
+    problems
+}
+
+/// Sends one report and takes the answer.
+fn report_once(agent: &ureq::Agent, args: &Args, shared: &SharedState) -> Result<(), String> {
+    let report = build_report(&mut lock(shared), &args.files);
+    let body = serde_json::to_string(&report).map_err(|e| e.to_string())?;
+    let url = format!("http://{}:{}{REPORT_PATH}", args.server, args.port);
+    let mut response = agent
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .send(body.as_str())
+        .map_err(|e| format!("cannot reach {}: {e}", args.server))?;
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("no answer from {}: {e}", args.server))?;
+    let reply: Reply =
+        serde_json::from_str(&text).map_err(|e| format!("unexpected answer: {e}"))?;
+    let problems = take_reply(&mut lock(shared), &args.files, reply);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+/// Reports to the server every few seconds, for as long as the program runs. After each
+/// report `wake(show)` is called; `show` is true when the window should come to the front.
+pub fn spawn_reporter(args: Args, shared: SharedState, wake: impl Fn(bool) + Send + 'static) {
+    std::thread::spawn(move || {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(4)))
+            .build()
+            .into();
+        loop {
+            let outcome = report_once(&agent, &args, &shared);
+            let show = {
+                let mut state = lock(&shared);
+                state.reported_once = true;
+                state.problem = outcome.err().unwrap_or_default();
+                state.show
+            };
+            wake(show);
+            std::thread::sleep(Duration::from_secs(REPORT_SECONDS));
+        }
+    });
+}
+
+/// Check-in: makes the student's file (a copy of the starting file, or an empty one), keeps
+/// the check-in next to it, and opens it. Returns the file's path.
+pub fn check_in(
+    args: &Args,
+    activity: &Activity,
+    section: &str,
+    roll: u8,
+    typed_name: &str,
+) -> Result<LocalWork, String> {
+    let name = client_link::tidy_name(typed_name)
+        .ok_or("Write your full name with letters only (dots and hyphens are allowed).")?;
+    if !client_link::is_activity_id(&activity.id) || !client_link::is_extension(&activity.extension)
+    {
+        return Err("The practical from the server is not valid. Tell your teacher.".into());
+    }
+    let check_in = CheckIn {
+        section: section.to_string(),
+        roll,
+        name,
+        activity: activity.id.clone(),
+    };
+    let dir = practical_dir(&args.files, &activity.id);
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let file = client_link::work_file_name(activity, &check_in);
+    let target = dir.join(&file);
+    if !target.exists() {
+        if activity.start_file.is_empty() {
+            // An empty file: Office and LibreOffice open it as a new document of its kind.
+            fs::write(&target, b"")
+                .map_err(|e| format!("cannot create {}: {e}", target.display()))?;
+        } else {
+            let source = start_file_path(args, activity)?;
+            fs::copy(&source, &target).map_err(|e| {
+                format!(
+                    "cannot copy the practical file from {}: {e}",
+                    source.display()
+                )
+            })?;
+        }
+    }
+    let work = LocalWork {
+        check_in,
+        file,
+        submitted: false,
+        submitted_at: String::new(),
+    };
+    save_local(&args.files, &work)?;
+    Ok(work)
+}
+
+/// `\\SERVER01\Software\Practicals\<id>\<file>`, after checking the file name.
+fn start_file_path(args: &Args, activity: &Activity) -> Result<PathBuf, String> {
+    let name = &activity.start_file;
+    let plain = !name.is_empty() && !name.contains(['\\', '/', ':']) && name != "." && name != "..";
+    if !plain {
+        return Err("The practical's starting file name is not valid. Tell your teacher.".into());
+    }
+    Ok(PathBuf::from(format!(
+        r"\\{}\Software\Practicals\{}\{}",
+        args.server, activity.id, name
+    )))
+}
+
+/// Marks the work as submitted (the next report tells the server, which collects it).
+pub fn submit(args: &Args, work: &mut LocalWork) -> Result<(), String> {
+    work.submitted = true;
+    work.submitted_at = Local::now().format("%H:%M").to_string();
+    save_local(&args.files, work)
+}
+
+/// Opens the student's file in its program.
+pub fn open_work(args: &Args, work: &LocalWork) -> Result<(), String> {
+    let path = practical_dir(&args.files, &work.check_in.activity).join(&work.file);
+    if !path.exists() {
+        return Err(format!("{} is missing.", path.display()));
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(&path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))
+}
+
+/// Starts Lab Client: one per signed-in user, window hidden until it is needed.
+pub fn run() -> Result<(), String> {
+    let args = parse_args(std::env::args().skip(1))?;
+    let _instance = match lab_manager::tray::claim(APP) {
+        Ok(Some(instance)) => Some(instance),
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            eprintln!("single-instance check failed: {e}");
+            None
+        }
+    };
+    ui::run(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lab-client-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn activity(id: &str) -> Activity {
+        Activity {
+            id: id.into(),
+            title: "Sheet 3".into(),
+            extension: "ods".into(),
+            ..Activity::default()
+        }
+    }
+
+    #[test]
+    fn arguments() {
+        let args =
+            parse_args(["--server", "SERVER01", "--files", "D:\\x"].map(String::from)).unwrap();
+        assert_eq!(args.server, "SERVER01");
+        assert_eq!(args.port, PORT);
+        assert!(parse_args(["--server", "a b"].map(String::from)).is_err());
+        assert!(parse_args(["--files", "x"].map(String::from)).is_err());
+        assert!(parse_args(["--bogus"].map(String::from)).is_err());
+    }
+
+    #[test]
+    fn check_in_makes_the_file_and_survives_a_restart() {
+        let files = temp("checkin");
+        let args = Args {
+            server: "SERVER01".into(),
+            files: files.clone(),
+            port: PORT,
+        };
+        let a = activity("2026-12-15_104000_Sheet-3");
+        assert!(check_in(&args, &a, "9 A", 23, "d'souza").is_err());
+        let mut work = check_in(&args, &a, "9 A", 23, " asha  verma").unwrap();
+        assert_eq!(work.file, "Sheet 3_9 A_23_ASHA VERMA.ods");
+        let dir = practical_dir(&files, &a.id);
+        assert!(dir.join(&work.file).is_file());
+        // After a restart the check-in is read back when the server names the practical.
+        let mut shared = Shared::default();
+        let reply = Reply {
+            activity: Some(a.clone()),
+            ..Reply::default()
+        };
+        take_reply(&mut shared, &files, reply.clone());
+        assert_eq!(shared.work.as_ref().unwrap().check_in.name, "ASHA VERMA");
+        assert!(!shared.show, "already checked in: no pop-up");
+        let report = build_report(&mut shared, &files);
+        assert_eq!(report.file_state, FileState::Saved);
+        assert!(!report.submitted);
+        submit(&args, &mut work).unwrap();
+        shared.work = load_local(&files, &a.id);
+        let report = build_report(&mut shared, &files);
+        assert!(report.submitted);
+        assert_eq!(report.file_state, FileState::Submitted);
+        fs::remove_dir_all(&files).unwrap();
+    }
+
+    #[test]
+    fn pops_up_once_and_cleans_up_old_practicals() {
+        let files = temp("popup");
+        let mut shared = Shared::default();
+        let a = activity("2026-12-15_104000_Sheet-3");
+        let reply = Reply {
+            activity: Some(a.clone()),
+            cleanup: vec!["old_1".into(), "..".into()],
+            ..Reply::default()
+        };
+        fs::create_dir_all(practical_dir(&files, "old_1")).unwrap();
+        take_reply(&mut shared, &files, reply.clone());
+        assert!(shared.show);
+        assert!(!practical_dir(&files, "old_1").exists());
+        shared.show = false;
+        take_reply(&mut shared, &files, reply);
+        assert!(!shared.show, "shown once per practical");
+        fs::remove_dir_all(&files).unwrap();
+    }
+
+    #[test]
+    fn start_file_names_are_checked() {
+        let args = Args {
+            server: "SERVER01".into(),
+            files: PathBuf::from("x"),
+            port: PORT,
+        };
+        let mut a = activity("p");
+        a.start_file = r"..\secret".into();
+        assert!(start_file_path(&args, &a).is_err());
+        a.start_file = "Task.ods".into();
+        assert_eq!(
+            start_file_path(&args, &a).unwrap(),
+            PathBuf::from(r"\\SERVER01\Software\Practicals\p\Task.ods")
+        );
+    }
+}

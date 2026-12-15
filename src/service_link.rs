@@ -1,0 +1,614 @@
+//! The service's side of Lab Client: it listens on port 8471, keeps each seat's check-in and
+//! file state for the running practical, and collects the work over WinRM when a student
+//! submits and when the practical ends.
+
+use crate::client_link::{self, FileState, Reply, Report, MAX_BODY, MAX_ROLL, PORT, REPORT_PATH};
+use crate::config::LabConfig;
+use crate::practical::{self, PracticalDef, PracticalStatus};
+use crate::runner::ps_quote;
+use crate::service::{self, note};
+use chrono::{Local, NaiveDateTime};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
+
+/// How often the worker looks at the practical.
+const WORK_EVERY: Duration = Duration::from_secs(2);
+/// How often the lab settings are read again.
+const CONFIG_EVERY: Duration = Duration::from_secs(60);
+/// A PC that missed the collection at the end is tried again this long after its last try.
+const RETRY_MINUTES: i64 = 2;
+/// The prefix of the collection script's result lines.
+const COLLECT_PREFIX: &str = "LABCOLLECT:";
+
+/// One collection result (`Get-LabPracticalWork.ps1`).
+#[derive(serde::Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+struct Collected {
+    pc: String,
+    ok: bool,
+    files: u32,
+    #[serde(default)]
+    open: bool,
+    #[serde(default)]
+    error: String,
+}
+
+/// Everything the listener and the worker share.
+pub struct Hub {
+    cfg: LabConfig,
+    /// PC address -> PC name.
+    addresses: BTreeMap<IpAddr, String>,
+    def: Option<PracticalDef>,
+    def_stamp: Option<SystemTime>,
+    /// The `CollectAgain` counter of the definition last handled.
+    collect_again: u32,
+    status: PracticalStatus,
+    dirty: bool,
+    /// PCs whose work should be fetched, and whether that is the final collection.
+    pending: BTreeMap<String, bool>,
+    /// When each PC was last tried.
+    tried: BTreeMap<String, NaiveDateTime>,
+}
+
+impl Hub {
+    pub fn new(cfg: LabConfig, status: PracticalStatus) -> Self {
+        let mut hub = Hub {
+            cfg,
+            addresses: BTreeMap::new(),
+            def: None,
+            def_stamp: None,
+            collect_again: 0,
+            status,
+            dirty: false,
+            pending: BTreeMap::new(),
+            tried: BTreeMap::new(),
+        };
+        hub.map_addresses();
+        hub
+    }
+
+    fn map_addresses(&mut self) {
+        self.addresses = (1..=self.cfg.pc_count)
+            .filter_map(|n| {
+                let ip = self.cfg.pc_ip(n).parse::<IpAddr>().ok()?;
+                Some((ip, format!("{}{:02}", self.cfg.pc_prefix, n)))
+            })
+            .collect();
+    }
+
+    fn set_config(&mut self, cfg: LabConfig) {
+        self.cfg = cfg;
+        self.map_addresses();
+    }
+
+    /// Takes a new practical definition (or none) into use.
+    fn set_def(&mut self, def: Option<PracticalDef>, now: NaiveDateTime) {
+        match &def {
+            Some(d) if d.id != self.status.id => {
+                let folder = practical::work_folder(&self.cfg, d)
+                    .to_string_lossy()
+                    .into_owned();
+                self.status.switch_to(&d.id, folder);
+                self.pending.clear();
+                self.tried.clear();
+                self.collect_again = d.collect_again;
+                self.dirty = true;
+                note(&format!("Practical \"{}\" started.", d.title));
+            }
+            Some(d) if d.collect_again != self.collect_again => {
+                self.collect_again = d.collect_again;
+                // "Collect again": every taking-part PC whose work is not in yet.
+                for pc in self.taking_part(d) {
+                    let done = self
+                        .status
+                        .seats
+                        .get(&pc)
+                        .is_some_and(|s| s.collected_at.is_some() && s.problem.is_empty());
+                    if !done {
+                        self.pending.insert(pc, d.is_over(now));
+                    }
+                }
+            }
+            None if !self.status.id.is_empty() => {
+                self.status.close();
+                self.pending.clear();
+                self.dirty = true;
+            }
+            _ => {}
+        }
+        self.def = def;
+    }
+
+    fn taking_part(&self, def: &PracticalDef) -> Vec<String> {
+        self.cfg
+            .pc_names()
+            .into_iter()
+            .filter(|pc| def.takes_part(pc))
+            .collect()
+    }
+
+    /// Handles one report from the PC at `from`.
+    pub fn report(&mut self, from: IpAddr, report: &Report, now: NaiveDateTime) -> Option<Reply> {
+        let pc = self.addresses.get(&from)?.clone();
+        let mut reply = Reply {
+            pc: pc.clone(),
+            server: self.cfg.server_name.clone(),
+            sections: self.cfg.sections.clone(),
+            activity: None,
+            cleanup: self.status.past.clone(),
+        };
+        let Some(def) = self.def.clone() else {
+            return Some(reply);
+        };
+        if def.id != self.status.id || !def.takes_part(&pc) {
+            return Some(reply);
+        }
+        let over = def.is_over(now);
+        let valid_check_in = report
+            .check_in
+            .as_ref()
+            .filter(|c| c.activity == def.id && self.check_in_is_valid(c));
+        let seat = self.status.seats.entry(pc.clone()).or_default();
+        seat.last_seen = Some(now);
+        if let Some(check_in) = valid_check_in {
+            if seat.check_in.as_ref() != Some(check_in) {
+                seat.check_in = Some(check_in.clone());
+            }
+            seat.file_state = report.file_state;
+            seat.saved_at = report.saved_at.clone();
+            if report.submitted && seat.submitted_at.is_none() && !over {
+                seat.submitted_at = Some(now);
+                seat.file_state = FileState::Submitted;
+                self.pending.insert(pc.clone(), false);
+            }
+        }
+        let collected = seat.collected_at.is_some()
+            && seat.problem.is_empty()
+            && (seat.submitted_at.is_some() || over);
+        // A PC that was off at the end is collected when it reports again.
+        if over && self.status.end_collected && seat.collected_at.is_none() {
+            let recent = self
+                .tried
+                .get(&pc)
+                .is_some_and(|t| now - *t < chrono::Duration::minutes(RETRY_MINUTES));
+            if !recent {
+                self.pending.insert(pc.clone(), true);
+            }
+        }
+        self.dirty = true;
+        reply.activity = Some(def.activity(now, collected));
+        Some(reply)
+    }
+
+    fn check_in_is_valid(&self, c: &client_link::CheckIn) -> bool {
+        self.cfg.sections.iter().any(|s| s == &c.section)
+            && (1..=MAX_ROLL).contains(&c.roll)
+            && client_link::tidy_name(&c.name).as_deref() == Some(c.name.as_str())
+            && client_link::is_activity_id(&c.activity)
+    }
+
+    /// At the end, every taking-part PC is collected once.
+    fn queue_end_collection(&mut self, now: NaiveDateTime) {
+        let Some(def) = self.def.clone() else {
+            return;
+        };
+        if def.id != self.status.id || !def.is_over(now) || self.status.end_collected {
+            return;
+        }
+        for pc in self.taking_part(&def) {
+            let submitted_and_in = self
+                .status
+                .seats
+                .get(&pc)
+                .is_some_and(|s| s.submitted_at.is_some() && s.collected_at.is_some());
+            if !submitted_and_in {
+                self.pending.insert(pc, true);
+            }
+        }
+        self.status.end_collected = true;
+        self.dirty = true;
+        note(&format!(
+            "Practical \"{}\" ended: collecting the work.",
+            def.title
+        ));
+    }
+
+    /// The collection script's arguments for these PCs, or `None` when there is nothing to do.
+    fn collect_body(&self, pcs: &BTreeMap<String, bool>) -> Option<String> {
+        let def = self.def.as_ref()?;
+        if pcs.is_empty() || def.id != self.status.id {
+            return None;
+        }
+        let seats: Vec<String> = pcs
+            .keys()
+            .map(|pc| {
+                let label = self
+                    .status
+                    .seats
+                    .get(pc)
+                    .and_then(|s| s.check_in.as_ref())
+                    .map(client_link::CheckIn::label)
+                    .unwrap_or_default();
+                ps_quote(&format!("{pc}={label}"))
+            })
+            .collect();
+        let finals: Vec<String> = pcs
+            .iter()
+            .filter(|(_, final_round)| **final_round)
+            .map(|(pc, _)| ps_quote(pc))
+            .collect();
+        Some(format!(
+            "& {} -Id {} -Folder {} -Seat {}{}",
+            ps_quote(&self.cfg.script("Get-LabPracticalWork.ps1")),
+            ps_quote(&def.id),
+            ps_quote(&self.status.folder),
+            seats.join(","),
+            if finals.is_empty() {
+                String::new()
+            } else {
+                format!(" -Final {}", finals.join(","))
+            }
+        ))
+    }
+
+    fn apply_collected(&mut self, results: &[Collected], tried: &[String], now: NaiveDateTime) {
+        for pc in tried {
+            self.tried.insert(pc.clone(), now);
+        }
+        for result in results {
+            let seat = self.status.seats.entry(result.pc.clone()).or_default();
+            if result.ok {
+                seat.collected_at = Some(now);
+                seat.files = result.files;
+                seat.open_at_end = result.open;
+                seat.problem.clear();
+            } else {
+                seat.problem = result.error.clone();
+            }
+        }
+        self.dirty = true;
+    }
+}
+
+fn parse_collected(output: &str) -> Vec<Collected> {
+    output
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(COLLECT_PREFIX))
+        .filter_map(|json| serde_json::from_str(json).ok())
+        .collect()
+}
+
+fn lock(hub: &Arc<Mutex<Hub>>) -> MutexGuard<'_, Hub> {
+    // A panic while holding the lock leaves the data usable: take it anyway.
+    hub.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Starts the listener and the worker. They stop when `stop` is set.
+pub fn start(stop: Arc<AtomicBool>) -> Result<Vec<JoinHandle<()>>, String> {
+    let (cfg, _) = LabConfig::load_or_default()?;
+    let status = PracticalStatus::load().unwrap_or_else(|e| {
+        note(&format!("Practical status not read ({e}); starting empty."));
+        PracticalStatus::default()
+    });
+    if cfg!(windows) {
+        if let Err(e) = allow_in_firewall(&cfg) {
+            note(&format!("Lab Client: the firewall rule was not set: {e}"));
+        }
+    }
+    let hub = Arc::new(Mutex::new(Hub::new(cfg, status)));
+    let server = tiny_http::Server::http(("0.0.0.0", PORT))
+        .map_err(|e| format!("cannot listen on port {PORT}: {e}"))?;
+    note(&format!("Listening for Lab Client on port {PORT}."));
+    let listener = {
+        let hub = hub.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || listen(&server, &hub, &stop))
+    };
+    let worker = std::thread::spawn(move || work(&hub, &stop));
+    Ok(vec![listener, worker])
+}
+
+fn listen(server: &tiny_http::Server, hub: &Arc<Mutex<Hub>>, stop: &AtomicBool) {
+    while !stop.load(Ordering::SeqCst) {
+        match server.recv_timeout(Duration::from_millis(500)) {
+            Ok(Some(request)) => answer(request, hub),
+            Ok(None) => {}
+            Err(e) => {
+                note(&format!("Lab Client listener: {e}"));
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
+fn answer(mut request: tiny_http::Request, hub: &Arc<Mutex<Hub>>) {
+    let respond = |request: tiny_http::Request, code: u16, body: String| {
+        let response = tiny_http::Response::from_string(body).with_status_code(code);
+        // The PC may have gone away meanwhile; it reports again in a few seconds.
+        let _ = request.respond(response);
+    };
+    if request.method() != &tiny_http::Method::Post || request.url() != REPORT_PATH {
+        return respond(request, 404, String::new());
+    }
+    let Some(from) = request.remote_addr().map(|a| a.ip()) else {
+        return respond(request, 400, String::new());
+    };
+    let mut body = Vec::new();
+    let read = request
+        .as_reader()
+        .take((MAX_BODY + 1) as u64)
+        .read_to_end(&mut body);
+    if read.is_err() || body.len() > MAX_BODY {
+        return respond(request, 413, String::new());
+    }
+    let Ok(report) = serde_json::from_slice::<Report>(&body) else {
+        return respond(request, 400, String::new());
+    };
+    let now = Local::now().naive_local();
+    // None: not a lab PC address.
+    let Some(reply) = lock(hub).report(from, &report, now) else {
+        return respond(request, 403, String::new());
+    };
+    match serde_json::to_string(&reply) {
+        Ok(json) => respond(request, 200, json),
+        Err(e) => respond(request, 500, format!("reply not serialised: {e}")),
+    }
+}
+
+fn work(hub: &Arc<Mutex<Hub>>, stop: &AtomicBool) {
+    let mut config_read = Instant::now();
+    while !stop.load(Ordering::SeqCst) {
+        if let Err(e) = work_once(hub, &mut config_read) {
+            note(&format!("Practical: {e}"));
+        }
+        std::thread::sleep(WORK_EVERY);
+    }
+}
+
+fn work_once(hub: &Arc<Mutex<Hub>>, config_read: &mut Instant) -> Result<(), String> {
+    let now = Local::now().naive_local();
+    if config_read.elapsed() >= CONFIG_EVERY {
+        *config_read = Instant::now();
+        let (cfg, _) = LabConfig::load_or_default()?;
+        lock(hub).set_config(cfg);
+    }
+    let stamp = std::fs::metadata(practical::def_path())
+        .and_then(|m| m.modified())
+        .ok();
+    if stamp != lock(hub).def_stamp {
+        let def = PracticalDef::load()?;
+        let mut hub = lock(hub);
+        hub.def_stamp = stamp;
+        hub.set_def(def, now);
+    }
+    lock(hub).queue_end_collection(now);
+    collect_pending(hub, now)?;
+    let mut hub = lock(hub);
+    if hub.dirty {
+        hub.status.updated = Some(now);
+        hub.status.save()?;
+        hub.dirty = false;
+    }
+    Ok(())
+}
+
+fn collect_pending(hub: &Arc<Mutex<Hub>>, now: NaiveDateTime) -> Result<(), String> {
+    let (pcs, body) = {
+        let mut hub = lock(hub);
+        let pcs = std::mem::take(&mut hub.pending);
+        let body = hub.collect_body(&pcs);
+        (pcs, body)
+    };
+    let Some(body) = body else {
+        return Ok(());
+    };
+    let task_lock = match service::try_lock() {
+        Ok(Some(task_lock)) => task_lock,
+        Ok(None) => {
+            // The window is running a task: try again next time.
+            lock(hub).pending.extend(pcs);
+            return Ok(());
+        }
+        Err(e) => {
+            // Keep the PCs for the next round; the caller logs the error.
+            lock(hub).pending.extend(pcs);
+            return Err(e);
+        }
+    };
+    let names: Vec<String> = pcs.keys().cloned().collect();
+    let output = service::run_script_capture("Collect practical work", &body);
+    drop(task_lock);
+    let (mut all, failure) = match output {
+        Ok(output) => (
+            parse_collected(&output),
+            "no answer from the collection script".to_string(),
+        ),
+        Err(e) => (Vec::new(), e),
+    };
+    let missing: Vec<String> = names
+        .iter()
+        .filter(|pc| !all.iter().any(|r| &r.pc == *pc))
+        .cloned()
+        .collect();
+    for pc in missing {
+        all.push(Collected {
+            pc,
+            ok: false,
+            files: 0,
+            open: false,
+            error: failure.clone(),
+        });
+    }
+    lock(hub).apply_collected(&all, &names, now);
+    Ok(())
+}
+
+/// Lets the lab PCs (only) reach port 8471 on the server.
+fn allow_in_firewall(cfg: &LabConfig) -> Result<(), String> {
+    let addresses: Vec<String> = (1..=cfg.pc_count)
+        .map(|n| ps_quote(&cfg.pc_ip(n)))
+        .collect();
+    let body = format!(
+        "$name = 'Lab Manager - Lab Client'\n\
+         $addresses = @({})\n\
+         # Get-NetFirewallRule -DisplayName errors when there is none: list all and filter.\n\
+         $rule = @(Get-NetFirewallRule | Where-Object {{ $_.DisplayName -eq $name }})\n\
+         if ($rule.Count -gt 0) {{ Remove-NetFirewallRule -DisplayName $name }}\n\
+         $null = New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol TCP \
+         -LocalPort {PORT} -RemoteAddress $addresses -Action Allow -Profile Any\n\
+         Write-Output 'Firewall rule for Lab Client set.'",
+        addresses.join(",")
+    );
+    service::run_script_capture("Firewall rule for Lab Client", &body).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client_link::CheckIn;
+    use chrono::NaiveDate;
+
+    fn at(h: u32, m: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 12, 15)
+            .unwrap()
+            .and_hms_opt(h, m, 0)
+            .unwrap()
+    }
+
+    fn hub() -> Hub {
+        let cfg = LabConfig {
+            pc_count: 3,
+            sections: vec!["9 A".into()],
+            ..LabConfig::default()
+        };
+        let mut hub = Hub::new(cfg, PracticalStatus::default());
+        let def = PracticalDef {
+            id: "p1".into(),
+            title: "Spreadsheet 3".into(),
+            extension: "ods".into(),
+            computers: vec!["LAB-01".into(), "LAB-02".into()],
+            ends_at: "11:30".into(),
+            started: Some(at(10, 40)),
+            ..PracticalDef::default()
+        };
+        hub.set_def(Some(def), at(10, 40));
+        hub
+    }
+
+    fn ip(last: u8) -> IpAddr {
+        IpAddr::from([192, 168, 10, last])
+    }
+
+    fn report(name: &str, submitted: bool) -> Report {
+        Report {
+            check_in: Some(CheckIn {
+                section: "9 A".into(),
+                roll: 23,
+                name: name.into(),
+                activity: "p1".into(),
+            }),
+            file_state: FileState::Saved,
+            saved_at: "10:50".into(),
+            submitted,
+            ..Report::default()
+        }
+    }
+
+    #[test]
+    fn knows_pcs_by_address_and_hands_out_the_practical() {
+        let mut hub = hub();
+        assert!(hub.report(ip(5), &Report::default(), at(10, 41)).is_none());
+        let reply = hub.report(ip(101), &Report::default(), at(10, 41)).unwrap();
+        assert_eq!(reply.pc, "LAB-01");
+        assert_eq!(reply.sections, vec!["9 A".to_string()]);
+        let activity = reply.activity.unwrap();
+        assert_eq!(activity.id, "p1");
+        assert!(!activity.ended);
+        // LAB-03 does not take part.
+        assert!(hub
+            .report(ip(103), &Report::default(), at(10, 41))
+            .unwrap()
+            .activity
+            .is_none());
+    }
+
+    #[test]
+    fn check_ins_are_checked_and_submit_queues_a_collection() {
+        let mut hub = hub();
+        hub.report(ip(101), &report("asha verma", false), at(10, 45));
+        assert!(
+            hub.status.seats["LAB-01"].check_in.is_none(),
+            "untidy name refused"
+        );
+        hub.report(ip(101), &report("ASHA VERMA", false), at(10, 45));
+        assert_eq!(
+            hub.status.seats["LAB-01"]
+                .check_in
+                .as_ref()
+                .unwrap()
+                .label(),
+            "9 A-23 ASHA VERMA"
+        );
+        hub.report(ip(101), &report("ASHA VERMA", true), at(10, 50));
+        assert_eq!(hub.pending.get("LAB-01"), Some(&false));
+        let body = hub.collect_body(&hub.pending.clone()).unwrap();
+        assert!(body.contains("-Seat 'LAB-01=9 A-23 ASHA VERMA'"), "{body}");
+        assert!(!body.contains("-Final"));
+        let results = parse_collected(
+            "noise\nLABCOLLECT:{\"Pc\":\"LAB-01\",\"Ok\":true,\"Files\":1,\"Open\":false,\"Error\":\"\"}\n",
+        );
+        hub.pending.clear();
+        hub.apply_collected(&results, &["LAB-01".into()], at(10, 51));
+        let reply = hub
+            .report(ip(101), &report("ASHA VERMA", true), at(10, 52))
+            .unwrap();
+        assert!(reply.activity.unwrap().collected);
+    }
+
+    #[test]
+    fn the_end_collects_every_taking_part_pc_once() {
+        let mut hub = hub();
+        hub.queue_end_collection(at(11, 0));
+        assert!(hub.pending.is_empty());
+        hub.queue_end_collection(at(11, 30));
+        assert_eq!(hub.pending.len(), 2);
+        assert!(hub.pending.values().all(|f| *f));
+        let body = hub.collect_body(&hub.pending.clone()).unwrap();
+        assert!(body.contains("-Final 'LAB-01','LAB-02'"), "{body}");
+        hub.pending.clear();
+        hub.queue_end_collection(at(11, 31));
+        assert!(hub.pending.is_empty());
+        // LAB-02 was off: it is collected when it reports again.
+        hub.apply_collected(
+            &[Collected {
+                pc: "LAB-02".into(),
+                ok: false,
+                files: 0,
+                open: false,
+                error: "off".into(),
+            }],
+            &["LAB-02".into()],
+            at(11, 31),
+        );
+        hub.report(ip(102), &Report::default(), at(11, 32));
+        assert!(hub.pending.is_empty(), "tried a minute ago");
+        hub.report(ip(102), &Report::default(), at(11, 40));
+        assert_eq!(hub.pending.get("LAB-02"), Some(&true));
+    }
+
+    #[test]
+    fn a_new_or_closed_practical_moves_the_old_one_to_the_past() {
+        let mut hub = hub();
+        hub.set_def(None, at(12, 0));
+        assert_eq!(hub.status.past, vec!["p1".to_string()]);
+        let reply = hub.report(ip(101), &Report::default(), at(12, 1)).unwrap();
+        assert_eq!(reply.cleanup, vec!["p1".to_string()]);
+        assert!(reply.activity.is_none());
+    }
+}

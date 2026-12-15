@@ -11,12 +11,13 @@ Management console**.
 | **Software** | Add, update, pause or remove programs on all PCs: choose a downloaded installer and Lab Manager copies it into the server share and sets its version. |
 | **Allowed programs** | The folders students may run programs from and the Windows tools they may not open; apply in Audit or Enforce mode. |
 | **Websites** | Add or remove sites with a check for duplicates; see and switch the lab-wide web filter (allow-list, block-list, off), then apply your changes with one button. |
+| **Practical** | Hand out a practical (a starting file or a blank one) to the PCs, see live who sits where and how far each file is, and collect the work: when a student presses Submit, and from every PC when it ends. Students check in with **Lab Client**, a small program next to the clock on every PC that cannot be closed. |
 | **Updates** | Windows updates now, or by themselves once a month (run by the Lab Manager service). |
 | **Maintenance** | MySQL database resets, Veyon PC list, the "Join this PC" kit for a new or replaced PC. |
 | **Wallpaper** | One desktop picture for every PC, locked for students. |
 | **Printers** | Share the printer that is plugged into the server with every lab PC: the PCs install its driver and add it at their next restart. Choose the students' default printer, stop students printing for a lesson, pause printing, cancel documents, print a test page. |
 | **Custom scripts** | Type a PowerShell or cmd command, or add your own .ps1, .cmd or .bat script and the files it needs; run it once on the PCs that are on, as administrator or as the signed-in user. |
-| **Settings** | Names and addresses (server, domain, network, PC count, folders). |
+| **Settings** | Names and addresses (server, domain, network, PC count, folders), the classes students pick in Lab Client. |
 | **Help** | The setup guide (PDF/Word), release notes, scripts folder, and quick "How do I…" answers. |
 
 The app does the work through the PowerShell scripts in `scripts/`, which are built into the
@@ -167,6 +168,8 @@ passwords), so after a restart open Lab Manager from the desktop shortcut and it
 | Installers for the PCs (copied in with "Choose..." on the Software page; the one before each update in `Previous\`) | `D:\Software\<program>\` |
 | Lists you edit in the app | `D:\Software\Config\` — `lab.json`, `software.json`, `allowed-programs.json`, `AllowedSites.txt`, `BlockedSites.txt` (never overwritten by the app) |
 | PC startup and update logs | `D:\Logs\` |
+| Lab Client for the PCs (copied at each start of Lab Manager; PCs install it at restart) | `D:\Software\LabClient\` |
+| Practical starting files / collected work (administrators only) | `D:\Software\Practicals\` / `D:\LabWork\Practicals\` |
 | Group Policy backups (made before every Group Policy step) | `D:\GPO-Backups\` |
 
 Passwords you type are passed to PowerShell as environment variables of that one task — never

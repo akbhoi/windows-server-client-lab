@@ -7,16 +7,20 @@
 
 pub mod backup;
 pub mod backup_page;
+pub mod client_link;
 pub mod config;
 pub mod custom_scripts;
 pub mod help;
 mod install;
 pub mod installers;
 pub mod kit;
+pub mod practical;
+pub mod practical_page;
 pub mod printers;
 pub mod runner;
 pub mod schedule;
 pub mod service;
+pub mod service_link;
 pub mod tabs;
 pub mod theme;
 pub mod tray;
@@ -37,6 +41,7 @@ use wizard::{SetupProgress, Wizard};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Pcs,
+    Practical,
     Software,
     Programs,
     Websites,
@@ -57,6 +62,7 @@ impl Tab {
             "Every day",
             &[
                 Tab::Pcs,
+                Tab::Practical,
                 Tab::Software,
                 Tab::Programs,
                 Tab::Websites,
@@ -73,6 +79,7 @@ impl Tab {
     fn icon(self) -> &'static str {
         match self {
             Tab::Pcs => theme::icon::PCS,
+            Tab::Practical => theme::icon::PRACTICAL,
             Tab::Software => theme::icon::SOFTWARE,
             Tab::Programs => theme::icon::PROGRAMS,
             Tab::Websites => theme::icon::WEBSITES,
@@ -89,6 +96,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::Pcs => "PCs",
+            Tab::Practical => "Practical",
             Tab::Software => "Software",
             Tab::Programs => "Allowed programs",
             Tab::Websites => "Websites",
@@ -238,6 +246,8 @@ pub struct SettingsText {
     pub dns_forwarders: String,
     pub filter_subnets: String,
     pub class_folders: String,
+    /// Classes and sections students choose from in Lab Client, comma-separated.
+    pub sections: String,
     /// "First PC address" as typed; sets `PcIpOffset` when it is in the server's network.
     pub first_pc_ip: String,
 }
@@ -294,6 +304,7 @@ pub struct LabApp {
     pub pc_selected: BTreeSet<String>,
     pub pcs_page: tabs::PcsPage,
     pub updates: tabs::UpdatesPage,
+    pub practical: practical_page::PracticalPage,
     pub backup: backup_page::BackupPage,
     /// The notification-area icon (Windows; `None` elsewhere or when it could not be added).
     background: Option<tray::Background>,
@@ -486,6 +497,7 @@ impl LabApp {
             pc_selected: BTreeSet::new(),
             pcs_page: tabs::PcsPage::default(),
             updates: tabs::UpdatesPage::default(),
+            practical: practical_page::PracticalPage::default(),
             backup: backup_page::BackupPage::default(),
             background: None,
             window_prefs: tray::WindowPrefs::default(),
@@ -651,6 +663,7 @@ impl LabApp {
         shown.dns_forwarders = validate::split_list(&self.settings_text.dns_forwarders);
         shown.filter_subnets = validate::split_list(&self.settings_text.filter_subnets);
         shown.class_folders = validate::split_list(&self.settings_text.class_folders);
+        shown.sections = validate::split_list(&self.settings_text.sections);
         shown.tidy_pc_addresses();
         shown != *saved || self.settings_text.first_pc_ip.trim() != saved.default_pc_ip(1)
     }
@@ -667,6 +680,7 @@ impl LabApp {
         self.settings_text.dns_forwarders = self.cfg.dns_forwarders.join(", ");
         self.settings_text.filter_subnets = self.cfg.filter_subnets.join(", ");
         self.settings_text.class_folders = self.cfg.class_folders.join(", ");
+        self.settings_text.sections = self.cfg.sections.join(", ");
         self.settings_text.first_pc_ip = self.cfg.default_pc_ip(1);
     }
 
@@ -1809,6 +1823,7 @@ impl LabApp {
             Tab::Wallpaper => wallpaper::page(self, ui),
             Tab::Printers => printers::page(self, ui),
             Tab::CustomScripts => custom_scripts::page(self, ui),
+            Tab::Practical => practical_page::page(self, ui),
             Tab::Updates => tabs::updates(self, ui),
             Tab::Maintenance => tabs::maintenance(self, ui),
             Tab::Backup => backup_page::page(self, ui),
@@ -1893,7 +1908,7 @@ pub fn run() -> eframe::Result {
         default_hook(info);
     }));
     // One window per user: a second start brings the first window back and ends.
-    let _instance = match tray::claim() {
+    let _instance = match tray::claim(tray::MANAGER_APP) {
         Ok(Some(instance)) => Some(instance),
         Ok(None) => return Ok(()),
         Err(err) => {
@@ -1928,7 +1943,7 @@ pub fn run() -> eframe::Result {
 /// Draws with DirectX 12 on Windows. A fresh server often has only the basic display driver
 /// (no OpenGL 2), so when there is no real graphics adapter, Windows' software renderer
 /// (WARP, reported as a CPU adapter) is used.
-fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+pub fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
     use eframe::wgpu;
     // eframe fills in the display handle itself.

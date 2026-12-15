@@ -247,6 +247,7 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
         app.wizard.open = false;
         let all_tabs = [
             Tab::Pcs,
+            Tab::Practical,
             Tab::Software,
             Tab::Programs,
             Tab::Websites,

@@ -24,5 +24,6 @@
   "HomePage": "https://www.khanacademy.org",
   "ResetStudentProfile": true,
   "BlockUsbStorage": true,
-  "ClassFolders": ["Class6", "Class7", "Class8", "Class9", "Class10"]
+  "ClassFolders": ["Class6", "Class7", "Class8", "Class9", "Class10"],
+  "Sections": ["6 A", "7 A", "8 A", "9 A", "10 A"]
 }

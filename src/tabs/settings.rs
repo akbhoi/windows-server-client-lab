@@ -1,6 +1,7 @@
 //! The Settings tab, PC address helpers and the AdGuard Home configuration card.
 
 use super::{check_new_password, env, open_url, password_field, LABEL_WIDTH};
+use crate::client_link;
 use crate::config::LabConfig;
 use crate::runner::{LineKind, TaskKind};
 use crate::theme::{self, BarAction, Tone};
@@ -173,6 +174,13 @@ fn settings_pcs_card(app: &mut LabApp, ui: &mut Ui) {
             settings_row(ui, "Admin account", &mut c.admin_user);
             settings_row(ui, "Student account", &mut c.student_user);
             settings_row(ui, "Student group", &mut c.student_group);
+            settings_row(ui, "Classes for practicals", &mut t.sections);
+            ui.label("");
+            theme::hint(
+                ui,
+                "Students pick one of these in Lab Client, for example 9 A, 10 B.",
+            );
+            ui.end_row();
             ui.label("");
             ui.checkbox(
                 &mut c.reset_student_profile,
@@ -456,6 +464,7 @@ pub fn settings_problems(app: &LabApp) -> Vec<String> {
     let mut problems = Vec::new();
     check_network_and_names(&app.cfg, &mut problems);
     check_pc_ips_and_subnets(&app.cfg, &app.settings_text, &mut problems);
+    problems.extend(section_problems(&app.settings_text.sections));
     for (label, path) in [
         ("Student files folder", &app.cfg.student_files),
         ("Software share folder", &app.cfg.software_root),
@@ -464,6 +473,25 @@ pub fn settings_problems(app: &LabApp) -> Vec<String> {
     ] {
         if !is_full_path(path) {
             problems.push(format!("{label} must be a full path like D:\\Folder"));
+        }
+    }
+    problems
+}
+
+/// The classes students choose from in Lab Client: at least one, each short, no repeats.
+fn section_problems(text: &str) -> Vec<String> {
+    let sections = validate::split_list(text);
+    let mut problems = Vec::new();
+    if sections.is_empty() {
+        problems.push("Classes for practicals: write at least one, for example 9 A".into());
+    }
+    for (i, s) in sections.iter().enumerate() {
+        if !client_link::is_section(s) {
+            problems.push(format!(
+                "Class \"{s}\": letters, digits, spaces and hyphens, at most 12 characters"
+            ));
+        } else if sections[..i].iter().any(|o| o.eq_ignore_ascii_case(s)) {
+            problems.push(format!("Class \"{s}\" is in the list twice"));
         }
     }
     problems
@@ -575,6 +603,7 @@ pub fn save_settings(app: &mut LabApp) -> bool {
     app.cfg.dns_forwarders = validate::split_list(&app.settings_text.dns_forwarders);
     app.cfg.filter_subnets = validate::split_list(&app.settings_text.filter_subnets);
     app.cfg.class_folders = validate::split_list(&app.settings_text.class_folders);
+    app.cfg.sections = validate::split_list(&app.settings_text.sections);
     app.cfg.tidy_pc_addresses();
     match app.cfg.save() {
         Ok(paths) => {
@@ -626,6 +655,14 @@ mod tests {
         assert!(pc_address_problems(&cfg)
             .iter()
             .any(|p| p.starts_with("LAB-15")));
+    }
+
+    #[test]
+    fn sections_are_checked() {
+        assert!(section_problems("6 A, 7 A, 10-B").is_empty());
+        assert_eq!(section_problems("").len(), 1);
+        assert_eq!(section_problems("9 A, 9 a").len(), 1);
+        assert_eq!(section_problems("9/A, a very long class name").len(), 2);
     }
 
     #[test]
