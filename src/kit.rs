@@ -386,8 +386,8 @@ impl<'a> Dialog<'a> {
             .interactable(true)
             .show(ctx, |ui| {
                 ui.painter().rect_filled(screen, CornerRadius::ZERO, SCRIM);
-                // Swallow clicks so nothing behind the dialog reacts.
-                ui.allocate_rect(screen, Sense::click());
+                // Swallow clicks and drags so nothing behind the dialog reacts.
+                ui.allocate_rect(screen, Sense::click_and_drag());
             });
         let mut result = None;
         let Dialog {
@@ -443,6 +443,8 @@ impl<'a> Dialog<'a> {
                         ui.add_space(space::M);
                         body(ui);
                         let mut word_ok = true;
+                        // Enter in the word field confirms, as in the app's current dialog.
+                        let mut enter = false;
                         if let Some((word, typed)) = require_word.as_mut() {
                             ui.add_space(space::M);
                             ui.label(
@@ -450,8 +452,10 @@ impl<'a> Dialog<'a> {
                                     .font(semibold(text::SMALL))
                                     .color(INK),
                             );
-                            ui.add(theme::field(typed, width).hint_text(*word));
+                            let field = ui.add(theme::field(typed, width).hint_text(*word));
                             word_ok = typed.trim().eq_ignore_ascii_case(word);
+                            enter =
+                                field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         }
                         ui.add_space(space::L);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -463,7 +467,7 @@ impl<'a> Dialog<'a> {
                                 }
                                 DialogKind::Exam => exam_button(ui, enabled, confirm),
                             };
-                            if pressed {
+                            if pressed || (enter && enabled) {
                                 result = Some(DialogResult::Confirm);
                             }
                             if theme::button(ui, true, cancel) {

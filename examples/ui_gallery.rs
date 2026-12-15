@@ -464,7 +464,7 @@ impl Gallery {
         }
         if let (Some(i), Some(anchor)) = (self.menu_for, menu_anchor) {
             let mut close = false;
-            egui::Area::new(egui::Id::unique("pc-menu"))
+            let menu = egui::Area::new(egui::Id::unique("pc-menu"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(anchor + Vec2::new(6.0, 0.0))
                 .show(ui.ctx(), |ui| {
@@ -492,7 +492,8 @@ impl Gallery {
                         close |= kit::menu_item(ui, icon::LOG, "Show log", false);
                     });
                 });
-            if close {
+            // A click outside the menu closes it too (but not the right click that opened it).
+            if close || (menu.response.clicked_elsewhere() && right_clicked.is_none()) {
                 self.menu_for = None;
             }
         }
