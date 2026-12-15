@@ -1,9 +1,12 @@
-//! Practical tab: hand out a file to the lab PCs, watch each seat, and collect the work.
+//! Practical and Exam tabs: hand out a file to the lab PCs, watch each seat, and collect the
+//! work. The two tabs share this code; the Exam tab adds the session, the seat plan and exam
+//! mode (`exam_page`).
 //!
-//! The window only writes the practical (`practical.json`); the Lab Manager service talks to
-//! Lab Client on the PCs, keeps the seats (`practical-status.json`) and collects the files.
+//! The window only writes the practical or exam (`practical.json`); the Lab Manager service
+//! talks to Lab Client on the PCs, keeps the seats (`practical-status.json`) and collects the
+//! files. Only one practical or exam runs at a time.
 
-use crate::client_link::{self, FileState, EXTENSIONS};
+use crate::client_link::{self, ActivityKind, FileState, EXTENSIONS};
 use crate::kit::{self, PcState};
 use crate::practical::{self, PracticalDef, PracticalStatus, Seat};
 use crate::theme::{self, Tone};
@@ -21,7 +24,14 @@ const QUIET_SECONDS: i64 = 20;
 
 /// What the page remembers.
 pub struct PracticalPage {
+    kind: ActivityKind,
     title: String,
+    /// Exams: the academic session ("2026-27").
+    session: String,
+    /// Exams: the seat plan as typed or pasted ("LAB-07 = 9 A-23").
+    plan_text: String,
+    /// Exams: the program folders the exam allows; `None` until the list is first shown.
+    pub(crate) programs: Option<Vec<String>>,
     blank: bool,
     extension: String,
     start_path: String,
@@ -30,8 +40,12 @@ pub struct PracticalPage {
     running: Option<PracticalDef>,
     status: PracticalStatus,
     refreshed: Option<Instant>,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     confirm: Option<Confirm>,
+    /// "Turn exam mode on" is waiting for its confirmation (Exam tab).
+    pub(crate) confirm_exam_mode: bool,
+    /// Exam mode as last read (Exam tab).
+    pub(crate) exam_mode: Option<crate::exam::ExamMode>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,7 +57,11 @@ enum Confirm {
 impl Default for PracticalPage {
     fn default() -> Self {
         PracticalPage {
+            kind: ActivityKind::Practical,
             title: String::new(),
+            session: String::new(),
+            plan_text: String::new(),
+            programs: None,
             blank: true,
             extension: "docx".into(),
             start_path: String::new(),
@@ -54,11 +72,21 @@ impl Default for PracticalPage {
             refreshed: None,
             error: None,
             confirm: None,
+            confirm_exam_mode: false,
+            exam_mode: None,
         }
     }
 }
 
 impl PracticalPage {
+    /// The Exam tab's page.
+    pub fn exam() -> Self {
+        PracticalPage {
+            kind: ActivityKind::Exam,
+            ..PracticalPage::default()
+        }
+    }
+
     fn refresh(&mut self) {
         if self.refreshed.is_some_and(|at| at.elapsed() < REFRESH) {
             return;
@@ -72,46 +100,120 @@ impl PracticalPage {
             Ok(status) => self.status = status,
             Err(e) => self.error = Some(e),
         }
+        if self.kind == ActivityKind::Exam {
+            match crate::exam::ExamMode::load() {
+                Ok(mode) => self.exam_mode = mode,
+                Err(e) => self.error = Some(e),
+            }
+        }
+    }
+
+    pub(crate) fn plan_text_mut(&mut self) -> &mut String {
+        &mut self.plan_text
+    }
+
+    /// Reads everything again on the next frame.
+    pub(crate) fn refresh_soon(&mut self) {
+        self.refreshed = None;
     }
 }
 
-pub fn page(app: &mut LabApp, ui: &mut Ui) {
-    theme::page_header(
-        ui,
-        "Practical",
-        "Hand out a file to the lab PCs. Each student checks in with Lab Client, works, and \
-         submits; the work is collected on the server.",
-    );
-    app.practical.refresh();
+/// The page state of a tab.
+pub(crate) fn state(app: &mut LabApp, kind: ActivityKind) -> &mut PracticalPage {
+    match kind {
+        ActivityKind::Practical => &mut app.practical,
+        ActivityKind::Exam => &mut app.exam,
+    }
+}
+
+pub fn page(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
+    match kind {
+        ActivityKind::Practical => theme::page_header(
+            ui,
+            "Practical",
+            "Hand out a file to the lab PCs. Each student checks in with Lab Client, works, and \
+             submits; the work is collected on the server.",
+        ),
+        ActivityKind::Exam => theme::page_header(
+            ui,
+            "Exam",
+            "The annual practical exam: the question file for every seat, check-in against the \
+             seat plan, safety copies every 10 minutes, and exam mode, which locks the lab down.",
+        ),
+    }
+    state(app, kind).refresh();
     if !app.updates.service_running() {
         theme::callout(
             ui,
             Tone::Warning,
-            "The Lab Manager service is not running on this server. It talks to Lab Client on \
-             the PCs, so a practical cannot run without it (see the Updates page).",
+            &format!(
+                "The Lab Manager service is not running on this server. It talks to Lab Client \
+                 on the PCs, so the {} cannot run without it (see the Updates page).",
+                kind.noun()
+            ),
         );
         ui.add_space(theme::space::S);
     }
-    if let Some(error) = app.practical.error.clone() {
+    if let Some(error) = state(app, kind).error.clone() {
         theme::callout(ui, Tone::Error, &error);
         ui.add_space(theme::space::S);
     }
-    match app.practical.running.clone() {
-        Some(def) => running(app, ui, &def),
-        None => start_form(app, ui),
+    if kind == ActivityKind::Exam {
+        crate::exam_page::mode_card(app, ui);
     }
-    confirm_dialog(app, ui);
+    match state(app, kind).running.clone() {
+        Some(def) if def.kind == kind => running(app, ui, &def),
+        Some(def) => {
+            let other = def.kind.noun();
+            theme::callout(
+                ui,
+                Tone::Info,
+                &format!(
+                    "The {other} \"{}\" is running. End and close it on the {} page before \
+                     starting a{} {}.",
+                    def.title,
+                    if def.kind == ActivityKind::Exam {
+                        "Exam"
+                    } else {
+                        "Practical"
+                    },
+                    if kind == ActivityKind::Exam { "n" } else { "" },
+                    kind.noun()
+                ),
+            );
+        }
+        None => start_form(app, ui, kind),
+    }
+    confirm_dialog(app, ui, kind);
 }
 
-fn start_form(app: &mut LabApp, ui: &mut Ui) {
+fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     let pc_names = app.cfg.pc_names();
-    let page = &mut app.practical;
+    let sections = app.cfg.sections.clone();
+    let exam = kind == ActivityKind::Exam;
+    let page = state(app, kind);
     let mut start = false;
-    theme::card(ui, None, "Start a practical", "", |ui| {
+    let heading = if exam {
+        "Prepare the exam"
+    } else {
+        "Start a practical"
+    };
+    theme::card(ui, None, heading, "", |ui| {
         ui.horizontal(|ui| {
             super_label(ui, "Name");
-            ui.add(theme::field(&mut page.title, theme::FIELD).hint_text("Spreadsheet 3"));
+            let hint = if exam {
+                "Practical Exam"
+            } else {
+                "Spreadsheet 3"
+            };
+            ui.add(theme::field(&mut page.title, theme::FIELD).hint_text(hint));
         });
+        if exam {
+            ui.horizontal(|ui| {
+                super_label(ui, "Session");
+                ui.add(theme::field(&mut page.session, 120.0).hint_text("2026-27"));
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             super_label(ui, "File");
             theme::choice(
@@ -123,7 +225,7 @@ fn start_form(app: &mut LabApp, ui: &mut Ui) {
         if page.blank {
             ui.horizontal(|ui| {
                 super_label(ui, "Kind of file");
-                egui::ComboBox::from_id_salt("practical-ext")
+                egui::ComboBox::from_id_salt(("practical-ext", kind.noun()))
                     .selected_text(kind_label(&page.extension))
                     .show_ui(ui, |ui| {
                         for ext in EXTENSIONS {
@@ -180,16 +282,24 @@ fn start_form(app: &mut LabApp, ui: &mut Ui) {
             super_label(ui, "Ends at (optional)");
             ui.add(theme::field(&mut page.ends_at, 70.0).hint_text("11:30"));
         });
-        let def = draft(page);
+        if exam {
+            crate::exam_page::exam_fields(ui, page);
+        }
+        let def = draft(page, &pc_names, &sections);
         let problem = match &def {
-            Ok(def) => def.problem(),
-            Err(problem) => Some(*problem),
+            Ok(def) => def.problem().map(str::to_string),
+            Err(problem) => Some(problem.clone()),
         };
-        if let Some(problem) = problem {
+        if let Some(problem) = &problem {
             theme::hint(ui, problem);
         }
         ui.add_space(theme::space::S);
-        if theme::primary_button(ui, problem.is_none(), "Start practical") {
+        let button = if exam {
+            "Start the exam"
+        } else {
+            "Start practical"
+        };
+        if theme::primary_button(ui, problem.is_none(), button) {
             start = true;
         }
         theme::hint(
@@ -199,8 +309,8 @@ fn start_form(app: &mut LabApp, ui: &mut Ui) {
         );
     });
     if start {
-        if let Err(e) = start_practical(app) {
-            app.practical.error = Some(e);
+        if let Err(e) = start_practical(app, kind) {
+            state(app, kind).error = Some(e);
         }
     }
 }
@@ -226,7 +336,11 @@ fn kind_label(ext: &str) -> String {
 }
 
 /// The practical as the form describes it (without id and start time).
-fn draft(page: &PracticalPage) -> Result<PracticalDef, &'static str> {
+fn draft(
+    page: &PracticalPage,
+    pcs: &[String],
+    sections: &[String],
+) -> Result<PracticalDef, String> {
     let (start_file, extension) = if page.blank {
         (String::new(), page.extension.clone())
     } else {
@@ -236,10 +350,10 @@ fn draft(page: &PracticalPage) -> Result<PracticalDef, &'static str> {
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         if page.start_path.trim().is_empty() {
-            return Err("Choose the starting file.");
+            return Err("Choose the starting file.".into());
         }
         if !client_link::is_extension(&ext) {
-            return Err("The starting file must be a .docx, .xlsx, .pptx, .odt, .ods, .odp, .txt, .java or .py file.");
+            return Err("The starting file must be a .docx, .xlsx, .pptx, .odt, .ods, .odp, .txt, .java or .py file.".into());
         }
         let name = path
             .file_name()
@@ -247,7 +361,20 @@ fn draft(page: &PracticalPage) -> Result<PracticalDef, &'static str> {
             .unwrap_or_default();
         (name, ext)
     };
+    let exam = page.kind == ActivityKind::Exam;
+    let seat_plan = if exam {
+        practical::parse_seat_plan(&page.plan_text, pcs, sections)?
+    } else {
+        BTreeMap::new()
+    };
     Ok(PracticalDef {
+        kind: page.kind,
+        session: if exam {
+            page.session.trim().to_string()
+        } else {
+            String::new()
+        },
+        seat_plan,
         title: page.title.trim().to_string(),
         start_file,
         extension,
@@ -257,8 +384,9 @@ fn draft(page: &PracticalPage) -> Result<PracticalDef, &'static str> {
     })
 }
 
-fn start_practical(app: &mut LabApp) -> Result<(), String> {
-    let mut def = draft(&app.practical).map_err(str::to_string)?;
+fn start_practical(app: &mut LabApp, kind: ActivityKind) -> Result<(), String> {
+    let (pcs, sections) = (app.cfg.pc_names(), app.cfg.sections.clone());
+    let mut def = draft(state(app, kind), &pcs, &sections)?;
     if let Some(problem) = def.problem() {
         return Err(problem.to_string());
     }
@@ -266,7 +394,7 @@ fn start_practical(app: &mut LabApp) -> Result<(), String> {
     def.id = practical::new_id(&def.title, now);
     def.started = Some(now);
     if !def.start_file.is_empty() {
-        let source = PathBuf::from(app.practical.start_path.trim());
+        let source = PathBuf::from(state(app, kind).start_path.trim());
         let dir = practical::share_dir(&app.cfg).join(&def.id);
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -281,17 +409,21 @@ fn start_practical(app: &mut LabApp) -> Result<(), String> {
     }
     def.save()?;
     service::log_activity(&format!(
-        "Practical \"{}\" started from the window.",
+        "{} \"{}\" started from the window.",
+        if def.is_exam() { "Exam" } else { "Practical" },
         def.title
     ))?;
-    app.practical.running = Some(def);
-    app.practical.status = PracticalStatus::default();
-    app.practical.refreshed = None;
-    app.practical.error = None;
-    app.push_flash(
-        Tone::Success,
-        "Practical started. Students can check in now.".into(),
-    );
+    let page = state(app, kind);
+    page.running = Some(def);
+    page.status = PracticalStatus::default();
+    page.refreshed = None;
+    page.error = None;
+    let text = if kind == ActivityKind::Exam {
+        "Exam started. Students can check in now."
+    } else {
+        "Practical started. Students can check in now."
+    };
+    app.push_flash(Tone::Success, text.into());
     Ok(())
 }
 
@@ -344,6 +476,8 @@ fn seat_view(seat: Option<&Seat>, over: bool, now: NaiveDateTime) -> (PcState, S
 }
 
 fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
+    let kind = def.kind;
+    let noun = kind.noun();
     let now = Local::now().naive_local();
     let over = def.is_over(now);
     let pcs: Vec<String> = app
@@ -352,8 +486,8 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
         .into_iter()
         .filter(|pc| def.takes_part(pc))
         .collect();
-    let status = if app.practical.status.id == def.id {
-        app.practical.status.clone()
+    let status = if state(app, kind).status.id == def.id {
+        state(app, kind).status.clone()
     } else {
         PracticalStatus::default()
     };
@@ -394,6 +528,18 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
         .filter(|(_, list)| list.len() > 1)
         .map(|((section, roll), list)| format!("{section}-{roll} on {}", list.join(" and ")))
         .collect();
+    // Exams: check-ins that do not match the seat plan.
+    let off_plan: Vec<String> = pcs
+        .iter()
+        .filter_map(|pc| {
+            let check_in = status.seats.get(pc).and_then(|s| s.check_in.as_ref())?;
+            let planned = def.plan_mismatch(pc, Some(check_in))?;
+            Some(format!(
+                "{pc}: {}-{} checked in, plan says {planned}",
+                check_in.section, check_in.roll
+            ))
+        })
+        .collect();
 
     let started = def
         .started
@@ -420,17 +566,24 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
                 &format!("The same student checked in twice: {}.", twice.join("; ")),
             );
         }
+        if !off_plan.is_empty() {
+            theme::callout(
+                ui,
+                Tone::Error,
+                &format!("Not as in the seat plan: {}.", off_plan.join("; ")),
+            );
+        }
         ui.add_space(theme::space::S);
         ui.horizontal_wrapped(|ui| {
-            if !over && theme::danger_button(ui, true, "End practical now") {
-                app.practical.confirm = Some(Confirm::End);
+            if !over && theme::danger_button(ui, true, &format!("End the {noun} now")) {
+                state(app, kind).confirm = Some(Confirm::End);
             }
             if over && theme::button(ui, true, "Collect again") {
                 let mut def = def.clone();
                 def.collect_again = def.collect_again.wrapping_add(1);
                 match def.save() {
-                    Ok(()) => app.practical.running = Some(def),
-                    Err(e) => app.practical.error = Some(e),
+                    Ok(()) => state(app, kind).running = Some(def),
+                    Err(e) => state(app, kind).error = Some(e),
                 }
             }
             if theme::button(
@@ -441,8 +594,12 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
                 let folder = status.folder.clone();
                 crate::tabs::open_in_explorer(app, &folder);
             }
-            if over && theme::button(ui, true, "Close this practical") {
-                app.practical.confirm = Some(Confirm::Close);
+            if def.is_exam() && over && theme::button(ui, true, "Export as one zip") {
+                let task = crate::exam_page::export_task(&status.folder);
+                app.start(task);
+            }
+            if over && theme::button(ui, true, &format!("Close this {noun}")) {
+                state(app, kind).confirm = Some(Confirm::Close);
             }
         });
         if !status.folder.is_empty() {
@@ -454,8 +611,13 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             for pc in &pcs {
                 let seat = status.seats.get(pc);
-                let (state, text) = seat_view(seat, over, now);
-                let response = kit::pc_tile(ui, pc, state, &text, false);
+                let (mut tile, mut text) = seat_view(seat, over, now);
+                let check_in = seat.and_then(|s| s.check_in.as_ref());
+                if let (Some(_), Some(planned)) = (check_in, def.plan_mismatch(pc, check_in)) {
+                    tile = PcState::Problem;
+                    text = format!("Plan: {planned}");
+                }
+                let response = kit::pc_tile(ui, pc, tile, &text, false);
                 let who = seat
                     .and_then(|s| s.check_in.as_ref())
                     .map(client_link::CheckIn::label);
@@ -479,35 +641,44 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
     });
 }
 
-fn confirm_dialog(app: &mut LabApp, ui: &mut Ui) {
-    let Some(confirm) = app.practical.confirm else {
+fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
+    let noun = kind.noun();
+    let Some(confirm) = state(app, kind).confirm else {
         return;
     };
-    let Some(def) = app.practical.running.clone() else {
-        app.practical.confirm = None;
+    let Some(def) = state(app, kind).running.clone() else {
+        state(app, kind).confirm = None;
         return;
     };
     let (title, action, body) = match confirm {
         Confirm::End => (
-            "End the practical now?",
-            "End and collect",
+            format!("End the {noun} now?"),
+            "End and collect".to_string(),
             "Lab Client tells every student to save and close. The server then collects each \
-             PC's last saved file; a file still open is marked \"was open\".",
+             PC's last saved file; a file still open is marked \"was open\"."
+                .to_string(),
         ),
         Confirm::Close => (
-            "Close this practical?",
-            "Close the practical",
-            "The collected work stays on the server. Lab Client deletes the practical folder on \
-             the PCs, also on PCs whose work was not collected yet.",
+            format!("Close this {noun}?"),
+            format!("Close the {noun}"),
+            format!(
+                "The collected work stays on the server. Lab Client deletes the {noun} folder on \
+                 the PCs, also on PCs whose work was not collected yet."
+            ),
         ),
     };
-    let result = kit::Dialog::new("practical-confirm", title, kit::DialogKind::Danger, action)
-        .show(ui.ctx(), |ui| {
-            ui.add(egui::Label::new(RichText::new(body).color(theme::INK)).wrap());
-        });
+    let result = kit::Dialog::new(
+        "practical-confirm",
+        &title,
+        kit::DialogKind::Danger,
+        &action,
+    )
+    .show(ui.ctx(), |ui| {
+        ui.add(egui::Label::new(RichText::new(&body).color(theme::INK)).wrap());
+    });
     match result {
         Some(kit::DialogResult::Confirm) => {
-            app.practical.confirm = None;
+            state(app, kind).confirm = None;
             let outcome = match confirm {
                 Confirm::End => {
                     let mut def = def;
@@ -520,13 +691,13 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui) {
             };
             match outcome {
                 Ok(def) => {
-                    app.practical.running = def;
-                    app.practical.refreshed = None;
+                    state(app, kind).running = def;
+                    state(app, kind).refreshed = None;
                 }
-                Err(e) => app.practical.error = Some(e),
+                Err(e) => state(app, kind).error = Some(e),
             }
         }
-        Some(kit::DialogResult::Cancel) => app.practical.confirm = None,
+        Some(kit::DialogResult::Cancel) => state(app, kind).confirm = None,
         None => {}
     }
 }
@@ -586,14 +757,31 @@ mod tests {
             title: "Sheet".into(),
             ..PracticalPage::default()
         };
-        assert!(draft(&page).unwrap().problem().is_none());
+        assert!(draft(&page, &[], &[]).unwrap().problem().is_none());
         page.blank = false;
-        assert!(draft(&page).is_err());
+        assert!(draft(&page, &[], &[]).is_err());
         page.start_path = r"C:\x\Task.EXE".into();
-        assert!(draft(&page).is_err());
+        assert!(draft(&page, &[], &[]).is_err());
         page.start_path = "/tmp/Task 1.ODS".into();
-        let def = draft(&page).unwrap();
+        let def = draft(&page, &[], &[]).unwrap();
         assert_eq!(def.extension, "ods");
         assert_eq!(def.start_file, "Task 1.ODS");
+    }
+
+    #[test]
+    fn the_exam_form_reads_the_seat_plan() {
+        let mut page = PracticalPage::exam();
+        page.title = "Practical Exam".into();
+        page.session = "2026-27".into();
+        let pcs = vec!["LAB-01".to_string()];
+        let sections = vec!["10 A".to_string()];
+        let def = draft(&page, &pcs, &sections).unwrap();
+        assert_eq!(def.kind, ActivityKind::Exam);
+        assert!(def.problem().is_none());
+        page.plan_text = "LAB-01 = 10 A-4".into();
+        let def = draft(&page, &pcs, &sections).unwrap();
+        assert_eq!(def.seat_plan["LAB-01"], "10 A-4");
+        page.plan_text = "LAB-02 = 10 A-4".into();
+        assert!(draft(&page, &pcs, &sections).is_err());
     }
 }

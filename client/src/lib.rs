@@ -10,7 +10,8 @@ mod ui;
 
 use chrono::{DateTime, Local};
 use lab_manager::client_link::{
-    self, Activity, CheckIn, FileState, Reply, Report, PORT, REPORT_PATH, REPORT_SECONDS,
+    self, Activity, ActivityKind, CheckIn, FileState, Reply, Report, PORT, REPORT_PATH,
+    REPORT_SECONDS,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -69,6 +70,9 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Strin
 #[serde(rename_all = "PascalCase")]
 pub struct LocalWork {
     pub check_in: CheckIn,
+    /// Practical or exam: which folder the work is in.
+    #[serde(default)]
+    pub kind: ActivityKind,
     /// The student's file name in the practical folder.
     pub file: String,
     pub submitted: bool,
@@ -77,17 +81,25 @@ pub struct LocalWork {
     pub submitted_at: String,
 }
 
-pub fn practical_dir(files: &Path, id: &str) -> PathBuf {
-    files.join("Practical").join(id)
+/// `<StudentFiles>\Practical\<id>` or `<StudentFiles>\Exam\<id>`.
+pub fn work_dir(files: &Path, kind: ActivityKind, id: &str) -> PathBuf {
+    files.join(kind.folder()).join(id)
 }
 
-fn load_local(files: &Path, id: &str) -> Option<LocalWork> {
-    let text = fs::read_to_string(practical_dir(files, id).join(LOCAL_FILE)).ok()?;
+impl LocalWork {
+    pub fn dir(&self, files: &Path) -> PathBuf {
+        work_dir(files, self.kind, &self.check_in.activity)
+    }
+}
+
+fn load_local(files: &Path, activity: &Activity) -> Option<LocalWork> {
+    let path = work_dir(files, activity.kind, &activity.id).join(LOCAL_FILE);
+    let text = fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }
 
 fn save_local(files: &Path, work: &LocalWork) -> Result<(), String> {
-    let path = practical_dir(files, &work.check_in.activity).join(LOCAL_FILE);
+    let path = work.dir(files).join(LOCAL_FILE);
     let json = serde_json::to_string_pretty(work).map_err(|e| e.to_string())?;
     fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
@@ -188,7 +200,7 @@ fn build_report(shared: &mut Shared, files: &Path) -> Report {
         }
     }
     let (state, saved_at) = match &shared.work {
-        Some(work) => file_state(&practical_dir(files, &work.check_in.activity), &work.file),
+        Some(work) => file_state(&work.dir(files), &work.file),
         None => (FileState::None, String::new()),
     };
     shared.file_state = state;
@@ -213,7 +225,7 @@ fn take_reply(shared: &mut Shared, files: &Path, reply: Reply) -> Vec<String> {
     let mut problems = Vec::new();
     if let Some(activity) = &reply.activity {
         if shared.work.is_none() && client_link::is_activity_id(&activity.id) {
-            shared.work = load_local(files, &activity.id);
+            shared.work = load_local(files, activity);
         }
         let checked_in = shared.work.is_some();
         if !activity.ended && !checked_in && shared.shown_for.as_deref() != Some(&activity.id) {
@@ -237,10 +249,13 @@ fn take_reply(shared: &mut Shared, files: &Path, reply: Reply) -> Vec<String> {
         if Some(id.as_str()) == current || !client_link::is_activity_id(id) {
             continue;
         }
-        let dir = practical_dir(files, id);
-        if dir.is_dir() {
-            if let Err(e) = fs::remove_dir_all(&dir) {
-                problems.push(format!("cannot delete {}: {e}", dir.display()));
+        // The server keeps no kind for past ids: look in both folders.
+        for kind in [ActivityKind::Practical, ActivityKind::Exam] {
+            let dir = work_dir(files, kind, id);
+            if dir.is_dir() {
+                if let Err(e) = fs::remove_dir_all(&dir) {
+                    problems.push(format!("cannot delete {}: {e}", dir.display()));
+                }
             }
         }
         if shared
@@ -314,7 +329,10 @@ pub fn check_in(
         .ok_or("Write your full name with letters only (dots and hyphens are allowed).")?;
     if !client_link::is_activity_id(&activity.id) || !client_link::is_extension(&activity.extension)
     {
-        return Err("The practical from the server is not valid. Tell your teacher.".into());
+        return Err(format!(
+            "The {} from the server is not valid. Tell your teacher.",
+            activity.kind.noun()
+        ));
     }
     let check_in = CheckIn {
         section: section.to_string(),
@@ -322,7 +340,7 @@ pub fn check_in(
         name,
         activity: activity.id.clone(),
     };
-    let dir = practical_dir(&args.files, &activity.id);
+    let dir = work_dir(&args.files, activity.kind, &activity.id);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let file = client_link::work_file_name(activity, &check_in);
     let target = dir.join(&file);
@@ -335,7 +353,7 @@ pub fn check_in(
             let source = start_file_path(args, activity)?;
             fs::copy(&source, &target).map_err(|e| {
                 format!(
-                    "cannot copy the practical file from {}: {e}",
+                    "cannot copy the starting file from {}: {e}",
                     source.display()
                 )
             })?;
@@ -343,6 +361,7 @@ pub fn check_in(
     }
     let work = LocalWork {
         check_in,
+        kind: activity.kind,
         file,
         submitted: false,
         submitted_at: String::new(),
@@ -373,7 +392,7 @@ pub fn submit(args: &Args, work: &mut LocalWork) -> Result<(), String> {
 
 /// Opens the student's file in its program.
 pub fn open_work(args: &Args, work: &LocalWork) -> Result<(), String> {
-    let path = practical_dir(&args.files, &work.check_in.activity).join(&work.file);
+    let path = work.dir(&args.files).join(&work.file);
     if !path.exists() {
         return Err(format!("{} is missing.", path.display()));
     }
@@ -441,7 +460,7 @@ mod tests {
         assert!(check_in(&args, &a, "9 A", 23, "d'souza").is_err());
         let mut work = check_in(&args, &a, "9 A", 23, " asha  verma").unwrap();
         assert_eq!(work.file, "Sheet 3_9 A_23_ASHA VERMA.ods");
-        let dir = practical_dir(&files, &a.id);
+        let dir = work_dir(&files, a.kind, &a.id);
         assert!(dir.join(&work.file).is_file());
         // After a restart the check-in is read back when the server names the practical.
         let mut shared = Shared::default();
@@ -456,10 +475,38 @@ mod tests {
         assert_eq!(report.file_state, FileState::Saved);
         assert!(!report.submitted);
         submit(&args, &mut work).unwrap();
-        shared.work = load_local(&files, &a.id);
+        shared.work = load_local(&files, &a);
         let report = build_report(&mut shared, &files);
         assert!(report.submitted);
         assert_eq!(report.file_state, FileState::Submitted);
+        fs::remove_dir_all(&files).unwrap();
+    }
+
+    #[test]
+    fn exam_work_goes_into_the_exam_folder() {
+        let files = temp("exam");
+        let args = Args {
+            server: "SERVER01".into(),
+            files: files.clone(),
+            port: PORT,
+        };
+        let mut a = activity("2026-12-15_090000_Practical-Exam");
+        a.kind = ActivityKind::Exam;
+        let work = check_in(&args, &a, "10 A", 4, "ravi").unwrap();
+        assert!(work_dir(&files, ActivityKind::Exam, &a.id)
+            .join(&work.file)
+            .is_file());
+        assert!(!work_dir(&files, ActivityKind::Practical, &a.id).exists());
+        let mut shared = Shared::default();
+        take_reply(
+            &mut shared,
+            &files,
+            Reply {
+                activity: Some(a),
+                ..Reply::default()
+            },
+        );
+        assert_eq!(shared.work.unwrap().kind, ActivityKind::Exam);
         fs::remove_dir_all(&files).unwrap();
     }
 
@@ -473,10 +520,12 @@ mod tests {
             cleanup: vec!["old_1".into(), "..".into()],
             ..Reply::default()
         };
-        fs::create_dir_all(practical_dir(&files, "old_1")).unwrap();
+        fs::create_dir_all(work_dir(&files, ActivityKind::Practical, "old_1")).unwrap();
+        fs::create_dir_all(work_dir(&files, ActivityKind::Exam, "old_1")).unwrap();
         take_reply(&mut shared, &files, reply.clone());
         assert!(shared.show);
-        assert!(!practical_dir(&files, "old_1").exists());
+        assert!(!work_dir(&files, ActivityKind::Practical, "old_1").exists());
+        assert!(!work_dir(&files, ActivityKind::Exam, "old_1").exists());
         shared.show = false;
         take_reply(&mut shared, &files, reply);
         assert!(!shared.show, "shown once per practical");

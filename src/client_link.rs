@@ -69,11 +69,38 @@ pub struct Report {
     pub submitted: bool,
 }
 
+/// A daily practical or an exam: the same steps, different folders and words.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ActivityKind {
+    #[default]
+    Practical,
+    Exam,
+}
+
+impl ActivityKind {
+    /// "practical" or "exam", for sentences.
+    pub fn noun(self) -> &'static str {
+        match self {
+            ActivityKind::Practical => "practical",
+            ActivityKind::Exam => "exam",
+        }
+    }
+
+    /// "Practical" or "Exam": the folder on the PC (`<StudentFiles>\<folder>\<id>`).
+    pub fn folder(self) -> &'static str {
+        match self {
+            ActivityKind::Practical => "Practical",
+            ActivityKind::Exam => "Exam",
+        }
+    }
+}
+
 /// A practical as Lab Client needs to know it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Activity {
     pub id: String,
+    pub kind: ActivityKind,
     pub title: String,
     /// The file to copy from `\\<server>\Software\Practicals\<id>\`, or empty for a blank file.
     pub start_file: String,
@@ -165,7 +192,7 @@ pub fn work_file_name(activity: &Activity, check_in: &CheckIn) -> String {
     format!(
         "{}_{}_{}_{}.{}",
         if title.is_empty() {
-            "Practical"
+            activity.kind.folder()
         } else {
             &title
         },

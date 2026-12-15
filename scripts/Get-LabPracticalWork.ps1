@@ -10,6 +10,8 @@
     files (.~lock...#) are left out. For the PCs named in -Final it also reports whether the
     file was still open in its program (so the copy may miss the last changes).
     The collected folder is readable by administrators only.
+    With -Kind Exam the PC folder is <StudentFiles>\Exam\<Id> and <Folder> must be under
+    <drive>\Exams; -Manifest then writes <Folder>\collected.csv (size, time, SHA-256 per file).
     Prints one line per PC for Lab Manager:
       LABCOLLECT:{"Pc":"LAB-07","Ok":true,"Files":1,"Open":false,"Error":""}
     A PC that is off or does not answer gets "Ok":false with the reason; the script itself
@@ -23,21 +25,25 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$Id,
     [Parameter(Mandatory)][string]$Folder,
     [Parameter(Mandatory)][string[]]$Seat,
-    [string[]]$Final = @()
+    [string[]]$Final = @(),
+    # Exam: the PC folder is <StudentFiles>\Exam\<Id> and the work goes under <drive>\Exams.
+    [ValidateSet('Practical', 'Exam')][string]$Kind = 'Practical',
+    # Write <Folder>\collected.csv: every collected file with its size, time and SHA-256.
+    [switch]$Manifest
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'LabCommon.ps1')
 $Lab = Get-LabConfig
 
 $drive = Split-Path -Qualifier ([string]$Lab.SoftwareRoot)
-$workRoot = Join-Path $drive 'LabWork'
+if ($Kind -eq 'Exam') { $workRoot = Join-Path $drive 'Exams' } else { $workRoot = Join-Path $drive 'LabWork' }
 $null = Assert-LabInFolder -Path $Folder -Folder $workRoot
 if (-not (Test-Path -LiteralPath $workRoot)) {
     $null = New-Item -ItemType Directory -Path $workRoot -Force
     Set-LabAdminOnlyAcl -Path $workRoot
 }
 $null = New-Item -ItemType Directory -Path $Folder -Force
-$remoteFolder = Join-Path (Join-Path ([string]$Lab.StudentFiles) 'Practical') $Id
+$remoteFolder = Join-Path (Join-Path ([string]$Lab.StudentFiles) $Kind) $Id
 
 # Runs on the PC: the files to copy, and whether one of them is still open in its program.
 $inspect = {
@@ -81,7 +87,7 @@ foreach ($entry in $Seat) {
         $session = New-PSSession -ComputerName $pc
         $found = Invoke-Command -Session $session -ScriptBlock $inspect -ArgumentList $remoteFolder
         if (-not $found.Exists) {
-            Write-Collected -Pc $pc -Ok $false -Files 0 -Open $false -Problem 'no practical folder on this PC (nobody started the practical there)'
+            Write-Collected -Pc $pc -Ok $false -Files 0 -Open $false -Problem ('no {0} folder on this PC (nobody checked in there)' -f $Kind.ToLower())
             continue
         }
         $null = New-Item -ItemType Directory -Path $destination -Force
@@ -98,4 +104,21 @@ foreach ($entry in $Seat) {
     finally {
         if ($session) { Remove-PSSession -Session $session }
     }
+}
+
+if ($Manifest) {
+    # Proof of what was collected: a file changed later no longer matches its hash.
+    $csv = Join-Path $Folder 'collected.csv'
+    $rows = @(Get-ChildItem -LiteralPath $Folder -Recurse -File | Where-Object { $_.FullName -ne $csv } |
+            Sort-Object FullName | ForEach-Object {
+                [pscustomobject]@{
+                    Seat     = Split-Path -Leaf (Split-Path -Parent $_.FullName)
+                    File     = $_.Name
+                    Bytes    = $_.Length
+                    Modified = $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss', [cultureinfo]::InvariantCulture)
+                    SHA256   = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+                }
+            })
+    $rows | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8
+    Write-Host ('{0}: {1} file(s) listed with their SHA-256.' -f $csv, $rows.Count)
 }

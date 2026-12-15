@@ -2218,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "lab-client"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "lab-manager"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "age",
  "base64 0.22.1",
