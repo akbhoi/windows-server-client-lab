@@ -94,7 +94,7 @@ pub fn shortcut_task(start_menu: bool) -> PendingTask {
     } else {
         "@([Environment]::GetFolderPath('Desktop'))"
     };
-    let body = format!(
+    let mut body = format!(
         "$target = {target}\n\
          $shell = New-Object -ComObject WScript.Shell\n\
          foreach ($folder in {folders}) {{\n\
@@ -109,6 +109,10 @@ pub fn shortcut_task(start_menu: bool) -> PendingTask {
         target = ps_quote(&target.to_string_lossy()),
         name = ps_quote(SHORTCUT),
     );
+    if start_menu {
+        body.push('\n');
+        body.push_str(&service_body(&target));
+    }
     PendingTask {
         kind: TaskKind::Generic,
         title: if start_menu {
@@ -121,6 +125,32 @@ pub fn shortcut_task(start_menu: bool) -> PendingTask {
         after: start_menu.then_some(After::ShortcutsCreated),
         setup_step: None,
     }
+}
+
+/// Registers (or points at `target`) and starts the background service "LabManager", the
+/// same as the setup program does. PowerShell 5.1's Set-Service cannot change the program
+/// path, so an existing service is changed through CIM.
+fn service_body(target: &Path) -> String {
+    format!(
+        "$bin = '\"{{0}}\" --service' -f {target}\n\
+         $existing = @(Get-CimInstance -ClassName Win32_Service | Where-Object {{ $_.Name -eq {name} }})\n\
+         if ($existing.Count -eq 0) {{\n\
+         \x20   $null = New-Service -Name {name} -BinaryPathName $bin -DisplayName {display} \
+         -Description 'Runs the scheduled Lab Manager jobs, such as the monthly Windows updates.' \
+         -StartupType Automatic\n\
+         \x20   Write-Output 'Lab Manager service installed.'\n\
+         }} elseif ($existing[0].PathName -ne $bin -or $existing[0].StartMode -ne 'Auto') {{\n\
+         \x20   $result = Invoke-CimMethod -InputObject $existing[0] -MethodName Change \
+         -Arguments @{{ PathName = $bin; StartMode = 'Automatic' }}\n\
+         \x20   if ($result.ReturnValue -ne 0) {{ throw ('The Lab Manager service could not be changed (code {{0}}).' -f $result.ReturnValue) }}\n\
+         \x20   Write-Output 'Lab Manager service now runs the installed copy.'\n\
+         }}\n\
+         Start-Service -Name {name}\n\
+         Write-Output 'Lab Manager service running.'",
+        target = ps_quote(&target.to_string_lossy()),
+        name = ps_quote(crate::service::SERVICE_NAME),
+        display = ps_quote(crate::service::SERVICE_DISPLAY_NAME),
+    )
 }
 
 #[cfg(test)]
@@ -163,5 +193,9 @@ mod tests {
         assert!(task.body.contains("'Lab Manager.lnk'"));
         assert_eq!(task.after, Some(After::ShortcutsCreated));
         assert!(!shortcut_task(false).body.contains("CommonPrograms"));
+        // Installing also sets up the background service; the per-user shortcut does not.
+        assert!(task.body.contains("New-Service -Name 'LabManager'"));
+        assert!(task.body.contains("$bin = '\"{0}\" --service' -f '"));
+        assert!(!shortcut_task(false).body.contains("New-Service"));
     }
 }

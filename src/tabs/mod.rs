@@ -6,8 +6,9 @@ mod programs;
 mod settings;
 mod setup;
 mod software;
+mod updates;
 
-pub use maintenance::{maintenance, MaintenancePage, UpdateRestart};
+pub use maintenance::maintenance;
 pub use pcs::{pcs, pcs_action_targets, PcFilter, PcsPage};
 pub use programs::programs;
 pub(crate) use programs::programs_changes;
@@ -19,6 +20,7 @@ pub use setup::{join_command, step, step_title, STEP_COUNT};
 pub(crate) use setup::{office, rapid_typing, rapid_typing_stage, RapidTypingStage};
 pub(crate) use software::save_software;
 pub use software::software;
+pub use updates::{updates, UpdateRestart, UpdatesPage};
 
 use crate::config::LabConfig;
 use crate::runner::{ps_quote, LineKind, TaskKind};

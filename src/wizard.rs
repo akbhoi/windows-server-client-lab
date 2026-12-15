@@ -1134,6 +1134,16 @@ fn run_install(app: &mut LabApp) {
             Some("The settings could not be saved: see the output below.".into());
         return;
     }
+    // The installed service runs the installed exe: stop it so the exe can be replaced.
+    // The install task below starts it again.
+    match crate::service::stop_installed() {
+        Ok(true) => app.note(
+            LineKind::Info,
+            "Lab Manager service stopped for the update.",
+        ),
+        Ok(false) => {}
+        Err(err) => app.note(LineKind::Warning, format!("Install: {err}")),
+    }
     match install::copy_exe() {
         Ok(done) => app.note(LineKind::Success, done),
         Err(err) => {

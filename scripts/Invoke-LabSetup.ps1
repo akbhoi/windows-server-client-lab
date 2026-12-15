@@ -596,6 +596,72 @@ function Set-LabFirewall {
     Write-Host ('Firewall: on and enforced; allowed in from the server: WinRM, ping, Veyon (port {0}); between lab PCs: update sharing (7680).' -f $veyonPort)
 }
 
+# The Lab Manager service runs on the server as SYSTEM and so reaches the PCs as the server's
+# computer account. This group holds only that account and is added to every lab PC's local
+# Administrators, so the service can start the scheduled updates without anybody signed in.
+$ServerGroup = 'Lab Manager Servers'
+
+function Set-LabServerGroup {
+    param(
+        [Parameter(Mandatory)][string]$UsersOu,
+        [Parameter(Mandatory)]$Gpo,
+        [Parameter(Mandatory)][string]$Fqdn
+    )
+    if (@(Get-ADGroup -Filter ('Name -eq "{0}"' -f $ServerGroup)).Count -eq 0) {
+        New-ADGroup -Name $ServerGroup -GroupScope Global -Path $UsersOu `
+            -Description 'The lab server, so the Lab Manager service may manage the lab PCs.'
+        Write-Host ('Group {0} created.' -f $ServerGroup)
+    }
+    $server = Get-ADComputer -Identity $env:COMPUTERNAME
+    $members = @(Get-ADGroupMember -Identity $ServerGroup | ForEach-Object { $_.SID.Value })
+    if ($members -notcontains $server.SID.Value) {
+        Add-ADGroupMember -Identity $ServerGroup -Members $server
+        # The service's Kerberos tickets still lack the new group: drop the ones of SYSTEM
+        # (logon session 0x3e7) so the next connection to a PC gets a fresh one.
+        $null = Invoke-LabNative -Path 'klist.exe' -Arguments @('-li', '0x3e7', 'purge')
+        Write-Host ('{0} added to {1}.' -f $env:COMPUTERNAME, $ServerGroup)
+    }
+
+    # Restricted Groups, "This group is a member of": Administrators. It only adds the group and
+    # never removes other members of Administrators on the PC.
+    $sid = (Get-ADGroup -Identity $ServerGroup).SID.Value
+    $line = '*{0}__Memberof = *S-1-5-32-544' -f $sid
+    $folder = '\\{0}\SYSVOL\{0}\Policies\{{{1}}}\Machine\Microsoft\Windows NT\SecEdit' -f $Fqdn, $Gpo.Id.ToString().ToUpper()
+    $inf = Join-Path $folder 'GptTmpl.inf'
+    $lines = @()
+    if (Test-Path -LiteralPath $inf) { $lines = @(Get-Content -LiteralPath $inf -Encoding Unicode) }
+    $securityCse = '[{827D319E-6EAC-11D2-A4EA-00C04F79F83A}{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}]'
+    $gpoAd = Get-ADObject -Identity ('CN={{{0}}},CN=Policies,CN=System,{1}' -f $Gpo.Id, (Get-ADDomain).DistinguishedName) -Properties gPCMachineExtensionNames
+    $cseMissing = -not ([string]$gpoAd.gPCMachineExtensionNames).Contains($securityCse)
+    $present = @($lines | Where-Object { $_.Trim() -eq $line }).Count -gt 0
+    if ($present -and -not $cseMissing) {
+        Write-Host ('Lab PCs: {0} is already in Administrators.' -f $ServerGroup)
+        return
+    }
+    if (-not $present) {
+        if ($lines.Count -eq 0) {
+            $lines = @('[Unicode]', 'Unicode=yes', '[Version]', 'signature="$CHICAGO$"', 'Revision=1')
+        }
+        $section = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim() -eq '[Group Membership]') { $section = $i; break } }
+        if ($section -lt 0) {
+            $lines += '[Group Membership]'
+            $lines += $line
+        }
+        else {
+            $before = @($lines[0..$section])
+            $after = @()
+            if ($section + 1 -lt $lines.Count) { $after = @($lines[($section + 1)..($lines.Count - 1)]) }
+            $lines = $before + $line + $after
+        }
+    }
+    $null = New-Item -ItemType Directory -Path $folder -Force
+    # Raise the version first: an extra raise is harmless, a missed one would hide the change.
+    Step-GpoVersion -Id $Gpo.Id -AddMachineExtension $securityCse
+    Set-Content -LiteralPath $inf -Value $lines -Encoding Unicode
+    Write-Host ('Lab PCs: {0} added to Administrators (from the next policy refresh).' -f $ServerGroup)
+}
+
 function Invoke-GroupPolicy {
     Import-Module GroupPolicy, ActiveDirectory
     $domain = Get-ADDomain
@@ -623,7 +689,7 @@ function Invoke-GroupPolicy {
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate\AU' 'AUOptions' DWord 2
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'SetUpdateNotificationLevel' DWord 1
     Set-LabPolicy $c 'HKLM\Software\Policies\Microsoft\Windows\WindowsUpdate' 'UpdateNotificationLevel' DWord 2
-    # Updates are started from Lab Manager (Maintenance page) while the web filter is off. Windows
+    # Updates are started from Lab Manager (Updates page, by hand or by the monthly schedule). Windows
     # never restarts on its own while the student is signed in, keeps 7:00-18:00 free, and gets a
     # new Windows version only when it is a year old. Delivery Optimization in LAN mode: a PC that
     # has downloaded an update passes it on to the other lab PCs (firewall rule below).
@@ -675,6 +741,7 @@ function Invoke-GroupPolicy {
 
     Set-LabComputerSecurity -Gpo $c
     Set-LabFirewall -Store ('{0}\Lab - Computer Settings' -f $fqdn)
+    Set-LabServerGroup -UsersOu ('OU=Lab-Users,OU=Lab,{0}' -f $dn) -Gpo $c -Fqdn $fqdn
     Write-Host 'Lab - Computer Settings: done.'
 
     # --- Lab - Student Restrictions -----------------------------------------------------

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Lab Manager .msi: installs into C:\Program Files\Lab Manager
-    lab-manager.exe
+    lab-manager.exe  (also registered as the service "LabManager", see ServiceInstall)
     Scripts\*.ps1   the PowerShell scripts (Lab Manager itself runs the copies built into the exe)
     Config\*        the default lists
     Docs\           the setup guide (PDF and Word) and the release notes
@@ -40,6 +40,15 @@
            lab-manager.exe, also one without a version copied there by "Install Lab Manager". -->
       <Component>
         <File Id="LabManagerExe" Source="$(ExeSource)" Name="lab-manager.exe" KeyPath="yes" />
+        <!-- The background service: the same exe with the service switch, as SYSTEM, started with
+             Windows. It runs the monthly updates. A service of the same name made earlier by
+             "Install Lab Manager" is removed first (Remove="both"), then made again here. -->
+        <ServiceInstall Id="LabManagerService" Name="LabManager" DisplayName="Lab Manager"
+                        Description="Runs the scheduled Lab Manager jobs, such as the monthly Windows updates."
+                        Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
+                        Arguments="--service" Vital="yes" />
+        <ServiceControl Id="LabManagerServiceControl" Name="LabManager" Start="install"
+                        Stop="both" Remove="both" Wait="yes" />
       </Component>
       <Files Directory="ScriptsFolder" Include="$(RepoRoot)scripts\*.ps1" />
       <Files Directory="ConfigFolder" Include="$(RepoRoot)config\*" />
@@ -71,6 +80,16 @@
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
+
+    <!-- Lab Manager itself makes the "Lab Manager window" sign-in task (Settings page).
+         Removing Lab Manager removes the task too; an upgrade keeps it. -->
+    <CustomAction Id="RemoveSignInTask" Directory="INSTALLFOLDER"
+                  ExeCommand='"[SystemFolder]schtasks.exe" /Delete /TN "Lab Manager window" /F'
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveSignInTask" Before="RemoveFiles"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+    </InstallExecuteSequence>
 
     <Feature Id="Main" Title="Lab Manager">
       <ComponentGroupRef Id="ProgramFiles" />

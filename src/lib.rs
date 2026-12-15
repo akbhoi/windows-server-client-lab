@@ -15,8 +15,11 @@ pub mod installers;
 pub mod kit;
 pub mod printers;
 pub mod runner;
+pub mod schedule;
+pub mod service;
 pub mod tabs;
 pub mod theme;
+pub mod tray;
 pub mod validate;
 pub mod wallpaper;
 pub mod websites;
@@ -40,6 +43,7 @@ pub enum Tab {
     Wallpaper,
     Printers,
     CustomScripts,
+    Updates,
     Maintenance,
     Backup,
     Settings,
@@ -59,6 +63,7 @@ impl Tab {
                 Tab::Wallpaper,
                 Tab::Printers,
                 Tab::CustomScripts,
+                Tab::Updates,
                 Tab::Maintenance,
                 Tab::Backup,
             ],
@@ -74,6 +79,7 @@ impl Tab {
             Tab::Wallpaper => theme::icon::WALLPAPER,
             Tab::Printers => theme::icon::PRINTERS,
             Tab::CustomScripts => theme::icon::CUSTOM_SCRIPTS,
+            Tab::Updates => theme::icon::UPDATES,
             Tab::Maintenance => theme::icon::MAINTENANCE,
             Tab::Backup => theme::icon::BACKUP,
             Tab::Settings => theme::icon::SETTINGS,
@@ -89,6 +95,7 @@ impl Tab {
             Tab::Wallpaper => "Wallpaper",
             Tab::Printers => "Printers",
             Tab::CustomScripts => "Custom scripts",
+            Tab::Updates => "Updates",
             Tab::Maintenance => "Maintenance",
             Tab::Backup => "Backup",
             Tab::Settings => "Settings",
@@ -131,6 +138,8 @@ pub enum After {
     BackupGathered,
     /// A backup was restored: read the settings again (the folder is deleted either way).
     Restored,
+    /// The sign-in task was made (true) or removed (false).
+    SignInTask(bool),
 }
 
 /// A short result shown in the corner of the window: errors until closed, other results
@@ -284,8 +293,13 @@ pub struct LabApp {
     pub pcs: Vec<PcStatus>,
     pub pc_selected: BTreeSet<String>,
     pub pcs_page: tabs::PcsPage,
-    pub maintenance: tabs::MaintenancePage,
+    pub updates: tabs::UpdatesPage,
     pub backup: backup_page::BackupPage,
+    /// The notification-area icon (Windows; `None` elsewhere or when it could not be added).
+    background: Option<tray::Background>,
+    pub window_prefs: tray::WindowPrefs,
+    /// Started by the sign-in task: hide the window once it has drawn its first frames.
+    hide_after_start: bool,
     pub log_view: Option<(String, String)>,
 
     pub secrets: Secrets,
@@ -323,6 +337,7 @@ impl LabApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::install(&cc.egui_ctx);
         let mut runner = Runner::default();
+        runner.task_lock = Some(service::lock_path());
         let (cfg, existed) = match LabConfig::load_or_default() {
             Ok(result) => result,
             Err(err) => {
@@ -366,6 +381,26 @@ impl LabApp {
             LineKind::Info,
             "Lab Manager started. Output of every task appears here.",
         );
+        match tray::WindowPrefs::load() {
+            Ok(prefs) => app.window_prefs = prefs,
+            Err(err) => app.runner.note(
+                LineKind::Warning,
+                format!("Window settings not read ({err}); using the defaults."),
+            ),
+        }
+        let hidden = tray::started_hidden();
+        if cfg!(windows) && (app.window_prefs.keep_in_tray || hidden) {
+            match tray::Background::new(cc) {
+                Ok(background) => {
+                    app.background = Some(background);
+                    app.hide_after_start = hidden;
+                }
+                Err(err) => app.runner.note(
+                    LineKind::Warning,
+                    format!("No Lab Manager icon in the notification area: {err}"),
+                ),
+            }
+        }
         if let Some(render) = &cc.wgpu_render_state {
             let info = render.adapter.get_info();
             let graphics = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
@@ -450,8 +485,11 @@ impl LabApp {
             pcs: Vec::new(),
             pc_selected: BTreeSet::new(),
             pcs_page: tabs::PcsPage::default(),
-            maintenance: tabs::MaintenancePage::default(),
+            updates: tabs::UpdatesPage::default(),
             backup: backup_page::BackupPage::default(),
+            background: None,
+            window_prefs: tray::WindowPrefs::default(),
+            hide_after_start: false,
             log_view: None,
             secrets: Secrets::default(),
             mysql_installer,
@@ -495,6 +533,50 @@ impl LabApp {
         // Each admin who opens the installed app gets the desktop shortcut.
         if install::desktop_shortcut_missing() {
             self.start(install::shortcut_task(false));
+        } else if cfg!(windows)
+            && install::is_installed()
+            && self
+                .window_prefs
+                .sign_in_task_outdated(&install::target_exe())
+        {
+            // Only for the installed copy: a copy in Downloads should not start at sign-in.
+            self.apply_sign_in_choice();
+        }
+    }
+
+    /// Makes or removes the sign-in task to match `window_prefs.start_at_sign_in`.
+    pub fn apply_sign_in_choice(&mut self) {
+        let on = self.window_prefs.start_at_sign_in;
+        let mut task = tray::sign_in_task(&install::target_exe(), on);
+        task.after = Some(After::SignInTask(on));
+        self.start(task);
+    }
+
+    pub fn save_window_prefs(&mut self) {
+        if let Err(err) = self.window_prefs.save() {
+            self.note(
+                LineKind::Error,
+                format!("Could not save the window settings: {err}"),
+            );
+        }
+    }
+
+    /// Closing the window hides it while the notification-area icon is there, unless the
+    /// icon's "Quit" was chosen. Started at sign-in, the window hides after its first frames.
+    fn handle_window_close(&mut self, ctx: &egui::Context) {
+        let Some(background) = &self.background else {
+            return;
+        };
+        if self.hide_after_start && self.frames > 2 {
+            self.hide_after_start = false;
+            background.hide();
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.window_prefs.keep_in_tray
+            && !background.quitting()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            background.hide();
         }
     }
 
@@ -972,6 +1054,14 @@ impl LabApp {
                 self.progress.rapid_typing_protected = file_stamp(&self.cfg.rapid_typing_exe());
                 self.save_progress();
             }
+            Some(After::SignInTask(on)) => {
+                self.window_prefs.sign_in_task_for = if on {
+                    install::target_exe().to_string_lossy().into_owned()
+                } else {
+                    String::new()
+                };
+                self.save_window_prefs();
+            }
             Some(
                 After::FilterOffForUpdates
                 | After::ReloadCustomScripts
@@ -1128,6 +1218,36 @@ impl LabApp {
             self.switch_tab(Tab::Websites);
         }
         ui.add_space(theme::space::XS);
+        let service_running = self.updates.service_running();
+        let service_clicked = ui
+            .horizontal(|ui| {
+                ui.add_space(theme::space::S);
+                let (dot, text) = if service_running {
+                    (theme::GREEN, "Service: running")
+                } else {
+                    (theme::MUTED, "Service: not running")
+                };
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 3.5, dot);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(text)
+                            .size(theme::text::SMALL)
+                            .color(theme::MUTED),
+                    )
+                    .sense(egui::Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(
+                    "The Lab Manager service runs the monthly updates on its own. Open the \
+                     Updates page",
+                )
+                .clicked()
+            })
+            .inner;
+        if service_clicked {
+            self.switch_tab(Tab::Updates);
+        }
         ui.horizontal(|ui| {
             ui.add_space(theme::space::S);
             ui.label(
@@ -1621,6 +1741,8 @@ impl LabApp {
 
 impl eframe::App for LabApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_window_close(&ctx);
         self.render_ui(ui, frame.info().cpu_usage);
     }
 }
@@ -1687,6 +1809,7 @@ impl LabApp {
             Tab::Wallpaper => wallpaper::page(self, ui),
             Tab::Printers => printers::page(self, ui),
             Tab::CustomScripts => custom_scripts::page(self, ui),
+            Tab::Updates => tabs::updates(self, ui),
             Tab::Maintenance => tabs::maintenance(self, ui),
             Tab::Backup => backup_page::page(self, ui),
             Tab::Settings => tabs::settings(self, ui),
@@ -1769,6 +1892,16 @@ pub fn run() -> eframe::Result {
         ));
         default_hook(info);
     }));
+    // One window per user: a second start brings the first window back and ends.
+    let _instance = match tray::claim() {
+        Ok(Some(instance)) => Some(instance),
+        Ok(None) => return Ok(()),
+        Err(err) => {
+            // Without the check Lab Manager still works; two windows could then run.
+            eprintln!("single-instance check failed: {err}");
+            None
+        }
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Lab Manager")

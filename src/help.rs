@@ -20,7 +20,7 @@ fn install_dir() -> Option<PathBuf> {
 }
 
 /// Everyday questions: (question, answer, page that does it).
-fn how_to(software_root: &str) -> [(&'static str, String, Option<Tab>); 8] {
+fn how_to(software_root: &str) -> [(&'static str, String, Option<Tab>); 9] {
     [
         (
             "Update a program on the PCs",
@@ -60,6 +60,14 @@ fn how_to(software_root: &str) -> [(&'static str, String, Option<Tab>); 8] {
              run it once on the PCs that are switched on."
                 .into(),
             Some(Tab::CustomScripts),
+        ),
+        (
+            "Install Windows updates every month",
+            "Updates page: tick \"Start Windows updates by themselves once a month\", choose the \
+             day and time and save. The Lab Manager service starts them, also when nobody is \
+             signed in."
+                .into(),
+            Some(Tab::Updates),
         ),
         (
             "Add or replace a lab PC",
