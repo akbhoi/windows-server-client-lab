@@ -459,7 +459,11 @@ fn open_with(program: &str, path: &Path) -> Result<(), String> {
     let verb = wide("open".as_ref());
     let file = wide(program.as_ref());
     // The file names never contain quotes (`tidy_name`, `is_activity_id`), so quoting is enough.
-    let parameters = wide(format!("\"{}\"", path.display()).as_ref());
+    // Built as an OsString, so the path reaches ShellExecuteW without a lossy conversion.
+    let mut quoted = std::ffi::OsString::from("\"");
+    quoted.push(path.as_os_str());
+    quoted.push("\"");
+    let parameters = wide(&quoted);
     // SAFETY: every pointer is a NUL-terminated UTF-16 string that lives until the call returns.
     let result = unsafe {
         ShellExecuteW(

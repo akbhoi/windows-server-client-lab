@@ -337,11 +337,10 @@ impl History {
             .conn
             .prepare(
                 "SELECT p.id, p.kind, p.title, p.session, p.started, p.closed_at, p.folder, \
-                 (SELECT COUNT(*) FROM seats s WHERE s.practical_id = p.id AND s.name IS NOT NULL), \
-                 (SELECT COUNT(*) FROM seats s WHERE s.practical_id = p.id AND s.submitted_at IS NOT NULL), \
-                 (SELECT COUNT(*) FROM seats s WHERE s.practical_id = p.id AND s.collected_at IS NOT NULL) \
-                 FROM practicals p WHERE p.kind = ?1 AND p.closed_at IS NOT NULL \
-                 ORDER BY p.started DESC, p.id DESC LIMIT ?2",
+                 COUNT(s.name), COUNT(s.submitted_at), COUNT(s.collected_at) \
+                 FROM practicals p LEFT JOIN seats s ON s.practical_id = p.id \
+                 WHERE p.kind = ?1 AND p.closed_at IS NOT NULL \
+                 GROUP BY p.id ORDER BY p.started DESC, p.id DESC LIMIT ?2",
             )
             .map_err(&err)?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);

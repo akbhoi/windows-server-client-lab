@@ -210,9 +210,13 @@ fn settings_students_card(app: &mut LabApp, ui: &mut Ui) {
                     let text = t.new_sections.entry(class.clone()).or_default();
                     ui.add(theme::field(text, 60.0).hint_text("B"));
                     if theme::button(ui, !text.trim().is_empty(), "Add section") {
-                        let section = std::mem::take(text);
-                        t.students_error =
-                            students::add_section(&mut c.sections, &class, &section).err();
+                        match students::add_section(&mut c.sections, &class, text) {
+                            Ok(_) => {
+                                text.clear();
+                                t.students_error = None;
+                            }
+                            Err(e) => t.students_error = Some(e),
+                        }
                     }
                     if theme::button(ui, true, "Remove class") {
                         students::remove_class(&mut c.sections, &mut c.class_sizes, &class);
