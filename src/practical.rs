@@ -143,6 +143,7 @@ pub fn parse_seat_plan(
     text: &str,
     pcs: &[String],
     sections: &[String],
+    class_sizes: &BTreeMap<String, u8>,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut plan = BTreeMap::new();
     for (n, raw) in text.lines().enumerate() {
@@ -175,15 +176,18 @@ pub fn parse_seat_plan(
             .find(|s| s.eq_ignore_ascii_case(section))
             .ok_or_else(|| {
                 format!(
-                    "Seat plan line {}: class {section} is not in Settings, Classes for practicals",
+                    "Seat plan line {}: class {section} is not in Settings, Students",
                     n + 1
                 )
             })?;
-        let roll: u8 = roll
-            .parse()
-            .ok()
-            .filter(|r| (1..=client_link::MAX_ROLL).contains(r))
-            .ok_or_else(bad)?;
+        let roll: u8 = roll.parse().map_err(|_| bad())?;
+        let students = client_link::roll_count(class_sizes, section);
+        if !(1..=students).contains(&roll) {
+            return Err(format!(
+                "Seat plan line {}: {section} has roll numbers 1 to {students} (Settings, Students)",
+                n + 1
+            ));
+        }
         if plan
             .insert(pc.clone(), format!("{section}-{roll}"))
             .is_some()
@@ -453,14 +457,26 @@ mod tests {
             "# seat plan\nlab-01 = 9 a-23\nLAB-02,10 B,4\n",
             &pcs,
             &sections,
+            &BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(plan["LAB-01"], "9 A-23");
         assert_eq!(plan["LAB-02"], "10 B-4");
-        assert!(parse_seat_plan("LAB-09 = 9 A-1", &pcs, &sections).is_err());
-        assert!(parse_seat_plan("LAB-01 = 8 C-1", &pcs, &sections).is_err());
-        assert!(parse_seat_plan("LAB-01 = 9 A-99", &pcs, &sections).is_err());
-        assert!(parse_seat_plan("LAB-01 = 9 A-1\nLAB-01 = 9 A-2", &pcs, &sections).is_err());
+        assert!(parse_seat_plan("LAB-09 = 9 A-1", &pcs, &sections, &BTreeMap::new()).is_err());
+        assert!(parse_seat_plan("LAB-01 = 8 C-1", &pcs, &sections, &BTreeMap::new()).is_err());
+        assert!(parse_seat_plan("LAB-01 = 9 A-99", &pcs, &sections, &BTreeMap::new()).is_err());
+        assert!(parse_seat_plan(
+            "LAB-01 = 9 A-1\nLAB-01 = 9 A-2",
+            &pcs,
+            &sections,
+            &BTreeMap::new()
+        )
+        .is_err());
+        let sizes = BTreeMap::from([("9 A".to_string(), 30u8)]);
+        assert!(parse_seat_plan("LAB-01 = 9 A-30", &pcs, &sections, &sizes).is_ok());
+        assert!(parse_seat_plan("LAB-01 = 9 A-31", &pcs, &sections, &sizes)
+            .unwrap_err()
+            .contains("1 to 30"));
         def.seat_plan = plan;
         let asha = CheckIn {
             section: "9 A".into(),

@@ -2,8 +2,9 @@
 //! file state for the running practical, and collects the work over WinRM when a student
 //! submits and when the practical ends.
 
-use crate::client_link::{self, FileState, Reply, Report, MAX_BODY, MAX_ROLL, PORT, REPORT_PATH};
+use crate::client_link::{self, FileState, Reply, Report, MAX_BODY, PORT, REPORT_PATH};
 use crate::config::LabConfig;
+use crate::history::History;
 use crate::practical::{self, PracticalDef, PracticalStatus};
 use crate::runner::ps_quote;
 use crate::service::{self, note};
@@ -57,6 +58,8 @@ pub struct Hub {
     tried: BTreeMap<String, NaiveDateTime>,
     /// When the last round of exam safety copies was queued.
     last_safety: Option<NaiveDateTime>,
+    /// The practical records (`practicals.db`), when they could be opened.
+    history: Option<History>,
 }
 
 impl Hub {
@@ -72,9 +75,28 @@ impl Hub {
             pending: BTreeMap::new(),
             tried: BTreeMap::new(),
             last_safety: None,
+            history: None,
         };
         hub.map_addresses();
         hub
+    }
+
+    /// Keeps the practical records in `history` from now on.
+    pub fn with_history(mut self, history: History) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    /// Saves the running practical and its seats in the records, and closes the others.
+    fn save_records(&mut self, now: NaiveDateTime) -> Result<(), String> {
+        let Some(history) = &mut self.history else {
+            return Ok(());
+        };
+        let running = self.def.as_ref().filter(|d| d.id == self.status.id);
+        if let Some(def) = running {
+            history.record(def, &self.status, now)?;
+        }
+        history.close_others(running.map_or("", |d| d.id.as_str()), now)
     }
 
     fn map_addresses(&mut self) {
@@ -99,6 +121,7 @@ impl Hub {
                     .to_string_lossy()
                     .into_owned();
                 self.status.switch_to(&d.id, folder);
+                self.resume_from_records(&d.title);
                 self.pending.clear();
                 self.tried.clear();
                 self.last_safety = None;
@@ -134,6 +157,31 @@ impl Hub {
         self.def = def;
     }
 
+    /// A practical that is already in the records (its status file was lost, or the service
+    /// was restarted before it saved one) carries on with the seats saved there.
+    fn resume_from_records(&mut self, title: &str) {
+        let Some(history) = &self.history else {
+            return;
+        };
+        match history.open_seats(&self.status.id) {
+            Ok(Some(saved)) => {
+                note(&format!(
+                    "\"{title}\": {} seat(s) taken back from the practical records.",
+                    saved.seats.len()
+                ));
+                self.status.seats = saved.seats;
+                self.status.end_collected = saved.end_collected;
+                if !saved.folder.is_empty() {
+                    self.status.folder = saved.folder;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => note(&format!(
+                "\"{title}\": the practical records were not read: {e}"
+            )),
+        }
+    }
+
     fn taking_part(&self, def: &PracticalDef) -> Vec<String> {
         self.cfg
             .pc_names()
@@ -149,6 +197,7 @@ impl Hub {
             pc: pc.clone(),
             server: self.cfg.server_name.clone(),
             sections: self.cfg.sections.clone(),
+            class_sizes: self.cfg.class_sizes.clone(),
             activity: None,
             cleanup: self.status.past.clone(),
         };
@@ -197,7 +246,7 @@ impl Hub {
 
     fn check_in_is_valid(&self, c: &client_link::CheckIn) -> bool {
         self.cfg.sections.iter().any(|s| s == &c.section)
-            && (1..=MAX_ROLL).contains(&c.roll)
+            && (1..=self.cfg.roll_count(&c.section)).contains(&c.roll)
             && client_link::tidy_name(&c.name).as_deref() == Some(c.name.as_str())
             && client_link::is_activity_id(&c.activity)
     }
@@ -352,7 +401,15 @@ pub fn start(stop: Arc<AtomicBool>) -> Result<Vec<JoinHandle<()>>, String> {
             note(&format!("Lab Client: the firewall rule was not set: {e}"));
         }
     }
-    let hub = Arc::new(Mutex::new(Hub::new(cfg, status)));
+    let mut hub = Hub::new(cfg, status);
+    match History::open_default() {
+        Ok(history) => hub = hub.with_history(history),
+        Err(e) => note(&format!(
+            "The practical records were not opened ({e}); practicals still run, but the list \
+             of past ones is not kept."
+        )),
+    }
+    let hub = Arc::new(Mutex::new(hub));
     let server = tiny_http::Server::http(("0.0.0.0", PORT))
         .map_err(|e| format!("cannot listen on port {PORT}: {e}"))?;
     note(&format!("Listening for Lab Client on port {PORT}."));
@@ -449,6 +506,7 @@ fn work_once(hub: &Arc<Mutex<Hub>>, config_read: &mut Instant) -> Result<(), Str
         hub.status.updated = Some(now);
         hub.status.save()?;
         hub.dirty = false;
+        hub.save_records(now)?;
     }
     Ok(())
 }
@@ -701,5 +759,62 @@ mod tests {
         let reply = hub.report(ip(101), &Report::default(), at(12, 1)).unwrap();
         assert_eq!(reply.cleanup, vec!["p1".to_string()]);
         assert!(reply.activity.is_none());
+    }
+
+    #[test]
+    fn roll_numbers_follow_the_class_size() {
+        let mut hub = hub();
+        hub.cfg.class_sizes.insert("9 A".into(), 20);
+        hub.report(ip(101), &report("ASHA VERMA", false), at(10, 45));
+        assert!(
+            hub.status.seats["LAB-01"].check_in.is_none(),
+            "roll 23 of 20"
+        );
+        hub.cfg.class_sizes.insert("9 A".into(), 23);
+        let reply = hub
+            .report(ip(101), &report("ASHA VERMA", false), at(10, 45))
+            .unwrap();
+        assert!(hub.status.seats["LAB-01"].check_in.is_some());
+        assert_eq!(reply.class_sizes["9 A"], 23);
+    }
+
+    #[test]
+    fn a_lost_status_file_is_resumed_from_the_records() {
+        let dir = std::env::temp_dir().join(format!("labmanager-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = dir.join("practicals.db");
+        let mut first = hub().with_history(History::open(&db).unwrap());
+        // with_history after set_def: take the practical again, as the service does at start.
+        let def = first.def.clone();
+        first.status = PracticalStatus::default();
+        first.set_def(def.clone(), at(10, 40));
+        first.report(ip(101), &report("ASHA VERMA", false), at(10, 45));
+        first.save_records(at(10, 45)).unwrap();
+
+        // The service starts again without practical-status.json.
+        let cfg = first.cfg.clone();
+        let mut second =
+            Hub::new(cfg, PracticalStatus::default()).with_history(History::open(&db).unwrap());
+        second.set_def(def, at(10, 46));
+        assert_eq!(
+            second.status.seats["LAB-01"]
+                .check_in
+                .as_ref()
+                .unwrap()
+                .name,
+            "ASHA VERMA"
+        );
+
+        // Closing it moves it to the past list.
+        second.set_def(None, at(12, 0));
+        second.save_records(at(12, 0)).unwrap();
+        let history = History::open(&db).unwrap();
+        let past = history
+            .past(crate::client_link::ActivityKind::Practical, 10)
+            .unwrap();
+        assert_eq!(past.len(), 1);
+        assert_eq!(past[0].checked_in, 1);
+        drop((first, second, history));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

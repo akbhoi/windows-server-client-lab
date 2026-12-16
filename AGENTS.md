@@ -36,6 +36,8 @@ src/websites.rs             Websites tab: filter mode, site lists with add/remov
 src/wallpaper.rs            Wallpaper tab: picture preview, conversion to JPEG, Set-LabWallpaper task
 src/printers.rs             Printers tab: share a USB printer on the server, students' permission, default, print queue
 src/custom_scripts.rs       Custom scripts tab: the teacher's own .ps1/.cmd/.bat + files, Invoke-LabCustomScript task
+src/history.rs              practical records (practicals.db, SQLite): past list, resume after a restart
+src/students.rs             Settings, Students: classes, sections and students per section
 src/wizard.rs               first-run setup wizard (pages, step rail, checklists, Detect, progress file)
 src/phone*.rs, src/phone_site/  phone access: settings, Cloudflare Access check, the phone website (in the service), the Phone access page
 src/install.rs              copy the exe to Program Files, desktop + Start menu shortcuts

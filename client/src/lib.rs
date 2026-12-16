@@ -161,10 +161,16 @@ fn file_state(dir: &Path, name: &str) -> (FileState, String) {
         .map(|t| DateTime::<Local>::from(t).format("%H:%M").to_string())
         .unwrap_or_default();
     // LibreOffice keeps a lock file next to an open document; Office keeps an owner file.
+    let stem = Path::new(name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let lock_files = [
         format!(".~lock.{name}#"),
         // Office replaces the first two characters (not bytes) of the name.
         format!("~${}", name.chars().skip(2).collect::<String>()),
+        // Access keeps "<name>.laccdb" next to an open database.
+        format!("{stem}.laccdb"),
     ];
     let open = lock_files.iter().any(|f| dir.join(f).exists()) || is_locked(&path);
     let state = if open {
@@ -346,8 +352,7 @@ pub fn check_in(
     let target = dir.join(&file);
     if !target.exists() {
         if activity.start_file.is_empty() {
-            // An empty file: Office and LibreOffice open it as a new document of its kind.
-            fs::write(&target, b"")
+            fs::write(&target, blank_file(&activity.extension))
                 .map_err(|e| format!("cannot create {}: {e}", target.display()))?;
         } else {
             let source = start_file_path(args, activity)?;
@@ -368,6 +373,36 @@ pub fn check_in(
     };
     save_local(&args.files, &work)?;
     Ok(work)
+}
+
+/// An empty Access database (Access 2016 format), made with Jackcess's blank template.
+const BLANK_ACCDB: &[u8] = include_bytes!("../assets/blank.accdb");
+/// An empty LibreOffice Base database (embedded Firebird), saved by LibreOffice 24.2.
+const BLANK_ODB: &[u8] = include_bytes!("../assets/blank.odb");
+
+/// The contents of a new blank file. Documents, sheets and slides start as an empty file, which
+/// Office and LibreOffice open as a new document of their kind; a database cannot, so Access
+/// and Base get an empty database.
+pub fn blank_file(extension: &str) -> &'static [u8] {
+    match extension {
+        "accdb" => BLANK_ACCDB,
+        "odb" => BLANK_ODB,
+        _ => b"",
+    }
+}
+
+/// The program that opens a practical file, by its App Paths name, so Windows does not ask
+/// which program to use when both Office and LibreOffice are installed. `None`: the file's
+/// usual program.
+pub fn program_for(extension: &str) -> Option<&'static str> {
+    match extension {
+        "docx" => Some("WINWORD.EXE"),
+        "xlsx" => Some("EXCEL.EXE"),
+        "pptx" => Some("POWERPNT.EXE"),
+        "accdb" => Some("MSACCESS.EXE"),
+        "odt" | "ods" | "odp" | "odb" => Some("soffice.exe"),
+        _ => None,
+    }
 }
 
 /// `\\SERVER01\Software\Practicals\<id>\<file>`, after checking the file name.
@@ -396,11 +431,61 @@ pub fn open_work(args: &Args, work: &LocalWork) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("{} is missing.", path.display()));
     }
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if let Some(program) = program_for(&extension) {
+        match open_with(program, &path) {
+            Ok(()) => return Ok(()),
+            // Not installed (or not registered): fall back to the file's usual program.
+            Err(e) => eprintln!("{program} did not start ({e}); opening with the usual program"),
+        }
+    }
     std::process::Command::new("explorer.exe")
         .arg(&path)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("cannot open {}: {e}", path.display()))
+}
+
+/// Starts `program` (found through App Paths, as the Run box does) with the file.
+#[cfg(windows)]
+fn open_with(program: &str, path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |text: &std::ffi::OsStr| -> Vec<u16> { text.encode_wide().chain([0]).collect() };
+    let verb = wide("open".as_ref());
+    let file = wide(program.as_ref());
+    // The file names never contain quotes (`tidy_name`, `is_activity_id`), so quoting is enough.
+    // Built as an OsString, so the path reaches ShellExecuteW without a lossy conversion.
+    let mut quoted = std::ffi::OsString::from("\"");
+    quoted.push(path.as_os_str());
+    quoted.push("\"");
+    let parameters = wide(&quoted);
+    // SAFETY: every pointer is a NUL-terminated UTF-16 string that lives until the call returns.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            parameters.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW returns a value above 32 when it worked.
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("error {}", result as isize))
+    }
+}
+
+#[cfg(not(windows))]
+fn open_with(program: &str, _path: &Path) -> Result<(), String> {
+    Err(format!("{program}: only on Windows"))
 }
 
 /// Starts Lab Client: one per signed-in user, window hidden until it is needed.
@@ -479,6 +564,49 @@ mod tests {
         let report = build_report(&mut shared, &files);
         assert!(report.submitted);
         assert_eq!(report.file_state, FileState::Submitted);
+        fs::remove_dir_all(&files).unwrap();
+    }
+
+    #[test]
+    fn databases_start_as_empty_databases_and_open_in_their_program() {
+        let files = temp("blank");
+        let args = Args {
+            server: "SERVER01".into(),
+            files: files.clone(),
+            port: PORT,
+        };
+        for (ext, magic) in [
+            ("accdb", &b"\0\x01\0\0Standard ACE DB"[..]),
+            ("odb", &b"PK\x03\x04"[..]),
+            ("docx", &b""[..]),
+        ] {
+            let mut a = activity(&format!("2026-12-16_090000_Data-{ext}"));
+            a.extension = ext.into();
+            let work = check_in(&args, &a, "9 A", 1, "ravi").unwrap();
+            let path = work.dir(&files).join(&work.file);
+            let data = fs::read(&path).unwrap();
+            assert!(data.starts_with(magic), "{ext}");
+            assert_eq!(data.is_empty(), magic.is_empty(), "{ext}");
+            // Access's lock file means the database is open.
+            if ext == "accdb" {
+                assert_eq!(
+                    file_state(&work.dir(&files), &work.file).0,
+                    FileState::Saved
+                );
+                let stem = work.file.trim_end_matches(".accdb");
+                fs::write(work.dir(&files).join(format!("{stem}.laccdb")), b"").unwrap();
+                assert_eq!(file_state(&work.dir(&files), &work.file).0, FileState::Open);
+            }
+        }
+        assert!(String::from_utf8_lossy(blank_file("odb"))
+            .contains("application/vnd.oasis.opendocument.base"));
+        assert_eq!(program_for("docx"), Some("WINWORD.EXE"));
+        assert_eq!(program_for("accdb"), Some("MSACCESS.EXE"));
+        assert_eq!(program_for("odb"), Some("soffice.exe"));
+        assert_eq!(program_for("py"), None);
+        for ext in client_link::EXTENSIONS {
+            assert!(blank_file(ext).is_empty() == !matches!(ext, "accdb" | "odb"));
+        }
         fs::remove_dir_all(&files).unwrap();
     }
 

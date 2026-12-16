@@ -8,6 +8,7 @@
 //! them itself over WinRM, so students get no write access to any server folder.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The port the service listens on (lab network only).
 pub const PORT: u16 = 8471;
@@ -19,6 +20,15 @@ pub const MAX_BODY: usize = 16 * 1024;
 pub const REPORT_SECONDS: u64 = 5;
 /// Roll numbers to choose from.
 pub const MAX_ROLL: u8 = 60;
+/// The roll numbers offered for `section`: 1 to its size, or to [`MAX_ROLL`] when it has none.
+pub fn roll_count(class_sizes: &BTreeMap<String, u8>, section: &str) -> u8 {
+    class_sizes
+        .get(section)
+        .copied()
+        .filter(|n| (1..=MAX_ROLL).contains(n))
+        .unwrap_or(MAX_ROLL)
+}
+
 /// Longest student name.
 pub const MAX_NAME: usize = 60;
 
@@ -122,6 +132,9 @@ pub struct Reply {
     pub pc: String,
     pub server: String,
     pub sections: Vec<String>,
+    /// How many students each section has: the roll numbers offered are 1 to this. A section
+    /// that is missing here (or a server older than 2.1.0) offers 1 to [`MAX_ROLL`].
+    pub class_sizes: BTreeMap<String, u8>,
     /// The practical this PC takes part in, if any.
     pub activity: Option<Activity>,
     /// Practicals whose folders this PC may delete (collected, or ended long ago).
@@ -164,8 +177,8 @@ pub fn is_activity_id(text: &str) -> bool {
 }
 
 /// File extensions a practical file may have.
-pub const EXTENSIONS: [&str; 9] = [
-    "docx", "xlsx", "pptx", "odt", "ods", "odp", "txt", "java", "py",
+pub const EXTENSIONS: [&str; 11] = [
+    "docx", "xlsx", "pptx", "accdb", "odt", "ods", "odp", "odb", "txt", "java", "py",
 ];
 
 pub fn is_extension(text: &str) -> bool {

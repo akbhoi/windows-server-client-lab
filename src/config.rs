@@ -51,6 +51,11 @@ pub struct LabConfig {
     /// ("9 A"). Missing in lab.json files from before 1.15.0: filled in by `fill_missing`.
     #[serde(default)]
     pub sections: Vec<String>,
+    /// How many students each section has ("9 A" -> 42): Lab Client offers roll numbers 1 to
+    /// this. Only student counts are kept, never names: roll numbers change during the year.
+    /// A section missing here offers 1 to `client_link::MAX_ROLL`.
+    #[serde(default)]
+    pub class_sizes: BTreeMap<String, u8>,
 }
 
 fn yes() -> bool {
@@ -562,6 +567,17 @@ impl LabConfig {
         if self.sections.is_empty() {
             self.sections = Self::default().sections;
         }
+    }
+
+    /// Drops the class sizes of sections that are no longer in the list.
+    pub fn tidy_class_sizes(&mut self) {
+        let sections = &self.sections;
+        self.class_sizes.retain(|s, _| sections.contains(s));
+    }
+
+    /// The roll numbers offered for `section`: 1 to this.
+    pub fn roll_count(&self, section: &str) -> u8 {
+        crate::client_link::roll_count(&self.class_sizes, section)
     }
 
     /// Loads the app's copy, or the built-in defaults if there is none yet.

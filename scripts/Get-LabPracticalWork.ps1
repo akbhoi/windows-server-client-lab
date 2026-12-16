@@ -51,8 +51,9 @@ $inspect = {
     $ErrorActionPreference = 'Stop'
     if (-not (Test-Path -LiteralPath $Path)) { return @{ Exists = $false; Files = @(); Open = $false } }
     $all = @(Get-ChildItem -LiteralPath $Path -File)
-    $files = @($all | Where-Object { $_.Name -notlike '~$*' -and $_.Name -notlike '.~lock.*#' -and $_.Name -ne 'checkin.json' })
-    $open = @($all | Where-Object { $_.Name -like '~$*' -or $_.Name -like '.~lock.*#' }).Count -gt 0
+    # Lock files: Office (~$...), LibreOffice (.~lock....#) and Access (....laccdb).
+    $files = @($all | Where-Object { $_.Name -notlike '~$*' -and $_.Name -notlike '.~lock.*#' -and $_.Name -notlike '*.laccdb' -and $_.Name -ne 'checkin.json' })
+    $open = @($all | Where-Object { $_.Name -like '~$*' -or $_.Name -like '.~lock.*#' -or $_.Name -like '*.laccdb' }).Count -gt 0
     foreach ($file in $files) {
         try {
             $stream = [System.IO.File]::Open($file.FullName, 'Open', 'Read', 'None')

@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.1.0 — 2026-12-16
+
+- New: **practical records**. Every practical and exam, with each seat's check-in, submit and
+  collection, is kept in a database file on the server (`practicals.db` in
+  `%ProgramData%\LabManager`, SQLite built into Lab Manager: no password, administrators only,
+  the lab PCs cannot reach it). If the server or the service restarts during a practical, it
+  carries on with every seat as it was. Backups include the records, and Restore adds them back.
+- New: **Past practicals** and **Past exams** on the Practical and Exam pages, newest first,
+  with how many students checked in and how many were collected, **Open folder** and **Export as
+  zip** (now for practicals too, not only exams).
+- New: **Students** in Settings: add and remove classes and sections, and set the number of
+  students in each section. Lab Client offers only those roll numbers, and seat plans are checked
+  against them. Student names are never stored as a class list: each student types their name
+  at check-in, so a roll number that changes during the year never shows an old name.
+- New: blank **Access database (.accdb)** and **LibreOffice Base database (.odb)** files for a
+  practical or exam (an empty database, as a new one made in Access or Base).
+- Changed: Lab Client opens the student's file in the program for its kind (Word, Excel,
+  PowerPoint, Access; LibreOffice for .odt, .ods, .odp, .odb), so Windows no longer asks which
+  program to use when both Office and LibreOffice are installed.
+- Changed: **Select all** and **Clear** for "Only these" PCs on the Practical, Exam and Updates
+  pages; "Only these" can now be cleared completely before ticking the PCs you want.
+
+After installing: restart the lab PCs once so they get the new Lab Client (it is needed for
+the Access and Base files and for the class sizes). Then check the classes and student numbers
+in Settings, Students, and save.
+
 ## 2.0.1 — 2026-12-16
 
 - Fixed: reading the web filter mode on the Websites page failed with "The variable cannot be

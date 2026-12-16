@@ -7,6 +7,7 @@
 //! files. Only one practical or exam runs at a time.
 
 use crate::client_link::{self, ActivityKind, FileState, EXTENSIONS};
+use crate::history::{self, History, PastPractical};
 use crate::kit::{self, PcState};
 use crate::practical::{self, PracticalDef, PracticalStatus, Seat};
 use crate::theme::{self, Tone};
@@ -21,6 +22,10 @@ use std::time::{Duration, Instant};
 const REFRESH: Duration = Duration::from_secs(2);
 /// A PC that has not reported for this long counts as not answering.
 const QUIET_SECONDS: i64 = 20;
+/// Past practicals listed before "Show all".
+const PAST_SHOWN: usize = 10;
+/// The most past practicals the page reads.
+const PAST_MAX: usize = 500;
 
 /// What the page remembers.
 pub struct PracticalPage {
@@ -35,10 +40,17 @@ pub struct PracticalPage {
     blank: bool,
     extension: String,
     start_path: String,
+    /// "Only these" PCs is chosen (otherwise all lab PCs).
+    only: bool,
     computers: Vec<String>,
     ends_at: String,
     running: Option<PracticalDef>,
     status: PracticalStatus,
+    /// The practical records (opened on first use) and the closed practicals or exams.
+    history: Option<History>,
+    past: Vec<PastPractical>,
+    /// Show every past one, not only the newest [`PAST_SHOWN`].
+    show_all_past: bool,
     refreshed: Option<Instant>,
     pub(crate) error: Option<String>,
     confirm: Option<Confirm>,
@@ -65,10 +77,14 @@ impl Default for PracticalPage {
             blank: true,
             extension: "docx".into(),
             start_path: String::new(),
+            only: false,
             computers: Vec::new(),
             ends_at: String::new(),
             running: None,
             status: PracticalStatus::default(),
+            history: None,
+            past: Vec::new(),
+            show_all_past: false,
             refreshed: None,
             error: None,
             confirm: None,
@@ -99,6 +115,23 @@ impl PracticalPage {
         match PracticalStatus::load() {
             Ok(status) => self.status = status,
             Err(e) => self.error = Some(e),
+        }
+        if !history::db_path().exists() {
+            // Nothing recorded yet: the service makes the file with the first practical.
+            self.past.clear();
+        } else {
+            if self.history.is_none() {
+                match History::open_default() {
+                    Ok(h) => self.history = Some(h),
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            if let Some(h) = &self.history {
+                match h.past(self.kind, PAST_MAX) {
+                    Ok(past) => self.past = past,
+                    Err(e) => self.error = Some(e),
+                }
+            }
         }
         if self.kind == ActivityKind::Exam {
             match crate::exam::ExamMode::load() {
@@ -184,12 +217,14 @@ pub fn page(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         }
         None => start_form(app, ui, kind),
     }
+    past_card(app, ui, kind);
     confirm_dialog(app, ui, kind);
 }
 
 fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     let pc_names = app.cfg.pc_names();
     let sections = app.cfg.sections.clone();
+    let sizes = app.cfg.class_sizes.clone();
     let exam = kind == ActivityKind::Exam;
     let page = state(app, kind);
     let mut start = false;
@@ -253,23 +288,36 @@ fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         }
         ui.horizontal_wrapped(|ui| {
             super_label(ui, "Which PCs");
-            let mut all = page.computers.is_empty();
+            let mut all = !page.only;
             if theme::choice(
                 ui,
                 &mut all,
                 &[(true, "All lab PCs"), (false, "Only these")],
             ) {
+                page.only = !all;
                 page.computers = if all { Vec::new() } else { pc_names.clone() };
             }
         });
-        if !page.computers.is_empty() {
+        if page.only {
+            ui.horizontal(|ui| {
+                if theme::button(ui, page.computers.len() < pc_names.len(), "Select all") {
+                    page.computers = pc_names.clone();
+                }
+                if theme::button(ui, !page.computers.is_empty(), "Clear") {
+                    page.computers.clear();
+                }
+                theme::hint(
+                    ui,
+                    &format!("{} of {} PCs chosen", page.computers.len(), pc_names.len()),
+                );
+            });
             ui.horizontal_wrapped(|ui| {
                 for name in &pc_names {
                     let mut on = page.computers.contains(name);
                     if ui.checkbox(&mut on, name.as_str()).changed() {
                         if on {
                             page.computers.push(name.clone());
-                        } else if page.computers.len() > 1 {
+                        } else {
                             page.computers.retain(|n| n != name);
                         }
                         page.computers
@@ -285,7 +333,7 @@ fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         if exam {
             crate::exam_page::exam_fields(ui, page);
         }
-        let def = draft(page, &pc_names, &sections);
+        let def = draft(page, &pc_names, &sections, &sizes);
         let problem = match &def {
             Ok(def) => def.problem().map(str::to_string),
             Err(problem) => Some(problem.clone()),
@@ -324,9 +372,11 @@ fn kind_label(ext: &str) -> String {
         "docx" => "Word document",
         "xlsx" => "Excel workbook",
         "pptx" => "PowerPoint presentation",
+        "accdb" => "Access database",
         "odt" => "LibreOffice Writer document",
         "ods" => "LibreOffice Calc spreadsheet",
         "odp" => "LibreOffice Impress presentation",
+        "odb" => "LibreOffice Base database",
         "txt" => "Text file",
         "java" => "Java source file",
         "py" => "Python file",
@@ -340,7 +390,11 @@ fn draft(
     page: &PracticalPage,
     pcs: &[String],
     sections: &[String],
+    sizes: &BTreeMap<String, u8>,
 ) -> Result<PracticalDef, String> {
+    if page.only && page.computers.is_empty() {
+        return Err("Tick at least one PC, or choose All lab PCs.".into());
+    }
     let (start_file, extension) = if page.blank {
         (String::new(), page.extension.clone())
     } else {
@@ -353,7 +407,10 @@ fn draft(
             return Err("Choose the starting file.".into());
         }
         if !client_link::is_extension(&ext) {
-            return Err("The starting file must be a .docx, .xlsx, .pptx, .odt, .ods, .odp, .txt, .java or .py file.".into());
+            return Err(format!(
+                "The starting file must be one of: {}.",
+                EXTENSIONS.map(|e| format!(".{e}")).join(", ")
+            ));
         }
         let name = path
             .file_name()
@@ -363,7 +420,7 @@ fn draft(
     };
     let exam = page.kind == ActivityKind::Exam;
     let seat_plan = if exam {
-        practical::parse_seat_plan(&page.plan_text, pcs, sections)?
+        practical::parse_seat_plan(&page.plan_text, pcs, sections, sizes)?
     } else {
         BTreeMap::new()
     };
@@ -378,7 +435,11 @@ fn draft(
         title: page.title.trim().to_string(),
         start_file,
         extension,
-        computers: page.computers.clone(),
+        computers: if page.only {
+            page.computers.clone()
+        } else {
+            Vec::new()
+        },
         ends_at: page.ends_at.trim().to_string(),
         ..PracticalDef::default()
     })
@@ -386,7 +447,8 @@ fn draft(
 
 fn start_practical(app: &mut LabApp, kind: ActivityKind) -> Result<(), String> {
     let (pcs, sections) = (app.cfg.pc_names(), app.cfg.sections.clone());
-    let mut def = draft(state(app, kind), &pcs, &sections)?;
+    let sizes = app.cfg.class_sizes.clone();
+    let mut def = draft(state(app, kind), &pcs, &sections, &sizes)?;
     if let Some(problem) = def.problem() {
         return Err(problem.to_string());
     }
@@ -594,8 +656,8 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
                 let folder = status.folder.clone();
                 crate::tabs::open_in_explorer(app, &folder);
             }
-            if def.is_exam() && over && theme::button(ui, true, "Export as one zip") {
-                let task = crate::exam_page::export_task(&status.folder);
+            if over && theme::button(ui, true, "Export as one zip") {
+                let task = crate::exam_page::export_task(&status.folder, kind);
                 app.start(task);
             }
             if over && theme::button(ui, true, &format!("Close this {noun}")) {
@@ -639,6 +701,94 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
             .color(theme::MUTED),
         );
     });
+}
+
+/// The closed practicals (or exams): open the collected work or export it as one zip.
+fn past_card(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
+    let (title, empty) = match kind {
+        ActivityKind::Practical => (
+            "Past practicals",
+            "Practicals you close are listed here, with their collected work.",
+        ),
+        ActivityKind::Exam => (
+            "Past exams",
+            "Exams you close are listed here, with their collected work.",
+        ),
+    };
+    let page = state(app, kind);
+    let total = page.past.len();
+    let shown: Vec<PastPractical> = if page.show_all_past {
+        page.past.clone()
+    } else {
+        page.past.iter().take(PAST_SHOWN).cloned().collect()
+    };
+    let mut open = None;
+    let mut export = None;
+    let mut show_all = false;
+    theme::card(ui, None, title, "Newest first.", |ui| {
+        if shown.is_empty() {
+            theme::hint(ui, empty);
+            return;
+        }
+        egui::Grid::new(("past", kind.noun()))
+            .num_columns(4)
+            .striped(true)
+            .spacing([16.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Date").strong());
+                ui.label(RichText::new("Name").strong());
+                ui.label(RichText::new("Students").strong());
+                ui.label("");
+                ui.end_row();
+                for p in &shown {
+                    let date = p
+                        .started
+                        .map(|t| t.format("%d %b %Y, %H:%M").to_string())
+                        .unwrap_or_default();
+                    ui.label(date);
+                    let name = if p.session.is_empty() {
+                        p.title.clone()
+                    } else {
+                        format!("{} ({})", p.title, p.session)
+                    };
+                    ui.label(name);
+                    ui.label(format!(
+                        "{} checked in, {} collected",
+                        p.checked_in, p.collected
+                    ))
+                    .on_hover_text(format!("{} submitted", p.submitted));
+                    ui.horizontal(|ui| {
+                        let has_folder = !p.folder.is_empty();
+                        if theme::button(
+                            ui,
+                            has_folder,
+                            &format!("{}  Open folder", theme::icon::FOLDER),
+                        ) {
+                            open = Some(p.folder.clone());
+                        }
+                        if theme::button(ui, has_folder, "Export as zip") {
+                            export = Some(p.folder.clone());
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        if total > shown.len() {
+            ui.add_space(theme::space::XS);
+            if theme::button(ui, true, &format!("Show all {total}")) {
+                show_all = true;
+            }
+        }
+    });
+    if show_all {
+        state(app, kind).show_all_past = true;
+    }
+    if let Some(folder) = open {
+        crate::tabs::open_in_explorer(app, &folder);
+    }
+    if let Some(folder) = export {
+        app.start(crate::exam_page::export_task(&folder, kind));
+    }
 }
 
 fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
@@ -757,15 +907,36 @@ mod tests {
             title: "Sheet".into(),
             ..PracticalPage::default()
         };
-        assert!(draft(&page, &[], &[]).unwrap().problem().is_none());
+        assert!(draft(&page, &[], &[], &BTreeMap::new())
+            .unwrap()
+            .problem()
+            .is_none());
         page.blank = false;
-        assert!(draft(&page, &[], &[]).is_err());
+        assert!(draft(&page, &[], &[], &BTreeMap::new()).is_err());
         page.start_path = r"C:\x\Task.EXE".into();
-        assert!(draft(&page, &[], &[]).is_err());
+        assert!(draft(&page, &[], &[], &BTreeMap::new()).is_err());
         page.start_path = "/tmp/Task 1.ODS".into();
-        let def = draft(&page, &[], &[]).unwrap();
+        let def = draft(&page, &[], &[], &BTreeMap::new()).unwrap();
         assert_eq!(def.extension, "ods");
         assert_eq!(def.start_file, "Task 1.ODS");
+    }
+
+    #[test]
+    fn only_these_pcs_needs_at_least_one() {
+        let mut page = PracticalPage {
+            title: "Sheet".into(),
+            only: true,
+            ..PracticalPage::default()
+        };
+        let none = BTreeMap::new();
+        assert!(draft(&page, &[], &[], &none)
+            .unwrap_err()
+            .contains("at least one PC"));
+        page.computers = vec!["LAB-02".into()];
+        assert_eq!(draft(&page, &[], &[], &none).unwrap().computers, ["LAB-02"]);
+        // All lab PCs: the ticks made before do not count.
+        page.only = false;
+        assert!(draft(&page, &[], &[], &none).unwrap().computers.is_empty());
     }
 
     #[test]
@@ -775,13 +946,13 @@ mod tests {
         page.session = "2026-27".into();
         let pcs = vec!["LAB-01".to_string()];
         let sections = vec!["10 A".to_string()];
-        let def = draft(&page, &pcs, &sections).unwrap();
+        let def = draft(&page, &pcs, &sections, &BTreeMap::new()).unwrap();
         assert_eq!(def.kind, ActivityKind::Exam);
         assert!(def.problem().is_none());
         page.plan_text = "LAB-01 = 10 A-4".into();
-        let def = draft(&page, &pcs, &sections).unwrap();
+        let def = draft(&page, &pcs, &sections, &BTreeMap::new()).unwrap();
         assert_eq!(def.seat_plan["LAB-01"], "10 A-4");
         page.plan_text = "LAB-02 = 10 A-4".into();
-        assert!(draft(&page, &pcs, &sections).is_err());
+        assert!(draft(&page, &pcs, &sections, &BTreeMap::new()).is_err());
     }
 }
