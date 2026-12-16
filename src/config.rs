@@ -1210,8 +1210,10 @@ mod tests {
             .lines()
             .filter(|l| l.contains("[ValidateSet("))
             .filter_map(|l| {
-                let name = &l[l.rfind('$')? + 1..];
-                let name: String = name
+                // The parameter's own name is the first `$` after the attribute; a later
+                // `$` could be in a default value or a comment.
+                let attr = &l[l.find("[ValidateSet(")?..];
+                let name: String = attr[attr.find('$')? + 1..]
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
@@ -1219,6 +1221,22 @@ mod tests {
             })
             .collect();
         (names, start + len)
+    }
+
+    /// Whether `body` (lowercase) assigns to the variable `$var` (lowercase): `$var = ...` or
+    /// `$var=...`, but not `$variable = ...` or a comparison `$var == ...`. The scripts are
+    /// plain ASCII (`scripts_are_ascii`), so byte offsets are character offsets.
+    fn assigns_to(body: &str, var: &str) -> bool {
+        let needle = format!("${var}");
+        body.match_indices(&needle).any(|(i, _)| {
+            let rest = &body[i + needle.len()..];
+            let whole_name = !rest
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let rest = rest.trim_start_matches([' ', '\t']);
+            whole_name && rest.starts_with('=') && !rest.starts_with("==")
+        })
     }
 
     #[test]
@@ -1229,24 +1247,31 @@ mod tests {
             let (params, body) = validate_set_params(text);
             let lower = text[body..].to_ascii_lowercase();
             for param in params {
-                let needle = format!("${} ", param.to_ascii_lowercase());
-                for (i, _) in lower.match_indices(&needle) {
-                    let rest = lower[i + needle.len()..].trim_start_matches(' ');
-                    assert!(
-                        !(rest.starts_with('=') && !rest.starts_with("==")),
-                        "{name} assigns to its parameter ${param}"
-                    );
-                }
+                assert!(
+                    !assigns_to(&lower, &param.to_ascii_lowercase()),
+                    "{name} assigns to its parameter ${param}"
+                );
             }
         }
     }
 
     #[test]
     fn validated_parameters_are_found() {
-        let text = "x\nparam(\n    [Parameter(Mandatory)][ValidateSet('A', 'B')][string]$Mode,\n    [string]$Name\n)\n$mode = 'C'\n";
+        let text = "x\nparam(\n    [Parameter(Mandatory)][ValidateSet('A', 'B')][string]$Mode,\n    [ValidateSet('X')][string]$Kind = $env:LAB_KIND, # $comment\n    [string]$Name\n)\n$mode = 'C'\n";
         let (params, body) = validate_set_params(text);
-        assert_eq!(params, ["Mode"]);
+        assert_eq!(params, ["Mode", "Kind"]);
         assert!(text[body..].starts_with("\n)\n$mode"));
+    }
+
+    #[test]
+    fn assignments_to_a_variable_are_found() {
+        assert!(assigns_to("$mode = 'c'", "mode"));
+        assert!(assigns_to("x\n$mode='c'", "mode"));
+        assert!(assigns_to("$mode\t= 'c'", "mode"));
+        assert!(!assigns_to("$model = 'c'", "mode"));
+        assert!(!assigns_to("$mode_x = 'c'", "mode"));
+        assert!(!assigns_to("if ($mode == 'c') {}", "mode"));
+        assert!(!assigns_to("switch ($mode) {}", "mode"));
     }
 
     #[test]
