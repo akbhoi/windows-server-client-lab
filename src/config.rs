@@ -1198,6 +1198,57 @@ mod tests {
         }
     }
 
+    /// The names of a script's own parameters that carry a `[ValidateSet(...)]`, and where
+    /// the script body after its `param(...)` block starts.
+    fn validate_set_params(text: &str) -> (Vec<String>, usize) {
+        let Some(start) = text.find("\nparam(") else {
+            return (Vec::new(), 0);
+        };
+        let len = text[start..].find("\n)").unwrap_or(text.len() - start);
+        let block = &text[start..start + len];
+        let names = block
+            .lines()
+            .filter(|l| l.contains("[ValidateSet("))
+            .filter_map(|l| {
+                let name = &l[l.rfind('$')? + 1..];
+                let name: String = name
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                (!name.is_empty()).then_some(name)
+            })
+            .collect();
+        (names, start + len)
+    }
+
+    #[test]
+    fn no_script_assigns_to_a_validated_parameter() {
+        // PowerShell variable names ignore case, so `$mode = 'Unknown'` assigns to a
+        // `[ValidateSet(...)] $Mode` parameter and fails ("cannot be validated").
+        for (name, text) in SCRIPTS {
+            let (params, body) = validate_set_params(text);
+            let lower = text[body..].to_ascii_lowercase();
+            for param in params {
+                let needle = format!("${} ", param.to_ascii_lowercase());
+                for (i, _) in lower.match_indices(&needle) {
+                    let rest = lower[i + needle.len()..].trim_start_matches(' ');
+                    assert!(
+                        !(rest.starts_with('=') && !rest.starts_with("==")),
+                        "{name} assigns to its parameter ${param}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn validated_parameters_are_found() {
+        let text = "x\nparam(\n    [Parameter(Mandatory)][ValidateSet('A', 'B')][string]$Mode,\n    [string]$Name\n)\n$mode = 'C'\n";
+        let (params, body) = validate_set_params(text);
+        assert_eq!(params, ["Mode"]);
+        assert!(text[body..].starts_with("\n)\n$mode"));
+    }
+
     #[test]
     fn write_and_read_roundtrip() {
         let dir = std::env::temp_dir().join(format!("labmanager-test-{}", std::process::id()));
