@@ -427,6 +427,10 @@ pub const SCRIPTS: &[(&str, &str)] = &[
         "Invoke-LabLocalAccounts.ps1",
         include_str!("../scripts/Invoke-LabLocalAccounts.ps1"),
     ),
+    (
+        "Install-LabTunnel.ps1",
+        include_str!("../scripts/Install-LabTunnel.ps1"),
+    ),
 ];
 
 /// The scripts in the join kit (`<SoftwareRoot>\JoinPC`), run by hand on each student PC.

@@ -259,6 +259,7 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
             Tab::Maintenance,
             Tab::Backup,
             Tab::Settings,
+            Tab::Phone,
             Tab::Help,
         ];
         for tab in all_tabs {

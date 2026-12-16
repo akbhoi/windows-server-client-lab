@@ -1,7 +1,7 @@
 //! The tabs of Lab Manager and the helpers shared across setup, lists and settings.
 
 mod maintenance;
-mod pcs;
+pub(crate) mod pcs;
 mod programs;
 mod settings;
 mod setup;

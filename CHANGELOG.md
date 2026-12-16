@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.17.0 — 2026-12-15
+
+- New: **Phone access** page and a small website for the teacher's phone. From the phone you
+  can see the PCs and power them on, restart, shut down, lock or sign them out; start and end a
+  practical (the starting file can come from the phone); turn exam mode on and off, see each
+  seat and collect now; switch the web filter (allow-list, block-list, or off after typing OFF);
+  start Windows updates; make and download a backup; and turn phone access off (panic button).
+  Setup, settings, lists, emptying databases, deleting files and restoring stay at the server.
+- How it reaches the phone: a Cloudflare Tunnel (`cloudflared`, installed by Lab Manager from
+  Cloudflare's GitHub releases with a checksum check) makes an outgoing connection, so nothing
+  is opened on the school router. Cloudflare Access signs the teacher in (email code or
+  Google), and the Lab Manager service checks Cloudflare's signed pass and the email list again
+  on every request. Every action from the phone is in the activity log with the teacher's
+  email. The phone site shows seats and roll numbers, never student names.
+- Phone access is off until you turn it on at the server; it needs a dedicated server (not a
+  student seat). While it is on, the sidebar shows "Phone access is ON".
+- Changed: the window notices when the service changed the web filter mode (from the phone)
+  and shows the new mode.
+
 ## 1.16.0 — 2026-12-15
 
 - New: **Exam** page. Start an exam like a practical, with a session (for example 2026-27) and

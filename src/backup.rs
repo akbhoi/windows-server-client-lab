@@ -325,6 +325,37 @@ pub fn collect(
     Ok((entries, name))
 }
 
+/// Adds the app's files to the server parts in `staging`, encrypts everything into a new file
+/// in the backup folder, deletes older backups beyond [`KEEP`], and always deletes `staging`
+/// (it holds unencrypted settings). Returns the file and how many old ones were deleted.
+pub fn save_and_clean(
+    cfg: &LabConfig,
+    settings_path: &Path,
+    progress: Option<(&Path, &crate::wizard::SetupProgress)>,
+    staging: &Path,
+    password: &str,
+) -> Result<(PathBuf, usize), String> {
+    let result = (|| {
+        let (entries, name) = collect(cfg, settings_path, progress, staging)?;
+        let packed = pack(&entries, password, None)?;
+        let dir = backups_dir(cfg);
+        let file = dir.join(name);
+        let tmp = file.with_extension("tmp-labmanager");
+        fs::write(&tmp, &packed)
+            .and_then(|()| fs::rename(&tmp, &file))
+            .map_err(|e| format!("Could not write {}: {e}", file.display()))?;
+        let pruned = prune(&dir, KEEP)?.len();
+        Ok((file, pruned))
+    })();
+    let cleanup = fs::remove_dir_all(staging).map_err(|e| {
+        format!(
+            "Could not delete {} ({e}). Delete it by hand: it holds unencrypted settings.",
+            staging.display()
+        )
+    });
+    result.and_then(|saved| cleanup.map(|()| saved))
+}
+
 /// `LabBackup SERVER01 2026-12-15 1042.labbackup`; anything but letters, digits, `-` and spaces
 /// is left out, so the name is always a plain file name.
 pub fn file_name(server: &str, stamp: &str) -> String {

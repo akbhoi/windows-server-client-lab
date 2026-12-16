@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#1d4ed8">
+<title>Lab Manager</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="mark" aria-hidden="true">LM</div>
+    <div>
+      <div class="title">Lab Manager</div>
+      <div class="sub" id="sub">Connecting…</div>
+    </div>
+  </div>
+  <button class="icon" id="reload" type="button" aria-label="Refresh">&#x21bb;</button>
+</header>
+
+<div id="job" class="job" hidden></div>
+<div id="banner" class="banner" hidden></div>
+
+<main>
+  <section id="tab-pcs" class="tab">
+    <h1>PCs</h1>
+    <div class="row">
+      <button type="button" class="btn" id="pcs-refresh">Check the PCs</button>
+      <span class="muted" id="pcs-when"></span>
+    </div>
+    <div class="stats" id="pcs-stats"></div>
+    <div class="row wrap">
+      <button type="button" class="chip" id="pcs-all">Select all</button>
+      <button type="button" class="chip" id="pcs-none">Select none</button>
+      <span class="muted" id="pcs-count"></span>
+    </div>
+    <div class="grid" id="pcs-grid"></div>
+    <div class="actions" id="pcs-actions">
+      <button type="button" class="btn" data-pc="PowerOn">Power on</button>
+      <button type="button" class="btn" data-pc="Lock">Lock</button>
+      <button type="button" class="btn" data-pc="SignOut">Sign out</button>
+      <button type="button" class="btn danger" data-pc="Restart">Restart</button>
+      <button type="button" class="btn danger" data-pc="PowerOff">Shut down</button>
+    </div>
+    <p class="hint">With nothing selected, an action is for every lab PC.</p>
+  </section>
+
+  <section id="tab-class" class="tab" hidden>
+    <h1>Practical and exam</h1>
+    <div id="activity"></div>
+    <div id="start" class="card" hidden>
+      <h2>Start a practical</h2>
+      <label>Name<input id="p-title" maxlength="60" autocomplete="off" placeholder="Spreadsheet 3"></label>
+      <label>File
+        <select id="p-source">
+          <option value="blank">A blank file</option>
+          <option value="upload">A starting file from this phone</option>
+        </select>
+      </label>
+      <label id="p-kind-label">Kind of file<select id="p-kind"></select></label>
+      <label id="p-file-label" hidden>Starting file<input id="p-file" type="file" accept=".docx,.xlsx,.pptx,.odt,.ods,.odp,.txt,.java,.py"></label>
+      <label>Ends at (optional)<input id="p-end" type="time"></label>
+      <p class="hint">For all lab PCs. Exams are started at the server, where the seat plan is set.</p>
+      <button type="button" class="btn primary" id="p-start">Start practical</button>
+    </div>
+  </section>
+
+  <section id="tab-net" class="tab" hidden>
+    <h1>Internet and exam mode</h1>
+    <div class="card">
+      <h2>Web filter</h2>
+      <p id="filter-now" class="big"></p>
+      <div class="actions">
+        <button type="button" class="btn" data-filter="AllowList">Allow-list</button>
+        <button type="button" class="btn" data-filter="BlockList">Block-list</button>
+        <button type="button" class="btn danger" data-filter="Off">Off</button>
+      </div>
+      <p class="hint">Allow-list: only the allowed sites. Block-list: everything but the blocked sites. Off: every site.</p>
+    </div>
+    <div class="card" id="exam-card"></div>
+  </section>
+
+  <section id="tab-more" class="tab" hidden>
+    <h1>More</h1>
+    <div class="card">
+      <h2>Windows updates</h2>
+      <p id="updates-now"></p>
+      <button type="button" class="btn" id="updates-start">Start updates now</button>
+      <p class="hint">Uses the PCs and restart time set on the Updates page at the server. Progress shows on the PCs tab after Check the PCs.</p>
+    </div>
+    <div class="card">
+      <h2>Backup</h2>
+      <label>Backup password<input id="b-pass" type="password" autocomplete="new-password"></label>
+      <label>Same password again<input id="b-again" type="password" autocomplete="new-password"></label>
+      <button type="button" class="btn" id="b-make">Make a backup</button>
+      <p class="hint">Without this password the backup cannot be opened. Keep it somewhere safe.</p>
+      <ul class="list" id="b-list"></ul>
+    </div>
+    <div class="card warn">
+      <h2>Turn phone access off</h2>
+      <p>Stops this website at once, for everyone. It can be turned on again only in Lab Manager on the server.</p>
+      <button type="button" class="btn danger" id="phone-off">Turn phone access off</button>
+    </div>
+    <p class="hint" id="me"></p>
+  </section>
+</main>
+
+<nav class="bottom">
+  <button type="button" data-tab="pcs" class="on">PCs</button>
+  <button type="button" data-tab="class">Class</button>
+  <button type="button" data-tab="net">Internet</button>
+  <button type="button" data-tab="more">More</button>
+</nav>
+
+<div class="sheet-back" id="sheet" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <h2 id="sheet-title"></h2>
+    <p id="sheet-text"></p>
+    <div id="sheet-extra"></div>
+    <label id="sheet-typed-label" hidden><span id="sheet-typed-hint"></span><input id="sheet-typed" autocomplete="off" autocapitalize="characters"></label>
+    <div class="actions">
+      <button type="button" class="btn" id="sheet-cancel">Cancel</button>
+      <button type="button" class="btn danger" id="sheet-ok"></button>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

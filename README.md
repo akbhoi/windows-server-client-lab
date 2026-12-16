@@ -19,6 +19,7 @@ Management console**.
 | **Printers** | Share the printer that is plugged into the server with every lab PC: the PCs install its driver and add it at their next restart. Choose the students' default printer, stop students printing for a lesson, pause printing, cancel documents, print a test page. |
 | **Custom scripts** | Type a PowerShell or cmd command, or add your own .ps1, .cmd or .bat script and the files it needs; run it once on the PCs that are on, as administrator or as the signed-in user. |
 | **Backup** | Every Lab Manager setting in one file locked with a password (the lab policies, Veyon keys, AdGuard Home settings, lists, custom scripts, wallpaper); restore it on this server or a new one, and the wizard can fill in its settings from it. The newest 8 are kept in `Backups` on the drive of the software root (`D:\Backups` by default). |
+| **Phone access** | Run the lab from your phone through Cloudflare (tunnel + sign-in with your email): PCs, practicals, exam mode, web filter, updates, backups, and a button to turn phone access off. Off until you turn it on here; needs a dedicated server. |
 | **Settings** | Names and addresses (server, domain, network, PC count, folders), the classes students pick in Lab Client. |
 | **Help** | The setup guide (PDF/Word), release notes, scripts folder, and quick "How do I…" answers. |
 
@@ -176,10 +177,13 @@ passwords), so after a restart open Lab Manager from the desktop shortcut and it
 | Exam mode while it is on (the modes to put back) | `C:\ProgramData\LabManager\exam-mode.json` |
 | Lab Manager backups (administrators only, newest 8) | `D:\Backups\` (the drive of the software root) |
 | Group Policy backups (made before every Group Policy step) | `D:\GPO-Backups\` |
+| Phone access settings (team, address, AUD tag, emails; no secrets) | `C:\ProgramData\LabManager\phone-access.json` |
+| Phone tunnel token and log (SYSTEM and Administrators only) / cloudflared | `C:\ProgramData\LabManager\Tunnel\` / `C:\Program Files\cloudflared\` |
 
 Passwords you type are passed to PowerShell as environment variables of that one task — never
 on a command line and never saved to disk. The student password is stored by Windows in the
-automatic sign-in policy, as described in the guide.
+automatic sign-in policy, as described in the guide. The phone tunnel token is the one exception
+that is kept: in a file only SYSTEM and Administrators can open, never on a command line.
 
 ## For developers
 

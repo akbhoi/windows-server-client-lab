@@ -165,13 +165,17 @@ pub fn run_loop(stop: &Receiver<()>) {
         env!("CARGO_PKG_VERSION")
     ));
     let link_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let link = match crate::service_link::start(link_stop.clone()) {
+    let mut link = match crate::service_link::start(link_stop.clone()) {
         Ok(threads) => threads,
         Err(e) => {
             note(&format!("Lab Client link not started: {e}"));
             Vec::new()
         }
     };
+    match crate::phone_web::start(link_stop.clone()) {
+        Ok(threads) => link.extend(threads),
+        Err(e) => note(&format!("Phone access not started: {e}")),
+    }
     loop {
         if let Err(e) = tick(stop) {
             note(&format!("Problem: {e}"));
@@ -183,7 +187,7 @@ pub fn run_loop(stop: &Receiver<()>) {
     link_stop.store(true, std::sync::atomic::Ordering::SeqCst);
     for thread in link {
         if thread.join().is_err() {
-            note("A Lab Client thread stopped with an internal error.");
+            note("A Lab Client or phone access thread stopped with an internal error.");
         }
     }
     note("Background service stopped.");
