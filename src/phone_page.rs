@@ -74,7 +74,8 @@ pub struct PhonePage {
     load_error: Option<String>,
     /// The tunnel as the script last reported it.
     pub tunnel: Option<TunnelState>,
-    asked_status: bool,
+    /// The page has asked for the tunnel state (set to skip that check, as tests do).
+    pub asked_status: bool,
     /// The file was read before (so a new stamp means another program wrote it).
     stamp_seen: bool,
 }

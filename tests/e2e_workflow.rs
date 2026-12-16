@@ -230,6 +230,7 @@ fn e2e_headless_ui_renders_all_wizard_pages_and_tabs_across_viewports() {
     app.printers.refreshed = Some(Instant::now());
     // Prevent background auto-queries during deterministic UI layout passes.
     app.websites.checked = true;
+    app.phone.asked_status = true;
 
     for viewport in [[1260.0, 880.0], [960.0, 640.0]] {
         // 1. Render all 17 wizard pages.
