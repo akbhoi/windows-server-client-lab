@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.0.0 — 2026-12-16
+
+The first release since 1.13.0. It brings together 1.14 to 1.17 below:
+
+- **Phone access** (1.17): run the lab from your phone through Cloudflare, off until you turn
+  it on at the server.
+- **Practical** and **Exam** pages with **Lab Client** on every PC, and **exam mode** (1.15, 1.16).
+- **Updates** page with a monthly schedule run by the new Lab Manager service (1.14).
+- **Backup** page, Apply now on PCs, updates with the web filter left on, pen drives always
+  blocked (added after the 1.13.0 release).
+- Setup guide 2.6: new section 15.10 Phone access.
+
+After installing: run the Group Policy step (8) once, run Allowed programs again in Enforce
+mode (Lab Client), and restart the lab PCs so they install Lab Client.
+
 ## 1.17.0 — 2026-12-15
 
 - New: **Phone access** page and a small website for the teacher's phone. From the phone you

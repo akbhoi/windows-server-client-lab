@@ -370,7 +370,7 @@ fn settings_card(app: &mut LabApp, ui: &mut Ui) {
                     ui,
                     Tone::Warning,
                     "Phone access needs a dedicated server: students must not sign in here. \
-                     Turn off \"The server is also a student seat\" in Settings first.",
+                     Untick \"Students can also use this server\" in Settings first.",
                 );
             }
             if !problems.is_empty() && wanted != PhoneSettings::default() {
