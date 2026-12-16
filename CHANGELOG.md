@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.1 — 2026-12-16
+
+- Fixed: reading the web filter mode on the Websites page failed with "The variable cannot be
+  validated because the value Unknown is not a valid value for the Mode variable". The filter
+  itself kept working; only the status check failed. A new test catches this mistake in any
+  script.
+
 ## 2.0.0 — 2026-12-16
 
 The first release since 1.13.0. It brings together 1.14 to 1.17 below:
