@@ -228,12 +228,12 @@ pub fn switched(app: &mut LabApp, on: bool) {
     state(app, ActivityKind::Exam).refresh_soon();
 }
 
-/// One zip of an exam's collected folder, next to it.
-pub fn export_task(folder: &str) -> PendingTask {
+/// One zip of a practical's or exam's collected folder, next to it.
+pub fn export_task(folder: &str, kind: crate::client_link::ActivityKind) -> PendingTask {
     let zip = format!("{}.zip", folder.trim_end_matches('\\'));
     PendingTask {
         kind: crate::runner::TaskKind::Generic,
-        title: "Export the exam".into(),
+        title: format!("Export the {}", kind.noun()),
         body: format!(
             "$source = {source}\n\
              $zip = {zip}\n\
@@ -258,7 +258,11 @@ mod tests {
     fn folder_labels_and_export() {
         assert_eq!(folder_label(r"%PROGRAMFILES%\LibreOffice\*"), "LibreOffice");
         assert_eq!(folder_label(r"%PROGRAMFILES%\NetBeans*\*"), "NetBeans");
-        let task = export_task(r"D:\Exams\2026-27\Practical Exam");
+        let task = export_task(
+            r"D:\Exams\2026-27\Practical Exam",
+            crate::client_link::ActivityKind::Exam,
+        );
+        assert_eq!(task.title, "Export the exam");
         assert!(task
             .body
             .contains(r"$zip = 'D:\Exams\2026-27\Practical Exam.zip'"));

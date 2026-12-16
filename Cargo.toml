@@ -3,7 +3,7 @@ members = [".", "client"]
 
 [package]
 name = "lab-manager"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "Manage the school computer lab (Windows Server 2025 domain) without the terminal"
 publish = false
@@ -31,6 +31,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 tiny_http = "0.12"
 # Phone access: the service checks Cloudflare Access's signed pass (RS256 JWT) on every request.
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+# Practical records (practicals.db): SQLite built into the exe, no server or password.
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # Windows Open dialogs for choosing installer files.
 [target.'cfg(windows)'.dependencies]

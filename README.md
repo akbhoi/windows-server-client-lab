@@ -12,6 +12,7 @@ Management console**.
 | **Allowed programs** | The folders students may run programs from and the Windows tools they may not open; apply in Audit or Enforce mode. |
 | **Websites** | Add or remove sites with a check for duplicates; see and switch the lab-wide web filter (allow-list, block-list, off), then apply your changes with one button. |
 | **Practical** | Hand out a practical (a starting file or a blank one) to the PCs, see live who sits where and how far each file is, and collect the work: when a student presses Submit, and from every PC when it ends. Students check in with **Lab Client**, a small program next to the clock on every PC that cannot be closed. |
+| **Past practicals and exams** | On the Practical and Exam pages: every closed practical and exam with its date, how many students checked in and were collected, Open folder and Export as zip. Kept in a database file on the server, which also lets a running practical carry on after a restart. |
 | **Exam** | The same as Practical, plus a session, a seat plan (shown in red when a student sits at the wrong PC), safety copies every 10 minutes, a SHA-256 list of collected files and one zip to export. **Exam mode** locks the internet, the programs and the Student Work share for the exam and puts them back afterwards. |
 | **Updates** | Windows updates now, or by themselves once a month (run by the Lab Manager service), with the web filter left on and a restart time you choose. |
 | **Maintenance** | MySQL database resets, Veyon PC list, the "Join this PC" kit for a new or replaced PC. |

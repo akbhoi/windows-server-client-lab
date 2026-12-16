@@ -5,7 +5,8 @@
 //! with a password in the age format (scrypt, ChaCha20-Poly1305). Other age tools can open it
 //! too (`age -d`). The password stays in the app: it is never given to PowerShell.
 //!
-//! Zip layout: `manifest.json`, `App/` (the app's lab.json and setup progress), `Config/` (the
+//! Zip layout: `manifest.json`, `App/` (the app's lab.json, setup progress and practical
+//! records), `Config/` (the
 //! share's Config folder), `LabScripts/`, `Wallpaper/wallpaper.jpg`, `Server/` (from the script).
 
 use crate::config::{self, LabConfig};
@@ -251,6 +252,27 @@ fn add_tree(entries: &mut Vec<Entry>, dir: &Path, prefix: &str) -> Result<(), St
     Ok(())
 }
 
+/// A consistent copy of the practical records (`App/practicals.db`), if there are any. The
+/// service may be writing to them, so they are copied by SQLite, not read as a file.
+fn add_records(entries: &mut Vec<Entry>, db: &Path, staging: &Path) -> Result<(), String> {
+    if !db.is_file() {
+        return Ok(());
+    }
+    // Next to the staging folder, not in it: everything in there is packed as Server/.
+    let copy = staging.with_extension("practicals.db");
+    let result = crate::history::History::open(db)
+        .and_then(|history| history.snapshot_to(&copy))
+        .and_then(|()| add_file(entries, &copy, "App/practicals.db"));
+    let removed = match fs::remove_file(&copy) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "Could not delete {} ({e}); delete it by hand.",
+            copy.display()
+        )),
+        _ => Ok(()),
+    };
+    result.and(removed)
+}
+
 /// One file, if it exists.
 fn add_file(entries: &mut Vec<Entry>, path: &Path, name: &str) -> Result<(), String> {
     match fs::read(path) {
@@ -285,6 +307,7 @@ pub fn collect(
     if let Some((path, _)) = progress {
         add_file(&mut entries, path, "App/setup-progress.json")?;
     }
+    add_records(&mut entries, &crate::history::db_path(), staging)?;
     add_tree(&mut entries, &cfg.config_dir(), "Config")?;
     add_tree(&mut entries, &cfg.custom_scripts_dir(), "LabScripts")?;
     add_file(
@@ -543,6 +566,27 @@ mod tests {
             file_name(r"..\evil", "2026/12/15"),
             "LabBackup evil 20261215.labbackup"
         );
+    }
+
+    #[test]
+    fn practical_records_are_copied_by_sqlite() {
+        let root = std::env::temp_dir().join(format!("lab-backup-records-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let staging = root.join(".staging-1");
+        fs::create_dir_all(&staging).unwrap();
+        let mut entries = Vec::new();
+        add_records(&mut entries, &root.join("none.db"), &staging).unwrap();
+        assert!(entries.is_empty());
+        let db = root.join("practicals.db");
+        drop(crate::history::History::open(&db).unwrap());
+        add_records(&mut entries, &db, &staging).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "App/practicals.db");
+        assert!(entries[0].data.starts_with(b"SQLite format 3"));
+        // The copy is not left behind, and nothing was put in the staging folder.
+        assert!(!root.join(".staging-1.practicals.db").exists());
+        assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

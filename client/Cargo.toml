@@ -1,6 +1,6 @@
 [package]
 name = "lab-client"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "Lab Client: check-in and practical files on a lab PC (runs as the student, in the notification area)"
 publish = false
@@ -22,6 +22,8 @@ ureq = { version = "3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
+# Opening the student's file in the right program (ShellExecuteW).
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 embed-manifest = "1"

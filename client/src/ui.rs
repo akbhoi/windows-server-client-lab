@@ -10,10 +10,11 @@ use crate::{
     APP,
 };
 use eframe::egui::{self, RichText, Ui};
-use lab_manager::client_link::{self, Activity, ActivityKind, FileState, MAX_ROLL};
+use lab_manager::client_link::{self, Activity, ActivityKind, FileState};
 use lab_manager::kit;
 use lab_manager::theme::{self, space, text, Tone, GREEN, INK, MUTED};
 use lab_manager::tray::WindowHandle;
+use std::collections::BTreeMap;
 
 /// The check-in form and the Submit question.
 #[derive(Default)]
@@ -227,7 +228,7 @@ fn body(ui: &mut Ui, text_: &str) {
 
 impl ClientApp {
     fn main_page(&mut self, ui: &mut Ui) {
-        let (reported, problem, activity, work, file_state, saved_at, sections) = {
+        let (reported, problem, activity, work, file_state, saved_at, sections, sizes) = {
             let state = lock(&self.shared);
             (
                 state.reported_once,
@@ -240,6 +241,11 @@ impl ClientApp {
                     .reply
                     .as_ref()
                     .map(|r| r.sections.clone())
+                    .unwrap_or_default(),
+                state
+                    .reply
+                    .as_ref()
+                    .map(|r| r.class_sizes.clone())
                     .unwrap_or_default(),
             )
         };
@@ -279,7 +285,7 @@ impl ClientApp {
                 heading(ui, &activity.title);
                 body(ui, &format!("This {} has ended.", activity.kind.noun()));
             }
-            None => self.check_in_form(ui, &activity, &sections),
+            None => self.check_in_form(ui, &activity, &sections, &sizes),
             Some(work) => self.working(ui, &activity, work, file_state, &saved_at),
         }
         if !problem.is_empty() {
@@ -291,7 +297,13 @@ impl ClientApp {
         }
     }
 
-    fn check_in_form(&mut self, ui: &mut Ui, activity: &Activity, sections: &[String]) {
+    fn check_in_form(
+        &mut self,
+        ui: &mut Ui,
+        activity: &Activity,
+        sections: &[String],
+        sizes: &BTreeMap<String, u8>,
+    ) {
         heading(ui, &activity.title);
         body(
             ui,
@@ -319,6 +331,10 @@ impl ClientApp {
         if !sections.contains(&self.form.section) {
             self.form.section.clear();
         }
+        let rolls = client_link::roll_count(sizes, &self.form.section);
+        if self.form.roll > rolls {
+            self.form.roll = 1;
+        }
         egui::Grid::new("checkin")
             .num_columns(2)
             .spacing([space::M, space::S])
@@ -344,7 +360,7 @@ impl ClientApp {
                     .width(200.0)
                     .height(320.0)
                     .show_ui(ui, |ui| {
-                        for r in 1..=MAX_ROLL {
+                        for r in 1..=rolls {
                             ui.selectable_value(&mut self.form.roll, r, r.to_string());
                         }
                     });

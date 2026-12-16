@@ -4,6 +4,7 @@ use super::{check_new_password, env, open_url, password_field, LABEL_WIDTH};
 use crate::client_link;
 use crate::config::LabConfig;
 use crate::runner::{LineKind, TaskKind};
+use crate::students;
 use crate::theme::{self, BarAction, Tone};
 use crate::validate;
 use crate::{LabApp, SettingsText};
@@ -56,6 +57,7 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     }
     settings_network_card(app, ui);
     settings_pcs_card(app, ui);
+    settings_students_card(app, ui);
     settings_folders_card(app, ui);
     if theme::primary_button(
         ui,
@@ -174,13 +176,6 @@ fn settings_pcs_card(app: &mut LabApp, ui: &mut Ui) {
             settings_row(ui, "Admin account", &mut c.admin_user);
             settings_row(ui, "Student account", &mut c.student_user);
             settings_row(ui, "Student group", &mut c.student_group);
-            settings_row(ui, "Classes for practicals", &mut t.sections);
-            ui.label("");
-            theme::hint(
-                ui,
-                "Students pick one of these in Lab Client, for example 9 A, 10 B.",
-            );
-            ui.end_row();
             ui.label("");
             ui.checkbox(
                 &mut c.reset_student_profile,
@@ -189,6 +184,111 @@ fn settings_pcs_card(app: &mut LabApp, ui: &mut Ui) {
             ui.end_row();
         });
     });
+}
+
+/// Student configuration: the classes and sections students choose from in Lab Client and how
+/// many students each section has. Names are never stored: students type theirs at check-in.
+fn settings_students_card(app: &mut LabApp, ui: &mut Ui) {
+    theme::card(
+        ui,
+        None,
+        "Students",
+        "The classes and sections students choose from in Lab Client.",
+        |ui| {
+            let c = &mut app.cfg;
+            let t = &mut app.settings_text;
+            for (class, entries) in students::group(&c.sections) {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [110.0, 20.0],
+                        egui::Label::new(
+                            RichText::new(format!("Class {class}"))
+                                .strong()
+                                .color(theme::INK),
+                        ),
+                    );
+                    let text = t.new_sections.entry(class.clone()).or_default();
+                    ui.add(theme::field(text, 60.0).hint_text("B"));
+                    if theme::button(ui, !text.trim().is_empty(), "Add section") {
+                        let section = std::mem::take(text);
+                        t.students_error =
+                            students::add_section(&mut c.sections, &class, &section).err();
+                    }
+                    if theme::button(ui, true, "Remove class") {
+                        students::remove_class(&mut c.sections, &mut c.class_sizes, &class);
+                        t.new_sections.remove(&class);
+                    }
+                });
+                ui.indent(("class", class.as_str()), |ui| {
+                    for entry in &entries {
+                        ui.horizontal(|ui| {
+                            let (_, section) = students::split(entry);
+                            let shown = if section.is_empty() {
+                                "(no section)"
+                            } else {
+                                section
+                            };
+                            ui.add_sized(
+                                [90.0, 20.0],
+                                egui::Label::new(format!("Section {shown}")),
+                            );
+                            ui.label("Students");
+                            let mut count = c.roll_count(entry);
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut count)
+                                        .range(1..=client_link::MAX_ROLL),
+                                )
+                                .changed()
+                            {
+                                c.class_sizes.insert(entry.clone(), count);
+                            }
+                            if theme::button(ui, true, "Remove") {
+                                students::remove_section(
+                                    &mut c.sections,
+                                    &mut c.class_sizes,
+                                    entry,
+                                );
+                            }
+                        });
+                    }
+                });
+                ui.add_space(theme::space::XS);
+            }
+            ui.horizontal(|ui| {
+                ui.label("New class");
+                ui.add(theme::field(&mut t.new_class, 90.0).hint_text("11"));
+                ui.label("first section");
+                ui.add(theme::field(&mut t.new_class_section, 70.0).hint_text("A"));
+                let ready =
+                    !t.new_class.trim().is_empty() && !t.new_class_section.trim().is_empty();
+                if theme::button(ui, ready, "Add class") {
+                    match students::add_section(&mut c.sections, &t.new_class, &t.new_class_section)
+                    {
+                        Ok(_) => {
+                            t.new_class.clear();
+                            t.new_class_section.clear();
+                            t.students_error = None;
+                        }
+                        Err(e) => t.students_error = Some(e),
+                    }
+                }
+            });
+            if let Some(error) = &t.students_error {
+                theme::hint(ui, error);
+            }
+            theme::hint(
+                ui,
+                &format!(
+                    "Lab Client offers roll numbers 1 to the number of students (at most {}). \
+                     Student names are not stored: each student types their name at check-in, \
+                     so a changed roll number never shows an old name. Press Save settings \
+                     after changing this.",
+                    client_link::MAX_ROLL
+                ),
+            );
+        },
+    );
 }
 
 fn settings_folders_card(app: &mut LabApp, ui: &mut Ui) {
@@ -464,7 +564,7 @@ pub fn settings_problems(app: &LabApp) -> Vec<String> {
     let mut problems = Vec::new();
     check_network_and_names(&app.cfg, &mut problems);
     check_pc_ips_and_subnets(&app.cfg, &app.settings_text, &mut problems);
-    problems.extend(section_problems(&app.settings_text.sections));
+    problems.extend(section_problems(&app.cfg.sections));
     for (label, path) in [
         ("Student files folder", &app.cfg.student_files),
         ("Software share folder", &app.cfg.software_root),
@@ -479,11 +579,10 @@ pub fn settings_problems(app: &LabApp) -> Vec<String> {
 }
 
 /// The classes students choose from in Lab Client: at least one, each short, no repeats.
-fn section_problems(text: &str) -> Vec<String> {
-    let sections = validate::split_list(text);
+fn section_problems(sections: &[String]) -> Vec<String> {
     let mut problems = Vec::new();
     if sections.is_empty() {
-        problems.push("Classes for practicals: write at least one, for example 9 A".into());
+        problems.push("Students: add at least one class, for example 9 A".into());
     }
     for (i, s) in sections.iter().enumerate() {
         if !client_link::is_section(s) {
@@ -603,7 +702,7 @@ pub fn save_settings(app: &mut LabApp) -> bool {
     app.cfg.dns_forwarders = validate::split_list(&app.settings_text.dns_forwarders);
     app.cfg.filter_subnets = validate::split_list(&app.settings_text.filter_subnets);
     app.cfg.class_folders = validate::split_list(&app.settings_text.class_folders);
-    app.cfg.sections = validate::split_list(&app.settings_text.sections);
+    app.cfg.tidy_class_sizes();
     app.cfg.tidy_pc_addresses();
     match app.cfg.save() {
         Ok(paths) => {
@@ -659,10 +758,14 @@ mod tests {
 
     #[test]
     fn sections_are_checked() {
-        assert!(section_problems("6 A, 7 A, 10-B").is_empty());
-        assert_eq!(section_problems("").len(), 1);
-        assert_eq!(section_problems("9 A, 9 a").len(), 1);
-        assert_eq!(section_problems("9/A, a very long class name").len(), 2);
+        let list = |text: &str| validate::split_list(text);
+        assert!(section_problems(&list("6 A, 7 A, 10-B")).is_empty());
+        assert_eq!(section_problems(&list("")).len(), 1);
+        assert_eq!(section_problems(&list("9 A, 9 a")).len(), 1);
+        assert_eq!(
+            section_problems(&list("9/A, a very long class name")).len(),
+            2
+        );
     }
 
     #[test]

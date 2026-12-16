@@ -13,6 +13,7 @@ pub mod custom_scripts;
 pub mod exam;
 pub mod exam_page;
 pub mod help;
+pub mod history;
 mod install;
 pub mod installers;
 pub mod kit;
@@ -27,6 +28,7 @@ pub mod runner;
 pub mod schedule;
 pub mod service;
 pub mod service_link;
+pub mod students;
 pub mod tabs;
 pub mod theme;
 pub mod tray;
@@ -265,8 +267,13 @@ pub struct SettingsText {
     pub dns_forwarders: String,
     pub filter_subnets: String,
     pub class_folders: String,
-    /// Classes and sections students choose from in Lab Client, comma-separated.
-    pub sections: String,
+    /// Settings, Students: the class and first section being added.
+    pub new_class: String,
+    pub new_class_section: String,
+    /// Settings, Students: the section being added to each class.
+    pub new_sections: std::collections::BTreeMap<String, String>,
+    /// Settings, Students: why the last Add did not work.
+    pub students_error: Option<String>,
     /// "First PC address" as typed; sets `PcIpOffset` when it is in the server's network.
     pub first_pc_ip: String,
 }
@@ -733,7 +740,7 @@ impl LabApp {
         shown.dns_forwarders = validate::split_list(&self.settings_text.dns_forwarders);
         shown.filter_subnets = validate::split_list(&self.settings_text.filter_subnets);
         shown.class_folders = validate::split_list(&self.settings_text.class_folders);
-        shown.sections = validate::split_list(&self.settings_text.sections);
+        shown.tidy_class_sizes();
         shown.tidy_pc_addresses();
         shown != *saved || self.settings_text.first_pc_ip.trim() != saved.default_pc_ip(1)
     }
@@ -750,7 +757,6 @@ impl LabApp {
         self.settings_text.dns_forwarders = self.cfg.dns_forwarders.join(", ");
         self.settings_text.filter_subnets = self.cfg.filter_subnets.join(", ");
         self.settings_text.class_folders = self.cfg.class_folders.join(", ");
-        self.settings_text.sections = self.cfg.sections.join(", ");
         self.settings_text.first_pc_ip = self.cfg.default_pc_ip(1);
     }
 

@@ -94,6 +94,25 @@ fn remove_work_dir(app: &mut LabApp, dir: &Path) {
     }
 }
 
+/// Adds the past practicals and exams of a restored backup to this server's records (those
+/// already here stay as they are).
+fn merge_records(app: &mut LabApp, copy: &Path) {
+    if !copy.is_file() {
+        return;
+    }
+    let result = crate::history::History::open_default().and_then(|mut h| h.merge_from(copy));
+    match result {
+        Ok(added) => app.note(
+            LineKind::Success,
+            format!("Practical records: {added} practical(s) and exam(s) put back."),
+        ),
+        Err(e) => app.note(
+            LineKind::Error,
+            format!("The practical records in the backup were not put back: {e}"),
+        ),
+    }
+}
+
 /// Collects the result of a finished backup job. Called every frame.
 pub fn poll(app: &mut LabApp, ctx: &egui::Context) {
     let Some(job) = &app.backup.job else {
@@ -162,6 +181,9 @@ pub fn task_finished(app: &mut LabApp, after: After, success: bool) {
         After::Restored => {
             if let Some(opened) = app.backup.opened.take() {
                 if let Some(dir) = &opened.dir {
+                    if success {
+                        merge_records(app, &dir.join("App").join("practicals.db"));
+                    }
                     remove_work_dir(app, dir);
                 }
             }

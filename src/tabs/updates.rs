@@ -60,6 +60,8 @@ pub struct UpdatesPage {
     schedule: Option<(UpdateSchedule, UpdateSchedule)>,
     /// Why the saved schedule could not be read or written.
     schedule_error: Option<String>,
+    /// "Only these" PCs is chosen for the schedule; `None` until the schedule is first shown.
+    only_pcs: Option<bool>,
     service_running: bool,
     service_checked: Option<Instant>,
     activity: Result<Vec<String>, String>,
@@ -73,6 +75,7 @@ impl Default for UpdatesPage {
             restart_at: "16:00".into(),
             schedule: None,
             schedule_error: None,
+            only_pcs: None,
             service_running: false,
             service_checked: None,
             activity: Ok(Vec::new()),
@@ -263,14 +266,21 @@ fn updates_schedule(app: &mut LabApp, ui: &mut Ui) {
             let Some((schedule, saved)) = app.updates.schedule.as_mut() else {
                 return;
             };
+            let only = app
+                .updates
+                .only_pcs
+                .get_or_insert(!schedule.computers.is_empty());
             ui.checkbox(
                 &mut schedule.enabled,
                 "Start Windows updates by themselves once a month",
             );
             ui.add_enabled_ui(schedule.enabled, |ui| {
-                schedule_fields(ui, schedule, &pc_names);
+                schedule_fields(ui, schedule, &pc_names, only);
             });
-            let problem = schedule.problem();
+            let problem = schedule.problem().or_else(|| {
+                (*only && schedule.computers.is_empty())
+                    .then_some("Tick at least one PC, or choose All lab PCs.")
+            });
             if let Some(problem) = problem {
                 theme::callout(ui, theme::Tone::Error, problem);
             } else if schedule.enabled && schedule.computers.is_empty() && pc_names.is_empty() {
@@ -318,6 +328,7 @@ fn updates_schedule(app: &mut LabApp, ui: &mut Ui) {
         if let Some((schedule, saved)) = app.updates.schedule.as_mut() {
             *schedule = saved.clone();
         }
+        app.updates.only_pcs = None;
     }
     if save {
         save_schedule(app);
@@ -358,7 +369,12 @@ fn save_schedule(app: &mut LabApp) {
     }
 }
 
-fn schedule_fields(ui: &mut Ui, schedule: &mut UpdateSchedule, pc_names: &[String]) {
+fn schedule_fields(
+    ui: &mut Ui,
+    schedule: &mut UpdateSchedule,
+    pc_names: &[String],
+    only: &mut bool,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.label("On");
         let by_weekday = matches!(schedule.day, MonthDay::Weekday { .. });
@@ -405,16 +421,33 @@ fn schedule_fields(ui: &mut Ui, schedule: &mut UpdateSchedule, pc_names: &[Strin
     ui.add_space(theme::space::XS);
     ui.horizontal_wrapped(|ui| {
         ui.label("Which PCs:");
-        let mut all = schedule.computers.is_empty();
+        let mut all = !*only;
         if theme::choice(
             ui,
             &mut all,
             &[(true, "All lab PCs"), (false, "Only these")],
         ) {
+            *only = !all;
             schedule.computers = if all { Vec::new() } else { pc_names.to_vec() };
         }
     });
-    if !schedule.computers.is_empty() {
+    if *only {
+        ui.horizontal(|ui| {
+            if theme::button(ui, schedule.computers.len() < pc_names.len(), "Select all") {
+                schedule.computers = pc_names.to_vec();
+            }
+            if theme::button(ui, !schedule.computers.is_empty(), "Clear") {
+                schedule.computers.clear();
+            }
+            theme::hint(
+                ui,
+                &format!(
+                    "{} of {} PCs chosen",
+                    schedule.computers.len(),
+                    pc_names.len()
+                ),
+            );
+        });
         ui.horizontal_wrapped(|ui| {
             for name in pc_names {
                 let mut on = schedule.computers.contains(name);
@@ -431,12 +464,6 @@ fn schedule_fields(ui: &mut Ui, schedule: &mut UpdateSchedule, pc_names: &[Strin
                 }
             }
         });
-        if schedule.computers.is_empty() {
-            // Unticking the last PC would mean "all": keep at least one.
-            if let Some(first) = pc_names.first() {
-                schedule.computers.push(first.clone());
-            }
-        }
     }
     ui.horizontal_wrapped(|ui| {
         ui.label("Restart the PCs when an update needs it:");
