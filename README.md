@@ -13,11 +13,12 @@ Management console**.
 | **Websites** | Add or remove sites with a check for duplicates; see and switch the lab-wide web filter (allow-list, block-list, off), then apply your changes with one button. |
 | **Practical** | Hand out a practical (a starting file or a blank one) to the PCs, see live who sits where and how far each file is, and collect the work: when a student presses Submit, and from every PC when it ends. Students check in with **Lab Client**, a small program next to the clock on every PC that cannot be closed. |
 | **Exam** | The same as Practical, plus a session, a seat plan (shown in red when a student sits at the wrong PC), safety copies every 10 minutes, a SHA-256 list of collected files and one zip to export. **Exam mode** locks the internet, the programs and the Student Work share for the exam and puts them back afterwards. |
-| **Updates** | Windows updates now, or by themselves once a month (run by the Lab Manager service). |
+| **Updates** | Windows updates now, or by themselves once a month (run by the Lab Manager service), with the web filter left on and a restart time you choose. |
 | **Maintenance** | MySQL database resets, Veyon PC list, the "Join this PC" kit for a new or replaced PC. |
 | **Wallpaper** | One desktop picture for every PC, locked for students. |
 | **Printers** | Share the printer that is plugged into the server with every lab PC: the PCs install its driver and add it at their next restart. Choose the students' default printer, stop students printing for a lesson, pause printing, cancel documents, print a test page. |
 | **Custom scripts** | Type a PowerShell or cmd command, or add your own .ps1, .cmd or .bat script and the files it needs; run it once on the PCs that are on, as administrator or as the signed-in user. |
+| **Backup** | Every Lab Manager setting in one file locked with a password (the lab policies, Veyon keys, AdGuard Home settings, lists, custom scripts, wallpaper); restore it on this server or a new one, and the wizard can fill in its settings from it. The newest 8 are kept in `Backups` on the drive of the software root (`D:\Backups` by default). |
 | **Settings** | Names and addresses (server, domain, network, PC count, folders), the classes students pick in Lab Client. |
 | **Help** | The setup guide (PDF/Word), release notes, scripts folder, and quick "How do I…" answers. |
 
@@ -173,6 +174,7 @@ passwords), so after a restart open Lab Manager from the desktop shortcut and it
 | Practical starting files / collected work (administrators only) | `D:\Software\Practicals\` / `D:\LabWork\Practicals\` |
 | Collected exam work (administrators only, not shared) | `D:\Exams\<session>\` |
 | Exam mode while it is on (the modes to put back) | `C:\ProgramData\LabManager\exam-mode.json` |
+| Lab Manager backups (administrators only, newest 8) | `D:\Backups\` (the drive of the software root) |
 | Group Policy backups (made before every Group Policy step) | `D:\GPO-Backups\` |
 
 Passwords you type are passed to PowerShell as environment variables of that one task — never
