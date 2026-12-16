@@ -102,26 +102,26 @@ switch ($Mode) {
         # listed twice (d and *.d).
         $first = $policy[0]
         $fqdn = @($first.Criteria | Where-Object { [string]$_.CriteriaType -eq 'Fqdn' }) | Select-Object -First 1
-        $mode = 'Unknown'
+        $liveMode = 'Unknown'
         $count = 0
         if (-not $first.IsEnabled) {
-            $mode = 'Off'
+            $liveMode = 'Off'
         }
         elseif ($null -ne $fqdn) {
             $text = [string]$fqdn.Criteria
-            if ($text.StartsWith('NE,')) { $mode = 'AllowList' }
-            elseif ($text.StartsWith('EQ,')) { $mode = 'BlockList' }
-            if ($mode -ne 'Unknown') {
+            if ($text.StartsWith('NE,')) { $liveMode = 'AllowList' }
+            elseif ($text.StartsWith('EQ,')) { $liveMode = 'BlockList' }
+            if ($liveMode -ne 'Unknown') {
                 $count = [int][math]::Floor(@($text.Substring(3).Split(',')).Count / 2)
             }
         }
-        switch ($mode) {
+        switch ($liveMode) {
             'AllowList' { Write-Host ('Web filter is ON (allow-list): lab PCs can reach only {0} listed domain(s).' -f $count) }
             'BlockList' { Write-Host ('Web filter is ON (block-list): {0} domain(s) are blocked for the lab PCs.' -f $count) }
             'Off' { Write-Host 'Web filter is OFF (the policy exists but is disabled).' }
             default { Write-Host 'Web filter policy found, but its mode could not be read (see above).' }
         }
-        Write-Output ('LABFILTER:' + (ConvertTo-Json -InputObject ([pscustomobject]@{ Mode = $mode; Count = $count }) -Compress))
+        Write-Output ('LABFILTER:' + (ConvertTo-Json -InputObject ([pscustomobject]@{ Mode = $liveMode; Count = $count }) -Compress))
         return
     }
     'Off' {

@@ -1214,6 +1214,82 @@ mod tests {
         }
     }
 
+    /// The names of a script's own parameters that carry a `[ValidateSet(...)]`, and where
+    /// the script body after its `param(...)` block starts.
+    fn validate_set_params(text: &str) -> (Vec<String>, usize) {
+        let Some(start) = text.find("\nparam(") else {
+            return (Vec::new(), 0);
+        };
+        let len = text[start..].find("\n)").unwrap_or(text.len() - start);
+        let block = &text[start..start + len];
+        let names = block
+            .lines()
+            .filter(|l| l.contains("[ValidateSet("))
+            .filter_map(|l| {
+                // The parameter's own name is the first `$` after the attribute; a later
+                // `$` could be in a default value or a comment.
+                let attr = &l[l.find("[ValidateSet(")?..];
+                let name: String = attr[attr.find('$')? + 1..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                (!name.is_empty()).then_some(name)
+            })
+            .collect();
+        (names, start + len)
+    }
+
+    /// Whether `body` (lowercase) assigns to the variable `$var` (lowercase): `$var = ...` or
+    /// `$var=...`, but not `$variable = ...` or a comparison `$var == ...`. The scripts are
+    /// plain ASCII (`scripts_are_ascii`), so byte offsets are character offsets.
+    fn assigns_to(body: &str, var: &str) -> bool {
+        let needle = format!("${var}");
+        body.match_indices(&needle).any(|(i, _)| {
+            let rest = &body[i + needle.len()..];
+            let whole_name = !rest
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let rest = rest.trim_start_matches([' ', '\t']);
+            whole_name && rest.starts_with('=') && !rest.starts_with("==")
+        })
+    }
+
+    #[test]
+    fn no_script_assigns_to_a_validated_parameter() {
+        // PowerShell variable names ignore case, so `$mode = 'Unknown'` assigns to a
+        // `[ValidateSet(...)] $Mode` parameter and fails ("cannot be validated").
+        for (name, text) in SCRIPTS {
+            let (params, body) = validate_set_params(text);
+            let lower = text[body..].to_ascii_lowercase();
+            for param in params {
+                assert!(
+                    !assigns_to(&lower, &param.to_ascii_lowercase()),
+                    "{name} assigns to its parameter ${param}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn validated_parameters_are_found() {
+        let text = "x\nparam(\n    [Parameter(Mandatory)][ValidateSet('A', 'B')][string]$Mode,\n    [ValidateSet('X')][string]$Kind = $env:LAB_KIND, # $comment\n    [string]$Name\n)\n$mode = 'C'\n";
+        let (params, body) = validate_set_params(text);
+        assert_eq!(params, ["Mode", "Kind"]);
+        assert!(text[body..].starts_with("\n)\n$mode"));
+    }
+
+    #[test]
+    fn assignments_to_a_variable_are_found() {
+        assert!(assigns_to("$mode = 'c'", "mode"));
+        assert!(assigns_to("x\n$mode='c'", "mode"));
+        assert!(assigns_to("$mode\t= 'c'", "mode"));
+        assert!(!assigns_to("$model = 'c'", "mode"));
+        assert!(!assigns_to("$mode_x = 'c'", "mode"));
+        assert!(!assigns_to("if ($mode == 'c') {}", "mode"));
+        assert!(!assigns_to("switch ($mode) {}", "mode"));
+    }
+
     #[test]
     fn write_and_read_roundtrip() {
         let dir = std::env::temp_dir().join(format!("labmanager-test-{}", std::process::id()));
