@@ -24,8 +24,9 @@
                       account) read the private key for Veyon Master, and exports the public
                       key and configuration to the share.
       VeyonComputers- adds every lab PC (name and fixed address from lab.json) to Veyon Master.
-      Office        - writes Office\configuration.xml and downloads Office to the share.
-                      Uses $env:LAB_OFFICE_KEY (MAK key; empty = KMS activation).
+      Office        - writes Office\configuration.xml (from Config\OfficeConfiguration.xml if the
+                      teacher chose their own file) and downloads Office to the share.
+                      Uses $env:LAB_OFFICE_KEY for the built-in one (MAK key; empty = KMS activation).
       RapidTyping   - folder <data drive>\RapidTyping, shared as RapidTyping, for the RapidTyping
                       classroom install. Run it before installing RapidTyping there and again
                       afterwards: the second run gives students access and protects the program files.
@@ -1001,15 +1002,72 @@ function Invoke-VeyonComputers {
 }
 
 # ----------------------------------------------------------------------------- Office
+function Write-LabOfficeConfig {
+    # Writes the teacher's own Office Deployment Tool configuration as the one the PCs install
+    # from, after the same checks as the app (office::check): XML without a DTD, a <Configuration>
+    # root, an <Add> with a <Product ID="...">. SourcePath is set to the share on every <Add>, so
+    # /download fills the share and the PCs install from it; the rest of the file is kept as is.
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Target,
+        [Parameter(Mandatory)][string]$Share
+    )
+    $settings = New-Object System.Xml.XmlReaderSettings
+    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $doc = New-Object System.Xml.XmlDocument
+    $doc.XmlResolver = $null
+    # Read as text first (UTF-8, or the encoding its BOM names, as the app saves it): a reader
+    # on the file itself refuses a file whose XML declaration names another encoding.
+    $text = [System.IO.File]::ReadAllText($Source)
+    $reader = [System.Xml.XmlReader]::Create((New-Object System.IO.StringReader($text)), $settings)
+    try {
+        $doc.Load($reader)
+    } catch {
+        throw ('{0} is not valid XML: {1} Choose the file again in Lab Manager.' -f $Source, $_.Exception.Message)
+    } finally {
+        $reader.Close()
+    }
+    $root = $doc.DocumentElement
+    if ($root.LocalName -ne 'Configuration' -or $root.NamespaceURI) {
+        throw ('{0}: the main element must be <Configuration>, not <{1}>.' -f $Source, $root.Name)
+    }
+    $adds = @($root.SelectNodes('Add'))
+    if ($adds.Count -eq 0) { throw ('{0} has no <Add> element, so it would install nothing.' -f $Source) }
+    $products = @()
+    foreach ($add in $adds) {
+        foreach ($product in @($add.SelectNodes('Product'))) {
+            $id = ([string]$product.GetAttribute('ID')).Trim()
+            if (-not $id) { throw ('{0}: a <Product> element has no ID.' -f $Source) }
+            $products += $id
+        }
+        $add.SetAttribute('SourcePath', $Share)
+    }
+    if ($products.Count -eq 0) { throw ('{0}: the <Add> element has no <Product ID="...">, so it would install nothing.' -f $Source) }
+    $display = $root.SelectSingleNode('Display')
+    if ($null -eq $display -or $display.GetAttribute('Level') -ne 'None' -or $display.GetAttribute('AcceptEULA') -ne 'TRUE') {
+        Write-Warning 'The file does not set <Display Level="None" AcceptEULA="TRUE" />: Office setup may wait for someone to click on each PC.'
+    }
+    $doc.Save($Target)
+    Write-Host ('configuration.xml written from your own file {0} (products: {1}; SourcePath {2}).' -f $Source, ($products -join ', '), $Share)
+}
+
 function Invoke-Office {
     $folder = Join-Path ([string]$Lab.SoftwareRoot) 'Office'
     $setup = Join-Path $folder 'setup.exe'
     if (-not (Test-Path -LiteralPath $setup)) { throw ('Put the Office Deployment Tool setup.exe in {0} first.' -f $folder) }
-    $key = [Environment]::GetEnvironmentVariable('LAB_OFFICE_KEY')
-    if ($key -and $key -notmatch '^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$') { throw 'The Office key must look like XXXXX-XXXXX-XXXXX-XXXXX-XXXXX.' }
-    $pidKey = if ($key) { (' PIDKEY="{0}"' -f $key) } else { '' }
     $share = '\\{0}\Software\Office' -f $Lab.ServerName
-    $xml = @"
+    $config = Join-Path $folder 'configuration.xml'
+    # The teacher's own configuration file, chosen in Lab Manager (Office card): same name as
+    # office::FILE_NAME in the app. Without it, the built-in configuration below is written.
+    $custom = Join-Path $LabConfigDir 'OfficeConfiguration.xml'
+    if (Test-Path -LiteralPath $custom) {
+        Write-LabOfficeConfig -Source $custom -Target $config -Share $share
+    } else {
+        $key = [Environment]::GetEnvironmentVariable('LAB_OFFICE_KEY')
+        if ($key -and $key -notmatch '^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$') { throw 'The Office key must look like XXXXX-XXXXX-XXXXX-XXXXX-XXXXX.' }
+        $pidKey = if ($key) { (' PIDKEY="{0}"' -f $key) } else { '' }
+        $xml = @"
 <Configuration>
   <Add OfficeClientEdition="64" Channel="PerpetualVL2024" SourcePath="$share" AllowCdnFallback="FALSE">
     <Product ID="ProPlus2024Volume"$pidKey>
@@ -1027,9 +1085,9 @@ function Invoke-Office {
   <Display Level="None" AcceptEULA="TRUE" />
 </Configuration>
 "@
-    $config = Join-Path $folder 'configuration.xml'
-    Set-Content -LiteralPath $config -Value $xml -Encoding UTF8
-    Write-Host ('configuration.xml written ({0}).' -f $(if ($key) { 'MAK key' } else { 'KMS activation' }))
+        Set-Content -LiteralPath $config -Value $xml -Encoding UTF8
+        Write-Host ('configuration.xml written ({0}).' -f $(if ($key) { 'MAK key' } else { 'KMS activation' }))
+    }
     Write-Host 'Downloading Office to the share - this can take a long time...'
     $process = Start-Process -FilePath $setup -ArgumentList ('/download "{0}"' -f $config) -WorkingDirectory $folder -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne 0) { throw ('Office download failed (exit code {0}). Check the server has internet access.' -f $process.ExitCode) }

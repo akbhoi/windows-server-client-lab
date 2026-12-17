@@ -7,7 +7,7 @@ use super::{
 use crate::config::{self, LabConfig};
 use crate::runner::{ps_quote, LineKind};
 use crate::theme::{self, Tone};
-use crate::{installers, After, LabApp, PendingTask, Tab};
+use crate::{installers, office, After, LabApp, PendingTask, Tab};
 use eframe::egui::{self, RichText, Ui};
 use std::path::Path;
 
@@ -682,8 +682,62 @@ fn step_11(app: &mut LabApp, ui: &mut Ui) {
     );
 }
 
+/// The teacher's own Office configuration file, checked at most every 2 seconds (and after each
+/// task): the page is drawn many times a second. `None`: the built-in configuration is used.
+pub(crate) fn office_status(app: &mut LabApp) -> Option<Result<office::Summary, String>> {
+    if let Some((when, status)) = &app.office_cache {
+        if when.elapsed() < std::time::Duration::from_secs(2) {
+            return status.clone();
+        }
+    }
+    let status = office::status(&app.cfg);
+    app.office_cache = Some((std::time::Instant::now(), status.clone()));
+    status
+}
+
+/// The Windows Open dialog for an Office Deployment Tool configuration file.
+fn pick_office_config() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        rfd::FileDialog::new()
+            .set_title("Choose your Office configuration file")
+            .add_filter("Office configuration (.xml)", &["xml"])
+            .pick_file()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Chooses, checks and copies the teacher's own configuration file.
+fn choose_office_config(app: &mut LabApp) {
+    let Some(path) = pick_office_config() else {
+        return;
+    };
+    app.office_cache = None;
+    match office::use_file(&app.cfg, &path) {
+        Ok(summary) => {
+            app.note(
+                LineKind::Success,
+                format!(
+                    "Office configuration: {} will be used ({}). Click \"Write configuration and \
+                     download Office\" to use it.",
+                    path.display(),
+                    summary.products.join(", ")
+                ),
+            );
+            for warning in summary.warnings {
+                app.note(LineKind::Warning, warning);
+            }
+        }
+        Err(e) => app.note(LineKind::Error, e),
+    }
+}
+
 pub(crate) fn office(app: &mut LabApp, ui: &mut Ui) {
     let busy = app.runner.is_busy();
+    let status = office_status(app);
     theme::card(
         ui,
         None,
@@ -691,21 +745,89 @@ pub(crate) fn office(app: &mut LabApp, ui: &mut Ui) {
         "Writes the Office configuration with your volume licence key and downloads Office to the \
          share. The server needs internet access for this.",
         |ui| {
-            ui.checkbox(
-                &mut app.secrets.office_kms,
-                "The school activates Office through a KMS server (no key needed)",
-            );
-            if !app.secrets.office_kms {
-                text_field(
+            match &status {
+                None => {
+                    theme::status_line(
+                        ui,
+                        false,
+                        "Configuration: built in (Office LTSC 2024 Professional Plus, 64-bit, \
+                         English, without Outlook, Skype for Business and OneDrive)",
+                    );
+                    if theme::button(ui, !busy, "Use my own configuration file...") {
+                        choose_office_config(app);
+                    }
+                }
+                Some(Ok(summary)) => {
+                    theme::status_line(
+                        ui,
+                        true,
+                        &format!(
+                            "Configuration: your own file ({})",
+                            summary.products.join(", ")
+                        ),
+                    );
+                    for warning in &summary.warnings {
+                        theme::callout(ui, Tone::Warning, warning);
+                    }
+                }
+                Some(Err(e)) => theme::callout(
                     ui,
-                    "Office LTSC 2024 MAK key:",
-                    &mut app.secrets.office_key,
-                    320.0,
-                );
+                    Tone::Error,
+                    &format!(
+                        "Your own Office configuration file cannot be used. Choose it again, or \
+                         use the built-in configuration. {e}"
+                    ),
+                ),
             }
-            if theme::primary_button(ui, !busy, "Write configuration and download Office") {
+            if status.is_some() {
+                ui.horizontal_wrapped(|ui| {
+                    if theme::button(ui, !busy, "Choose another file...") {
+                        choose_office_config(app);
+                    }
+                    if theme::button(ui, !busy, "Use the built-in configuration") {
+                        app.office_cache = None;
+                        match office::stop_using(&app.cfg) {
+                            Ok(()) => app.note(
+                                LineKind::Info,
+                                "Office configuration: the built-in one will be used again. Your \
+                                 own file was removed from the server; your original stays.",
+                            ),
+                            Err(e) => app.note(LineKind::Error, e),
+                        }
+                    }
+                });
+                theme::hint(
+                    ui,
+                    &format!(
+                        "Your file's own product key (PIDKEY) and activation settings are used. \
+                         Its SourcePath is set to \\\\{}\\Software\\Office, where Office is \
+                         downloaded and the PCs install from.",
+                        app.cfg.server_name
+                    ),
+                );
+            } else {
+                ui.checkbox(
+                    &mut app.secrets.office_kms,
+                    "The school activates Office through a KMS server (no key needed)",
+                );
+                if !app.secrets.office_kms {
+                    text_field(
+                        ui,
+                        "Office LTSC 2024 MAK key:",
+                        &mut app.secrets.office_key,
+                        320.0,
+                    );
+                }
+            }
+            let usable = !matches!(status, Some(Err(_)));
+            if theme::primary_button(
+                ui,
+                !busy && usable,
+                "Write configuration and download Office",
+            ) {
+                let custom = status.is_some();
                 let key = app.secrets.office_key.trim().to_ascii_uppercase();
-                if !app.secrets.office_kms && !is_product_key(&key) {
+                if !custom && !app.secrets.office_kms && !is_product_key(&key) {
                     app.note(
                         LineKind::Error,
                         "The key must look like XXXXX-XXXXX-XXXXX-XXXXX-XXXXX.",
@@ -716,7 +838,7 @@ pub(crate) fn office(app: &mut LabApp, ui: &mut Ui) {
                         "Invoke-LabSetup.ps1",
                         "-Step Office",
                     );
-                    if !app.secrets.office_kms {
+                    if !custom && !app.secrets.office_kms {
                         task.env = env(&[("LAB_OFFICE_KEY", &key)]);
                     }
                     app.start(task);

@@ -17,6 +17,7 @@ pub mod history;
 mod install;
 pub mod installers;
 pub mod kit;
+pub mod office;
 pub mod phone;
 pub mod phone_auth;
 pub mod phone_page;
@@ -353,6 +354,9 @@ pub struct LabApp {
     pub custom_scripts: custom_scripts::CustomScriptsPage,
     /// Last RapidTyping stage read from the disk, and when (see `tabs::rapid_typing_stage`).
     pub(crate) rapid_typing_cache: Option<(std::time::Instant, tabs::RapidTypingStage)>,
+    /// Last check of the teacher's own Office configuration file, and when
+    /// (see `tabs::office_status`); `None` inside means the built-in one.
+    pub(crate) office_cache: Option<(std::time::Instant, Option<Result<office::Summary, String>>)>,
 
     /// Latest results, newest last; at most `MAX_FLASHES` are kept.
     pub flashes: Vec<Flash>,
@@ -554,6 +558,7 @@ impl LabApp {
             printers: printers::PrintersPage::default(),
             custom_scripts: custom_scripts::CustomScriptsPage::default(),
             rapid_typing_cache: None,
+            office_cache: None,
             flashes: Vec::new(),
             console_open: false,
             startup_pending,
@@ -1031,6 +1036,8 @@ impl LabApp {
         }
         // A task may have installed, protected or allowed RapidTyping: read it again.
         self.rapid_typing_cache = None;
+        // A restore may have put back (or replaced) the teacher's Office configuration file.
+        self.office_cache = None;
         if done.kind == TaskKind::Status && done.quiet && !done.success {
             self.pcs_auto_paused = true;
             self.note(
