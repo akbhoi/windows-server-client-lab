@@ -111,8 +111,13 @@ function Set-WindowsDnsListen {
     # No address = listen on all addresses (the Windows default).
     param([string]$Address)
     $listen = @((Get-DnsServerSetting -All).ListeningIPAddress | ForEach-Object { $_.IPAddressToString })
+    # Rerun: no restart needed when it already listens as asked (no addresses listed = all addresses).
     if ($Address -and $listen.Count -eq 1 -and $listen[0] -eq $Address) {
-        Write-Host ('Windows DNS already listens on {0} only.' -f $Address)   # rerun: no restart needed
+        Write-Host ('Windows DNS already listens on {0} only.' -f $Address)
+        return
+    }
+    if (-not $Address -and $listen.Count -eq 0) {
+        Write-Host 'Windows DNS already listens on all addresses.'
         return
     }
     $arguments = @('/ResetListenAddresses')
