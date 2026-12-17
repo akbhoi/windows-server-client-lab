@@ -17,6 +17,9 @@ ytimg.com
 googlevideo.com
 cookielaw.org
 
+# --- Maven Central (NetBeans downloads Maven plugins and libraries for Java projects) ---
+maven.apache.org
+
 # --- Windows internet check (stops the "No internet" globe icon) ---
 msftconnecttest.com
 msftncsi.com
