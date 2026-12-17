@@ -11,7 +11,7 @@
       - RapidTyping from \\<server>\RapidTyping, once it is installed there
         (Invoke-LabSetup.ps1 -Step RapidTyping).
     Everything else is blocked for students: other programs in Program Files, Windows
-    accessories (Notepad, Paint, Calculator ...), command prompt and PowerShell, programs on
+    accessories (Notepad, Paint, Calculator ...), PowerShell, programs on
     the Desktop, in Documents, in Downloads or on a pen drive, and Microsoft Store apps.
     Administrators (you) are never restricted.
 

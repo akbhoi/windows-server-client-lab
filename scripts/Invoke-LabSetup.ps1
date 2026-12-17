@@ -759,7 +759,10 @@ function Invoke-GroupPolicy {
     $system = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System'
     Set-LabPolicy $r $explorer 'NoControlPanel' DWord 1
     Set-LabPolicy $r $explorer 'NoRun' DWord 1
-    Set-LabPolicy $r 'HKCU\Software\Policies\Microsoft\Windows\System' 'DisableCMD' DWord 1
+    # 2 = no interactive command prompt, but batch files still run: NetBeans builds and runs
+    # Maven projects through "cmd /c mvn.cmd", which value 1 refuses. Which batch files a student
+    # may run is up to the AppLocker script rules (Windows and Program Files only).
+    Set-LabPolicy $r 'HKCU\Software\Policies\Microsoft\Windows\System' 'DisableCMD' DWord 2
     Set-LabPolicy $r $system 'DisableRegistryTools' DWord 1
     Set-LabPolicy $r $system 'DisableLockWorkstation' DWord 1
     Set-LabPolicy $r $system 'DisableChangePassword' DWord 1

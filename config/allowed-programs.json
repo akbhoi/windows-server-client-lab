@@ -26,8 +26,6 @@
     "%PROGRAMFILES%\\Google\\Chrome\\*"
   ],
   "BlockedWindowsTools": [
-    "%SYSTEM32%\\cmd.exe",
-    "%WINDIR%\\SysWOW64\\cmd.exe",
     "%SYSTEM32%\\WindowsPowerShell\\*",
     "%WINDIR%\\SysWOW64\\WindowsPowerShell\\*",
     "%WINDIR%\\regedit.exe",
@@ -56,6 +54,9 @@
     "%SYSTEM32%\\ftp.exe",
     "%SYSTEM32%\\wsl.exe"
   ],
-  "DisabledWindowsTools": [],
+  "DisabledWindowsTools": [
+    "%SYSTEM32%\\cmd.exe",
+    "%WINDIR%\\SysWOW64\\cmd.exe"
+  ],
   "BlockStoreApps": true
 }

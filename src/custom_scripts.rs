@@ -824,8 +824,9 @@ fn run_controls(
         theme::callout(
             ui,
             Tone::Warning,
-            "The allowed-programs rules are enforced: students may not start cmd.exe or \
-             PowerShell, so this is blocked when it runs as a student. Run it as Administrator, \
+            "The allowed-programs rules are enforced: students may not run PowerShell, or batch \
+             files from outside Windows and Program Files, so this is blocked when it runs as a \
+             student. Run it as Administrator, \
              or set the rules to Audit on the Allowed programs page first.",
         );
     }

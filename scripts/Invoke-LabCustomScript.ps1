@@ -15,7 +15,8 @@
            -As User   as the user signed in on the PC (normally the student), without admin
                       rights, through a one-off scheduled task. PCs where nobody is signed in
                       are skipped. When the allowed-programs rules are enforced, students may
-                      not start cmd.exe or PowerShell, so the script is blocked;
+                      not run PowerShell, or batch files from outside Windows and Program
+                      Files (this script's folder), so the script is blocked;
       4. waits at most -TimeoutMinutes, prints the script's output and exit code per PC, and
          deletes the copied folder again.
     Input is closed (a "pause" does not wait). A script that is still running after the time
@@ -251,7 +252,7 @@ try {
                         elseif ($code -eq 267014) { $result.Result = 'Timeout' }   # 0x41306: stopped at the time limit
                         elseif ($code -eq 2147943660) {
                             # 0x800704EC ERROR_ACCESS_DISABLED_BY_POLICY
-                            $result.Output = 'Blocked by the allowed-programs rules (students may not start cmd.exe or PowerShell).'
+                            $result.Output = 'Blocked by the allowed-programs rules (students may not run PowerShell, or batch files from outside Windows and Program Files).'
                         }
                     }
                 }
