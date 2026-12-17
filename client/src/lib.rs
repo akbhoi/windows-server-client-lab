@@ -598,8 +598,10 @@ mod tests {
                 assert_eq!(file_state(&work.dir(&files), &work.file).0, FileState::Open);
             }
         }
-        assert!(String::from_utf8_lossy(blank_file("odb"))
-            .contains("application/vnd.oasis.opendocument.base"));
+        let odb = String::from_utf8_lossy(blank_file("odb"));
+        assert!(odb.contains("application/vnd.oasis.opendocument.base"));
+        // The embedded database's folder: without it the first open fails ("No storage").
+        assert!(odb.contains("database/"));
         assert_eq!(program_for("docx"), Some("WINWORD.EXE"));
         assert_eq!(program_for("accdb"), Some("MSACCESS.EXE"));
         assert_eq!(program_for("odb"), Some("soffice.exe"));

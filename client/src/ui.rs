@@ -15,6 +15,7 @@ use lab_manager::kit;
 use lab_manager::theme::{self, space, text, Tone, GREEN, INK, MUTED};
 use lab_manager::tray::WindowHandle;
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 /// The check-in form and the Submit question.
 #[derive(Default)]
@@ -24,6 +25,19 @@ struct Form {
     name: String,
     error: String,
     confirm_submit: bool,
+    /// When "Open my file" (or Start) last started the program, until the file shows as open.
+    opening_since: Option<Instant>,
+}
+
+/// How long "Open my file" stays greyed out after a press while the program starts. LibreOffice
+/// and Access can take this long on a cold start; once the file shows as open, the open state
+/// keeps the button greyed out instead.
+const OPENING_SECONDS: u64 = 60;
+
+/// Whether "Open my file" may be pressed: not while the file is open, nor while it is starting.
+fn can_open(file_state: FileState, opening_since: Option<Instant>) -> bool {
+    file_state != FileState::Open
+        && opening_since.is_none_or(|t| t.elapsed() >= Duration::from_secs(OPENING_SECONDS))
 }
 
 struct ClientApp {
@@ -403,7 +417,10 @@ impl ClientApp {
             ) {
                 Ok(work) => {
                     self.form.error = match open_work(&self.args, &work) {
-                        Ok(()) => String::new(),
+                        Ok(()) => {
+                            self.form.opening_since = Some(Instant::now());
+                            String::new()
+                        }
                         Err(e) => e,
                     };
                     lock(&self.shared).work = Some(work);
@@ -470,11 +487,25 @@ impl ClientApp {
             );
             ui.add_space(space::M);
         }
-        if kit::client_button(ui, true, "Open my file") {
+        if file_state == FileState::Open {
+            // It opened: closing it later makes the button available again at once.
+            self.form.opening_since = None;
+        }
+        let may_open = can_open(file_state, self.form.opening_since);
+        if kit::client_button(ui, may_open, "Open my file") {
             self.form.error = match open_work(&self.args, &work) {
-                Ok(()) => String::new(),
+                Ok(()) => {
+                    self.form.opening_since = Some(Instant::now());
+                    String::new()
+                }
                 Err(e) => e,
             };
+        }
+        if file_state == FileState::Open {
+            theme::hint(ui, "Your file is open. Find it on the taskbar.");
+        } else if !may_open {
+            theme::hint(ui, "Your file is opening. Please wait.");
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
         ui.add_space(space::S);
         let open = file_state == FileState::Open;
@@ -781,6 +812,20 @@ mod tray {
 mod tests {
     use super::*;
     use lab_manager::client_link::{CheckIn, Reply};
+
+    #[test]
+    fn open_my_file_is_greyed_out_while_opening_or_open() {
+        assert!(can_open(FileState::Saved, None));
+        assert!(can_open(FileState::None, None));
+        assert!(!can_open(FileState::Open, None));
+        assert!(!can_open(FileState::Saved, Some(Instant::now())));
+        // A machine started less than a minute ago has no Instant that far back.
+        if let Some(long_ago) = Instant::now().checked_sub(Duration::from_secs(OPENING_SECONDS + 1))
+        {
+            assert!(can_open(FileState::Saved, Some(long_ago)));
+            assert!(!can_open(FileState::Open, Some(long_ago)));
+        }
+    }
 
     #[test]
     fn waits_for_the_student_only_when_needed() {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.1 — 2026-12-17
+
+- Fixed: a blank LibreOffice Base practical file could fail the first time it was opened with
+  "The connection to the data source ... could not be established. No storage or URL was
+  given." (it worked when opened again). The blank file now includes the empty database folder
+  LibreOffice expects.
+- Changed: in Lab Client, **Open my file** is greyed out while the file is opening (up to a
+  minute) and while it is open, so a student cannot open it several times.
+
 ## 2.1.0 — 2026-12-16
 
 - New: **practical records**. Every practical and exam, with each seat's check-in, submit and
