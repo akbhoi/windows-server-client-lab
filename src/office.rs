@@ -71,9 +71,12 @@ pub fn check(text: &str) -> Result<Summary, String> {
     }
 
     let display = root.children().find(|n| n.has_tag_name("Display"));
-    let silent = display
-        .and_then(|d| d.attribute("Level"))
-        .is_some_and(|level| level.eq_ignore_ascii_case("None"));
+    let silent = display.is_some_and(|d| {
+        d.attribute("Level")
+            .is_some_and(|level| level.eq_ignore_ascii_case("None"))
+            && d.attribute("AcceptEULA")
+                .is_some_and(|accept| accept.eq_ignore_ascii_case("TRUE"))
+    });
     if !silent {
         summary.warnings.push(
             "The file does not set <Display Level=\"None\" AcceptEULA=\"TRUE\" />, so Office \
@@ -182,7 +185,7 @@ mod tests {
 
         let built_in = r#"<?xml version="1.0" encoding="utf-8"?>
 <Configuration><Add><Product ID="ProPlus2024Volume" /></Add>
-<Display Level="none" /></Configuration>"#;
+<Display Level="none" AcceptEULA="true" /></Configuration>"#;
         assert_eq!(check(built_in).unwrap().warnings, Vec::<String>::new());
     }
 
@@ -190,6 +193,8 @@ mod tests {
     fn visible_setup_is_a_warning() {
         let text = GOOD.replace("Level=\"None\"", "Level=\"Full\"");
         assert!(check(&text).unwrap().warnings[0].contains("Display Level"));
+        let text = GOOD.replace(" AcceptEULA=\"TRUE\"", "");
+        assert!(check(&text).unwrap().warnings[0].contains("AcceptEULA"));
         let text =
             r#"<Configuration><Add><Product ID="ProPlus2024Volume" /></Add></Configuration>"#;
         assert_eq!(check(text).unwrap().warnings.len(), 1);

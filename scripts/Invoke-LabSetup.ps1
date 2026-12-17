@@ -1017,7 +1017,10 @@ function Write-LabOfficeConfig {
     $settings.XmlResolver = $null
     $doc = New-Object System.Xml.XmlDocument
     $doc.XmlResolver = $null
-    $reader = [System.Xml.XmlReader]::Create($Source, $settings)
+    # Read as text first (UTF-8, or the encoding its BOM names, as the app saves it): a reader
+    # on the file itself refuses a file whose XML declaration names another encoding.
+    $text = [System.IO.File]::ReadAllText($Source)
+    $reader = [System.Xml.XmlReader]::Create((New-Object System.IO.StringReader($text)), $settings)
     try {
         $doc.Load($reader)
     } catch {
@@ -1042,7 +1045,7 @@ function Write-LabOfficeConfig {
     }
     if ($products.Count -eq 0) { throw ('{0}: the <Add> element has no <Product ID="...">, so it would install nothing.' -f $Source) }
     $display = $root.SelectSingleNode('Display')
-    if ($null -eq $display -or $display.GetAttribute('Level') -ne 'None') {
+    if ($null -eq $display -or $display.GetAttribute('Level') -ne 'None' -or $display.GetAttribute('AcceptEULA') -ne 'TRUE') {
         Write-Warning 'The file does not set <Display Level="None" AcceptEULA="TRUE" />: Office setup may wait for someone to click on each PC.'
     }
     $doc.Save($Target)
