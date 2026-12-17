@@ -15,6 +15,19 @@ use lab_manager::kit;
 use lab_manager::theme::{self, space, text, Tone, GREEN, INK, MUTED};
 use lab_manager::tray::WindowHandle;
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+/// How long "Open my file" stays greyed out after a click while the program starts. Office on
+/// a lab PC can take this long the first time; a file the client cannot see as open (no lock
+/// file) can be opened again after it.
+const OPENING: Duration = Duration::from_secs(30);
+
+/// Whether "Open my file" may be pressed: not while the file is open, and not while a program
+/// started by an earlier click is still starting.
+fn can_open(file_state: FileState, opening_since: Option<Instant>, now: Instant) -> bool {
+    file_state != FileState::Open
+        && opening_since.is_none_or(|since| now.saturating_duration_since(since) >= OPENING)
+}
 
 /// The check-in form and the Submit question.
 #[derive(Default)]
@@ -24,6 +37,8 @@ struct Form {
     name: String,
     error: String,
     confirm_submit: bool,
+    /// When "Open my file" (or check-in) last started the file's program.
+    opening_since: Option<Instant>,
 }
 
 struct ClientApp {
@@ -403,7 +418,10 @@ impl ClientApp {
             ) {
                 Ok(work) => {
                     self.form.error = match open_work(&self.args, &work) {
-                        Ok(()) => String::new(),
+                        Ok(()) => {
+                            self.form.opening_since = Some(Instant::now());
+                            String::new()
+                        }
                         Err(e) => e,
                     };
                     lock(&self.shared).work = Some(work);
@@ -470,14 +488,38 @@ impl ClientApp {
             );
             ui.add_space(space::M);
         }
-        if kit::client_button(ui, true, "Open my file") {
+        let open = file_state == FileState::Open;
+        if open {
+            // The program has the file: from now on the lock file says whether it is open.
+            self.form.opening_since = None;
+        }
+        let now = Instant::now();
+        if kit::client_button(
+            ui,
+            can_open(file_state, self.form.opening_since, now),
+            "Open my file",
+        ) {
             self.form.error = match open_work(&self.args, &work) {
-                Ok(()) => String::new(),
+                Ok(()) => {
+                    self.form.opening_since = Some(now);
+                    String::new()
+                }
                 Err(e) => e,
             };
         }
+        if open {
+            ui.add_space(space::XS);
+            theme::hint(ui, "Your file is open. Find it on the taskbar.");
+        } else if let Some(since) = self.form.opening_since {
+            let waited = now.saturating_duration_since(since);
+            if waited < OPENING {
+                ui.add_space(space::XS);
+                theme::hint(ui, "Your file is opening. Please wait.");
+                // Wake up to enable the button again if the program never shows the file open.
+                ui.ctx().request_repaint_after(OPENING - waited);
+            }
+        }
         ui.add_space(space::S);
-        let open = file_state == FileState::Open;
         if self.form.confirm_submit {
             theme::callout(
                 ui,
@@ -781,6 +823,21 @@ mod tray {
 mod tests {
     use super::*;
     use lab_manager::client_link::{CheckIn, Reply};
+
+    #[test]
+    fn open_my_file_waits_while_opening_and_while_open() {
+        let start = Instant::now();
+        assert!(can_open(FileState::Saved, None, start));
+        assert!(!can_open(FileState::Saved, Some(start), start));
+        assert!(!can_open(
+            FileState::Saved,
+            Some(start),
+            start + OPENING - Duration::from_secs(1)
+        ));
+        assert!(can_open(FileState::Saved, Some(start), start + OPENING));
+        assert!(!can_open(FileState::Open, None, start));
+        assert!(!can_open(FileState::Open, Some(start), start + OPENING));
+    }
 
     #[test]
     fn waits_for_the_student_only_when_needed() {
