@@ -819,11 +819,12 @@ mod tests {
         assert!(can_open(FileState::None, None));
         assert!(!can_open(FileState::Open, None));
         assert!(!can_open(FileState::Saved, Some(Instant::now())));
-        let long_ago = Instant::now()
-            .checked_sub(Duration::from_secs(OPENING_SECONDS + 1))
-            .unwrap();
-        assert!(can_open(FileState::Saved, Some(long_ago)));
-        assert!(!can_open(FileState::Open, Some(long_ago)));
+        // A machine started less than a minute ago has no Instant that far back.
+        if let Some(long_ago) = Instant::now().checked_sub(Duration::from_secs(OPENING_SECONDS + 1))
+        {
+            assert!(can_open(FileState::Saved, Some(long_ago)));
+            assert!(!can_open(FileState::Open, Some(long_ago)));
+        }
     }
 
     #[test]
