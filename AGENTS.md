@@ -42,6 +42,7 @@ src/wizard.rs               first-run setup wizard (pages, step rail, checklists
 src/phone*.rs, src/phone_site/  phone access: settings, Cloudflare Access check, the phone website (in the service), the Phone access page
 src/install.rs              copy the exe to Program Files, desktop + Start menu shortcuts
 src/installers.rs           Software page "Installer on the share", step 5 checklist, Import-LabInstaller task
+src/office.rs               the teacher's own Office configuration XML (check, copy to Config\OfficeConfiguration.xml)
 src/help.rs                 Help tab (Docs/Scripts next to the exe, how-to list)
 installer/                  WiX v7 .msi (Package.wxs) + setup .exe (Bundle.wxs), build.ps1 -> the dist folder
 src/runner.rs               background PowerShell runner (prelude/epilogue, env secrets, output streaming)

@@ -33,6 +33,8 @@ tiny_http = "0.12"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 # Practical records (practicals.db): SQLite built into the exe, no server or password.
 rusqlite = { version = "0.44", features = ["bundled"] }
+# Checks a teacher's own Office Deployment Tool configuration file before it is used.
+roxmltree = "0.21"
 
 # Windows Open dialogs for choosing installer files.
 [target.'cfg(windows)'.dependencies]

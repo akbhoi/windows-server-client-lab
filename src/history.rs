@@ -515,6 +515,8 @@ mod tests {
             Some(at(11, 40))
         );
         assert!(history.open_seats("missing").unwrap().is_none());
+        // Windows cannot delete a database file that is still open.
+        drop(history);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -546,6 +548,7 @@ mod tests {
         let exams = history.past(ActivityKind::Exam, 10).unwrap();
         assert_eq!(exams.len(), 1);
         assert_eq!(exams[0].kind, ActivityKind::Exam);
+        drop(history);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -581,6 +584,7 @@ mod tests {
         assert!(!dir.join("missing.db").exists());
         std::fs::write(dir.join("bad.db"), b"not sqlite").unwrap();
         assert!(new.merge_from(&dir.join("bad.db")).is_err());
+        drop((old, new));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
