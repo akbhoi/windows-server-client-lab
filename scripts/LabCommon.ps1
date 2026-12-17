@@ -235,6 +235,38 @@ function Invoke-LabNative {
     return $output
 }
 
+function Set-LabDnsForwarder {
+    # Points Windows DNS at the given forwarders. Safe to run again: nothing changes when they are
+    # already set. Set-DnsServerForwarder only says "Failed to reset forwarders" when the DNS
+    # server refuses, so on failure the same change is tried with dnscmd, whose error names the reason.
+    param([Parameter(Mandatory)][string[]]$IPAddress, [Parameter(Mandatory)][bool]$UseRootHint)
+    $ready = $false
+    for ($try = 1; $try -le 30 -and -not $ready; $try++) {
+        try { $current = Get-DnsServerForwarder; $ready = $true }
+        catch {
+            # The DNS service may still be starting after a restart: wait and ask again.
+            Write-Verbose ('Windows DNS not answering yet: {0}' -f $_.Exception.Message)
+            Start-Sleep -Seconds 1
+        }
+    }
+    if (-not $ready) { throw 'Windows DNS (service DNS) does not answer. Check that the DNS Server service is running.' }
+    $have = @($current.IPAddress | ForEach-Object { $_.IPAddressToString })
+    $want = @($IPAddress | ForEach-Object { [string]$_ })
+    if ((($have -join ',') -eq ($want -join ',')) -and ([bool]$current.UseRootHint -eq $UseRootHint)) {
+        Write-Host ('Windows DNS already forwards to {0}.' -f ($want -join ', '))
+        return
+    }
+    try {
+        Set-DnsServerForwarder -IPAddress $want -UseRootHint $UseRootHint
+    }
+    catch {
+        Write-Warning ('Set-DnsServerForwarder: {0} Trying dnscmd.' -f $_.Exception.Message)
+        $mode = '/Slave'   # /Slave = forwarders only, no root hints
+        if ($UseRootHint) { $mode = '/NoSlave' }
+        $null = Invoke-LabNative -Path (Join-Path $env:SystemRoot 'System32\dnscmd.exe') -Arguments (@('/ResetForwarders') + $want + @($mode))
+    }
+}
+
 function Write-LabRemoteError {
     # Prints the errors collected by Invoke-Command -ErrorVariable, one line per PC.
     param($ErrorList)

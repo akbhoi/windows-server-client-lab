@@ -110,6 +110,11 @@ function Add-AdGuardAddress {
 function Set-WindowsDnsListen {
     # No address = listen on all addresses (the Windows default).
     param([string]$Address)
+    $listen = @((Get-DnsServerSetting -All).ListeningIPAddress | ForEach-Object { $_.IPAddressToString })
+    if ($Address -and $listen.Count -eq 1 -and $listen[0] -eq $Address) {
+        Write-Host ('Windows DNS already listens on {0} only.' -f $Address)   # rerun: no restart needed
+        return
+    }
     $arguments = @('/ResetListenAddresses')
     if ($Address) { $arguments += $Address }
     $null = Invoke-Native -FilePath (Join-Path $env:SystemRoot 'System32\dnscmd.exe') -Arguments $arguments
@@ -225,7 +230,7 @@ function Invoke-Install {
     Install-AdGuardFile -Zip (Get-AdGuardZip)
     Initialize-AdGuard -Ip $ip
     Set-AdGuardDns
-    Set-DnsServerForwarder -IPAddress $ip -UseRootHint $false
+    Set-LabDnsForwarder -IPAddress @($ip) -UseRootHint $false
     Clear-DnsServerCache -Force
     Write-Host ('Windows DNS now sends internet look-ups to AdGuard Home ({0}).' -f $ip)
     Test-AdGuard
@@ -249,7 +254,7 @@ function Invoke-Status {
 
 function Invoke-Remove {
     Import-Module DnsServer
-    Set-DnsServerForwarder -IPAddress @($Lab.DnsForwarders | ForEach-Object { [string]$_ }) -UseRootHint $true
+    Set-LabDnsForwarder -IPAddress @($Lab.DnsForwarders | ForEach-Object { [string]$_ }) -UseRootHint $true
     Write-Host ('Windows DNS forwards to {0} again.' -f (@($Lab.DnsForwarders) -join ', '))
     $service = Get-AdGuardService
     if ($service) {

@@ -135,11 +135,11 @@ function Invoke-Network {
     Set-DnsClientServerAddress -InterfaceIndex $adapter.InterfaceIndex -ServerAddresses ([string]$Lab.ServerIp)
     if (@(Get-Service | Where-Object Name -eq 'AdGuardHome').Count -gt 0) {
         # AdGuard Home is installed: keep sending look-ups through it (Install-LabAdGuard.ps1).
-        Set-DnsServerForwarder -IPAddress ([string]$Lab.AdGuardIp) -UseRootHint $false
+        Set-LabDnsForwarder -IPAddress @([string]$Lab.AdGuardIp) -UseRootHint $false
         Write-Host ('DNS forwarder: AdGuard Home on {0} (it uses {1}).' -f $Lab.AdGuardIp, (@($Lab.DnsForwarders) -join ', '))
     }
     else {
-        Set-DnsServerForwarder -IPAddress @($Lab.DnsForwarders)
+        Set-LabDnsForwarder -IPAddress @($Lab.DnsForwarders | ForEach-Object { [string]$_ }) -UseRootHint $true
         Write-Host ('DNS forwarders: {0}' -f (@($Lab.DnsForwarders) -join ', '))
     }
     $first = [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + 1)
