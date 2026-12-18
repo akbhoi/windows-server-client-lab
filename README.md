@@ -87,6 +87,13 @@ MSBuild for that:
 & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\MSBuild.exe" installer\LabManager.wixproj -t:AcceptEula -p:EulaId=wix7
 ```
 
+**On GitHub instead:** `.github/workflows/release.yml` runs the tests and `installer\build.ps1`
+on GitHub's Windows machine for every pushed tag `v<version>` (and by hand from the Actions
+tab), and attaches the installers and `LabClient-<version>.exe` to a draft release. It accepts
+the WiX licence there only after you set the repository variable `WIX_OSMF_EULA_ACCEPTED` to
+`true` (Settings > Secrets and variables > Actions > Variables), which you do once you have read
+and accepted it.
+
 Install and update Lab Manager with the same kind of file (the .exe is recommended): the setup
 .exe and the bare .msi appear as different entries in Installed apps. The files are not
 code-signed, so SmartScreen shows "unknown publisher" (More info, Run anyway).

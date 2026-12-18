@@ -1,0 +1,78 @@
+# Builds Lab Manager on GitHub's Windows machine: the tests, then installer\build.ps1.
+# A pushed tag v<version> (signed on the maintainer's PC) gets a draft release with the
+# installers; the notes are written and the release published by hand.
+#
+# WiX v7 builds only after its licence (the Open Source Maintenance Fee EULA,
+# https://docs.firegiant.com/wix/osmf/) is accepted on the build machine. The workflow never
+# accepts it by itself: it does so only when the repository owner has set the repository
+# variable WIX_OSMF_EULA_ACCEPTED to true (Settings > Secrets and variables > Actions > Variables).
+name: Release build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the WiX licence was accepted by the repository owner
+        shell: pwsh
+        env:
+          ACCEPTED: ${{ vars.WIX_OSMF_EULA_ACCEPTED }}
+        run: |
+          if ($env:ACCEPTED -ne 'true') {
+            throw 'Set the repository variable WIX_OSMF_EULA_ACCEPTED to true once you have read and accepted the WiX OSMF EULA (https://docs.firegiant.com/wix/osmf/).'
+          }
+
+      - name: Check that the tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $toml = Get-Content -LiteralPath Cargo.toml -Raw
+          $version = [regex]::Match($toml, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match version $version in Cargo.toml." }
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Accept the WiX licence (accepted by the repository owner, see above)
+        run: msbuild installer\LabManager.wixproj -t:AcceptEula -p:EulaId=wix7
+
+      - name: Build the installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\installer\build.ps1
+          $toml = Get-Content -LiteralPath Cargo.toml -Raw
+          $version = [regex]::Match($toml, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          Copy-Item -LiteralPath target\release\lab-client.exe -Destination ('dist\LabClient-{0}.exe' -f $version)
+          Get-ChildItem dist | ForEach-Object { '{0}  {1}  {2}' -f $_.Name, $_.Length, (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lab-manager-installers
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Draft release with the installers
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist).FullName --draft --verify-tag `
+            --title "Lab Manager $version" --notes "Draft: notes to be written before publishing."
