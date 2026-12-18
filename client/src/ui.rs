@@ -10,7 +10,7 @@ use crate::{
     APP,
 };
 use eframe::egui::{self, RichText, Ui};
-use lab_manager::client_link::{self, Activity, ActivityKind, FileState};
+use lab_manager::client_link::{self, Activity, ActivityKind, FileState, Restore};
 use lab_manager::kit;
 use lab_manager::theme::{self, space, text, Tone, GREEN, INK, MUTED};
 use lab_manager::tray::WindowHandle;
@@ -27,6 +27,8 @@ struct Form {
     confirm_submit: bool,
     /// When "Open my file" (or Start) last started the program, until the file shows as open.
     opening_since: Option<Instant>,
+    /// Open the file as soon as the server has copied it back (a later class).
+    open_when_ready: bool,
 }
 
 /// How long "Open my file" stays greyed out after a press while the program starts. LibreOffice
@@ -416,13 +418,19 @@ impl ClientApp {
                 &self.form.name,
             ) {
                 Ok(work) => {
-                    self.form.error = match open_work(&self.args, &work) {
-                        Ok(()) => {
-                            self.form.opening_since = Some(Instant::now());
-                            String::new()
-                        }
-                        Err(e) => e,
-                    };
+                    if work.waiting {
+                        // Opened once the server has brought the earlier work.
+                        self.form.open_when_ready = true;
+                        self.form.error.clear();
+                    } else {
+                        self.form.error = match open_work(&self.args, &work) {
+                            Ok(()) => {
+                                self.form.opening_since = Some(Instant::now());
+                                String::new()
+                            }
+                            Err(e) => e,
+                        };
+                    }
                     lock(&self.shared).work = Some(work);
                 }
                 Err(e) => self.form.error = e,
@@ -463,6 +471,34 @@ impl ClientApp {
         });
         ui.add_space(space::M);
 
+        if work.waiting {
+            let (tone, text_) = match activity.restore {
+                Restore::Failed => (
+                    Tone::Warning,
+                    "Your work from the last class could not be copied to this computer yet. \
+                     The server tries again in a few minutes. If it keeps failing, tell your \
+                     teacher.",
+                ),
+                _ => (
+                    Tone::Info,
+                    "Getting your work from the last class. It opens by itself when it is here.",
+                ),
+            };
+            theme::callout(ui, tone, text_);
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+        if self.form.open_when_ready {
+            self.form.open_when_ready = false;
+            self.form.error = match open_work(&self.args, &work) {
+                Ok(()) => {
+                    self.form.opening_since = Some(Instant::now());
+                    String::new()
+                }
+                Err(e) => e,
+            };
+        }
+
         if work.submitted {
             let text_ = if activity.collected {
                 format!(
@@ -476,6 +512,10 @@ impl ClientApp {
                 )
             };
             theme::callout(ui, Tone::Success, &text_);
+            return;
+        }
+        if activity.ended && activity.collected {
+            theme::callout(ui, Tone::Success, "Time is up. Your teacher has your work.");
             return;
         }
         if activity.ended {
@@ -851,6 +891,8 @@ mod tests {
             file: "f".into(),
             submitted: false,
             submitted_at: String::new(),
+            round: 0,
+            waiting: false,
         });
         assert!(!needs_student(&state), "working");
         if let Some(a) = state.reply.as_mut().and_then(|r| r.activity.as_mut()) {

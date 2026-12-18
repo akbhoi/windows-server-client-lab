@@ -3,6 +3,8 @@
 //! (section, roll number, name), gives the student their own copy of the practical file in
 //! `<StudentFiles>\Practical\<id>`, and tells the Lab Manager service on the server how the
 //! work is going. The server collects the files itself; Lab Client never sends files.
+//! In a later class of the same practical (Resume) the server copies the student's last
+//! collected file to the PC they check in at; Lab Client waits for it instead of making a new one.
 //!
 //! It has no Close, Quit or Exit: closing the window only hides it.
 
@@ -10,7 +12,7 @@ mod ui;
 
 use chrono::{DateTime, Local};
 use lab_manager::client_link::{
-    self, Activity, ActivityKind, CheckIn, FileState, Reply, Report, PORT, REPORT_PATH,
+    self, Activity, ActivityKind, CheckIn, FileState, Reply, Report, Restore, PORT, REPORT_PATH,
     REPORT_SECONDS,
 };
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,8 @@ use std::time::Duration;
 pub const APP: &str = "LabClient";
 /// The file next to the student's work that remembers the check-in.
 const LOCAL_FILE: &str = "checkin.json";
+/// Where files left from an earlier class go at a new check-in (the server collects them).
+const EARLIER_DIR: &str = "Earlier";
 
 /// Command line: `lab-client.exe --server SERVER01 --files C:\StudentFiles [--port 8471]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +83,13 @@ pub struct LocalWork {
     /// "HH:MM" when Submit was pressed.
     #[serde(default)]
     pub submitted_at: String,
+    /// The class of the practical this check-in belongs to ([`Activity::round`]).
+    #[serde(default)]
+    pub round: u32,
+    /// Waiting for the server: it copies the student's earlier work here, or says to start
+    /// from the starting file.
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 /// `<StudentFiles>\Practical\<id>` or `<StudentFiles>\Exam\<id>`.
@@ -92,10 +103,58 @@ impl LocalWork {
     }
 }
 
+/// The check-in kept on the PC, when it belongs to the class that is running now (all PCs sign
+/// in as the same student account, so a check-in from an earlier class is someone else's).
 fn load_local(files: &Path, activity: &Activity) -> Option<LocalWork> {
     let path = work_dir(files, activity.kind, &activity.id).join(LOCAL_FILE);
     let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    let work: LocalWork = serde_json::from_str(&text).ok()?;
+    (work.round == activity.round).then_some(work)
+}
+
+/// At a check-in for a later class: files still in the practical folder (an earlier class
+/// whose copy could not be deleted) go to the Earlier subfolder, so they are not mixed with
+/// this student's work. The server collects and deletes them.
+fn set_aside_earlier_files(dir: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    let earlier = dir.join(EARLIER_DIR);
+    let mut created = false;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        let path = entry.path();
+        if !path.is_file() || entry.file_name() == LOCAL_FILE {
+            continue;
+        }
+        if !created {
+            fs::create_dir_all(&earlier)
+                .map_err(|e| format!("cannot create {}: {e}", earlier.display()))?;
+            created = true;
+        }
+        let target = earlier.join(entry.file_name());
+        fs::rename(&path, &target).map_err(|e| {
+            format!(
+                "cannot move {} out of the way (is it still open?): {e}",
+                path.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Makes the student's file from the starting file, or an empty one.
+fn make_start_file(args: &Args, activity: &Activity, target: &Path) -> Result<(), String> {
+    if activity.start_file.is_empty() {
+        fs::write(target, blank_file(&activity.extension))
+            .map_err(|e| format!("cannot create {}: {e}", target.display()))
+    } else {
+        let source = start_file_path(args, activity)?;
+        fs::copy(&source, target).map(|_| ()).map_err(|e| {
+            format!(
+                "cannot copy the starting file from {}: {e}",
+                source.display()
+            )
+        })
+    }
 }
 
 fn save_local(files: &Path, work: &LocalWork) -> Result<(), String> {
@@ -200,8 +259,9 @@ fn is_locked(_path: &Path) -> bool {
 /// The report for the server from what is known now.
 fn build_report(shared: &mut Shared, files: &Path) -> Report {
     let current = shared.activity().map(|a| a.id.clone());
+    let current_round = shared.activity().map(|a| a.round);
     if let (Some(work), Some(id)) = (&shared.work, &current) {
-        if &work.check_in.activity != id {
+        if &work.check_in.activity != id || Some(work.round) != current_round {
             shared.work = None;
         }
     }
@@ -222,20 +282,37 @@ fn build_report(shared: &mut Shared, files: &Path) -> Report {
         },
         saved_at,
         submitted,
+        round: shared.work.as_ref().map_or(0, |w| w.round),
     }
 }
 
 /// Takes the server's answer: picks up an earlier check-in (after a restart), asks the
 /// window to show the check-in or "time is up" once, and deletes old practical folders.
-fn take_reply(shared: &mut Shared, files: &Path, reply: Reply) -> Vec<String> {
+fn take_reply(shared: &mut Shared, args: &Args, reply: Reply) -> Vec<String> {
+    let files = &args.files;
     let mut problems = Vec::new();
     if let Some(activity) = &reply.activity {
+        if shared
+            .work
+            .as_ref()
+            .is_some_and(|w| w.check_in.activity == activity.id && w.round != activity.round)
+        {
+            // A new class of the same practical: the earlier check-in is over.
+            shared.work = None;
+        }
         if shared.work.is_none() && client_link::is_activity_id(&activity.id) {
             shared.work = load_local(files, activity);
         }
+        if let Some(work) = shared.work.as_mut().filter(|w| w.waiting) {
+            if let Err(e) = finish_waiting(args, activity, work) {
+                problems.push(e);
+            }
+        }
         let checked_in = shared.work.is_some();
-        if !activity.ended && !checked_in && shared.shown_for.as_deref() != Some(&activity.id) {
-            shared.shown_for = Some(activity.id.clone());
+        // Each class of a practical pops up once.
+        let class = format!("{}#{}", activity.id, activity.round);
+        if !activity.ended && !checked_in && shared.shown_for.as_deref() != Some(&class) {
+            shared.shown_for = Some(class.clone());
             shared.page = Page::Main;
             shared.show = true;
         }
@@ -243,9 +320,9 @@ fn take_reply(shared: &mut Shared, files: &Path, reply: Reply) -> Vec<String> {
         if activity.ended
             && checked_in
             && !submitted
-            && shared.told_time_up.as_deref() != Some(&activity.id)
+            && shared.told_time_up.as_deref() != Some(&class)
         {
-            shared.told_time_up = Some(activity.id.clone());
+            shared.told_time_up = Some(class);
             shared.page = Page::Main;
             shared.show = true;
         }
@@ -276,6 +353,26 @@ fn take_reply(shared: &mut Shared, files: &Path, reply: Reply) -> Vec<String> {
     problems
 }
 
+/// A check-in in a later class waits until the server has copied the student's earlier work
+/// (`Done`) or says there is none (`Fresh`: start from the starting file).
+fn finish_waiting(args: &Args, activity: &Activity, work: &mut LocalWork) -> Result<(), String> {
+    let target = work.dir(&args.files).join(&work.file);
+    match activity.restore {
+        Restore::Fresh => {
+            if !target.exists() {
+                make_start_file(args, activity, &target)?;
+            }
+        }
+        Restore::Done if target.exists() => {}
+        Restore::Done => {
+            return Err("Your work from the last class did not arrive. Tell your teacher.".into());
+        }
+        Restore::Unknown | Restore::Copying | Restore::Failed => return Ok(()),
+    }
+    work.waiting = false;
+    save_local(&args.files, work)
+}
+
 /// Sends one report and takes the answer.
 fn report_once(agent: &ureq::Agent, args: &Args, shared: &SharedState) -> Result<(), String> {
     let report = build_report(&mut lock(shared), &args.files);
@@ -292,7 +389,7 @@ fn report_once(agent: &ureq::Agent, args: &Args, shared: &SharedState) -> Result
         .map_err(|e| format!("no answer from {}: {e}", args.server))?;
     let reply: Reply =
         serde_json::from_str(&text).map_err(|e| format!("unexpected answer: {e}"))?;
-    let problems = take_reply(&mut lock(shared), &args.files, reply);
+    let problems = take_reply(&mut lock(shared), args, reply);
     if problems.is_empty() {
         Ok(())
     } else {
@@ -350,19 +447,12 @@ pub fn check_in(
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let file = client_link::work_file_name(activity, &check_in);
     let target = dir.join(&file);
-    if !target.exists() {
-        if activity.start_file.is_empty() {
-            fs::write(&target, blank_file(&activity.extension))
-                .map_err(|e| format!("cannot create {}: {e}", target.display()))?;
-        } else {
-            let source = start_file_path(args, activity)?;
-            fs::copy(&source, &target).map_err(|e| {
-                format!(
-                    "cannot copy the starting file from {}: {e}",
-                    source.display()
-                )
-            })?;
-        }
+    // A later class: the server brings the student's earlier work (or says there is none).
+    let waiting = activity.round > 0;
+    if waiting {
+        set_aside_earlier_files(&dir)?;
+    } else if !target.exists() {
+        make_start_file(args, activity, &target)?;
     }
     let work = LocalWork {
         check_in,
@@ -370,6 +460,8 @@ pub fn check_in(
         file,
         submitted: false,
         submitted_at: String::new(),
+        round: activity.round,
+        waiting,
     };
     save_local(&args.files, &work)?;
     Ok(work)
@@ -553,7 +645,7 @@ mod tests {
             activity: Some(a.clone()),
             ..Reply::default()
         };
-        take_reply(&mut shared, &files, reply.clone());
+        take_reply(&mut shared, &args, reply.clone());
         assert_eq!(shared.work.as_ref().unwrap().check_in.name, "ASHA VERMA");
         assert!(!shared.show, "already checked in: no pop-up");
         let report = build_report(&mut shared, &files);
@@ -630,7 +722,7 @@ mod tests {
         let mut shared = Shared::default();
         take_reply(
             &mut shared,
-            &files,
+            &args,
             Reply {
                 activity: Some(a),
                 ..Reply::default()
@@ -643,6 +735,11 @@ mod tests {
     #[test]
     fn pops_up_once_and_cleans_up_old_practicals() {
         let files = temp("popup");
+        let args = Args {
+            server: "SERVER01".into(),
+            files: files.clone(),
+            port: PORT,
+        };
         let mut shared = Shared::default();
         let a = activity("2026-12-15_104000_Sheet-3");
         let reply = Reply {
@@ -652,13 +749,87 @@ mod tests {
         };
         fs::create_dir_all(work_dir(&files, ActivityKind::Practical, "old_1")).unwrap();
         fs::create_dir_all(work_dir(&files, ActivityKind::Exam, "old_1")).unwrap();
-        take_reply(&mut shared, &files, reply.clone());
+        take_reply(&mut shared, &args, reply.clone());
         assert!(shared.show);
         assert!(!work_dir(&files, ActivityKind::Practical, "old_1").exists());
         assert!(!work_dir(&files, ActivityKind::Exam, "old_1").exists());
         shared.show = false;
-        take_reply(&mut shared, &files, reply);
+        take_reply(&mut shared, &args, reply.clone());
         assert!(!shared.show, "shown once per practical");
+        // A later class of the same practical pops up again.
+        let mut next = reply;
+        if let Some(a) = next.activity.as_mut() {
+            a.round = 1;
+        }
+        take_reply(&mut shared, &args, next);
+        assert!(shared.show, "shown again for the next class");
+        fs::remove_dir_all(&files).unwrap();
+    }
+
+    #[test]
+    fn a_later_class_waits_for_the_earlier_work_and_sets_old_files_aside() {
+        let files = temp("later");
+        let args = Args {
+            server: "SERVER01".into(),
+            files: files.clone(),
+            port: PORT,
+        };
+        let first = activity("2026-12-15_104000_Sheet-3");
+        let day1 = check_in(&args, &first, "9 A", 23, "asha verma").unwrap();
+        let dir = work_dir(&files, first.kind, &first.id);
+        assert!(dir.join(&day1.file).is_file());
+        // The next class: Asha's check-in from the first class is not taken for this one.
+        let mut second = first.clone();
+        second.round = 1;
+        assert!(load_local(&files, &second).is_none());
+        let mut shared = Shared {
+            reply: Some(Reply {
+                activity: Some(second.clone()),
+                ..Reply::default()
+            }),
+            work: Some(day1.clone()),
+            ..Shared::default()
+        };
+        let report = build_report(&mut shared, &files);
+        assert!(
+            report.check_in.is_none(),
+            "the earlier class's check-in is not reported"
+        );
+        // Ravi checks in here: the leftover file goes to Earlier, and nothing is made yet.
+        let work = check_in(&args, &second, "9 A", 4, "ravi").unwrap();
+        assert!(work.waiting);
+        assert_eq!(work.round, 1);
+        assert!(!dir.join(&work.file).exists());
+        assert!(dir.join(EARLIER_DIR).join(&day1.file).is_file());
+        assert!(!dir.join(&day1.file).exists());
+        shared.work = Some(work.clone());
+        assert_eq!(build_report(&mut shared, &files).round, 1);
+        // The server is still copying: keep waiting.
+        second.restore = Restore::Copying;
+        let reply = Reply {
+            activity: Some(second.clone()),
+            ..Reply::default()
+        };
+        assert!(take_reply(&mut shared, &args, reply).is_empty());
+        assert!(shared.work.as_ref().unwrap().waiting);
+        // Done but the file is not there: a problem, still waiting.
+        second.restore = Restore::Done;
+        let reply = Reply {
+            activity: Some(second.clone()),
+            ..Reply::default()
+        };
+        assert_eq!(take_reply(&mut shared, &args, reply.clone()).len(), 1);
+        // The server copied it: ready.
+        fs::write(dir.join(&work.file), b"ravi's work").unwrap();
+        assert!(take_reply(&mut shared, &args, reply).is_empty());
+        assert!(!shared.work.as_ref().unwrap().waiting);
+        assert!(!load_local(&files, &second).unwrap().waiting, "saved");
+        // Nothing collected from a new student: a blank file (no starting file here).
+        let mut fresh = check_in(&args, &second, "9 A", 5, "meera").unwrap();
+        second.restore = Restore::Fresh;
+        finish_waiting(&args, &second, &mut fresh).unwrap();
+        assert!(!fresh.waiting);
+        assert!(dir.join(&fresh.file).is_file());
         fs::remove_dir_all(&files).unwrap();
     }
 

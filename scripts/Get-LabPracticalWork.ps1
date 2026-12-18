@@ -9,6 +9,12 @@
     <Folder>\<who> (<PC>)\ on the server. Office's owner files (~$...) and LibreOffice's lock
     files (.~lock...#) are left out. For the PCs named in -Final it also reports whether the
     file was still open in its program (so the copy may miss the last changes).
+    For the PCs named in -Remove (after Submit, or at the end) the PC's copies are deleted once
+    the server's copy has the same SHA-256, unless a file is still open; checkin.json stays, so
+    Lab Client still knows the student checked in. All PCs sign in as the same student account,
+    so this keeps the next student from opening the work.
+    Files Lab Client moved to the Earlier subfolder (left from an earlier class that could not
+    be collected) are copied to <Folder>\Earlier (<PC>)\ and then deleted from the PC.
     The collected folder is readable by administrators only.
     With -Kind Exam the PC folder is <StudentFiles>\Exam\<Id> and <Folder> must be under
     <drive>\Exams; -Manifest then writes <Folder>\collected.csv (size, time, SHA-256 per file).
@@ -26,6 +32,8 @@ param(
     [Parameter(Mandatory)][string]$Folder,
     [Parameter(Mandatory)][string[]]$Seat,
     [string[]]$Final = @(),
+    # Delete the PC's copies after a verified copy (Submit, or the end of the class).
+    [string[]]$Remove = @(),
     # Exam: the PC folder is <StudentFiles>\Exam\<Id> and the work goes under <drive>\Exams.
     [ValidateSet('Practical', 'Exam')][string]$Kind = 'Practical',
     # Write <Folder>\collected.csv: every collected file with its size, time and SHA-256.
@@ -64,7 +72,29 @@ $inspect = {
             $open = $true
         }
     }
-    return @{ Exists = $true; Files = @($files | ForEach-Object { $_.FullName }); Open = $open }
+    $earlierFolder = Join-Path $Path 'Earlier'
+    $earlier = @()
+    if (Test-Path -LiteralPath $earlierFolder) { $earlier = @(Get-ChildItem -LiteralPath $earlierFolder -File | ForEach-Object { $_.FullName }) }
+    return @{ Exists = $true; Files = @($files | ForEach-Object { $_.FullName }); Open = $open; Earlier = $earlier }
+}
+
+# Runs on the PC: deletes the given files when their SHA-256 matches the server's copy.
+# Returns the problems (empty when every file was deleted).
+$removeCopies = {
+    param([hashtable]$Hashes)
+    $ErrorActionPreference = 'Stop'
+    $problems = @()
+    foreach ($path in @($Hashes.Keys)) {
+        try {
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            if ($hash -ne $Hashes[$path]) { $problems += ('{0} changed while it was copied; kept' -f (Split-Path -Leaf $path)); continue }
+            Remove-Item -LiteralPath $path -Force
+        }
+        catch {
+            $problems += ('{0} not deleted: {1}' -f (Split-Path -Leaf $path), $_.Exception.Message)
+        }
+    }
+    return $problems
 }
 
 function Write-Collected {
@@ -92,10 +122,38 @@ foreach ($entry in $Seat) {
             continue
         }
         $null = New-Item -ItemType Directory -Path $destination -Force
+        # PC path -> SHA-256 of the server's copy, for the files that may be deleted afterwards.
+        $copied = @{}
         foreach ($file in @($found.Files)) {
             Copy-Item -FromSession $session -LiteralPath $file -Destination $destination -Force
+            $local = Join-Path $destination (Split-Path -Leaf $file)
+            $copied[$file] = (Get-FileHash -LiteralPath $local -Algorithm SHA256).Hash
+        }
+        $earlierCopied = @{}
+        if (@($found.Earlier).Count -gt 0) {
+            $earlierDestination = Join-Path $Folder ('Earlier ({0})' -f $pc)
+            $null = Assert-LabInFolder -Path $earlierDestination -Folder $Folder
+            $null = New-Item -ItemType Directory -Path $earlierDestination -Force
+            foreach ($file in @($found.Earlier)) {
+                Copy-Item -FromSession $session -LiteralPath $file -Destination $earlierDestination -Force
+                $local = Join-Path $earlierDestination (Split-Path -Leaf $file)
+                $earlierCopied[$file] = (Get-FileHash -LiteralPath $local -Algorithm SHA256).Hash
+            }
+            Write-Host ('{0}: {1} file(s) from an earlier class collected into {2}' -f $pc, $earlierCopied.Count, $earlierDestination)
         }
         $open = ($Final -contains $pc) -and [bool]$found.Open
+        $toDelete = @{}
+        foreach ($key in $earlierCopied.Keys) { $toDelete[$key] = $earlierCopied[$key] }
+        if (($Remove -contains $pc) -and -not [bool]$found.Open) {
+            foreach ($key in $copied.Keys) { $toDelete[$key] = $copied[$key] }
+        }
+        elseif ($Remove -contains $pc) {
+            Write-Host ('{0}: the file is still open, so the copy on the PC was kept.' -f $pc)
+        }
+        if ($toDelete.Count -gt 0) {
+            $problems = @(Invoke-Command -Session $session -ScriptBlock $removeCopies -ArgumentList $toDelete)
+            foreach ($problem in $problems) { Write-Warning ('{0}: {1}' -f $pc, $problem) }
+        }
         Write-Collected -Pc $pc -Ok $true -Files @($found.Files).Count -Open $open -Problem ''
         Write-Host ('{0}: {1} file(s) collected into {2}' -f $pc, @($found.Files).Count, $destination)
     }

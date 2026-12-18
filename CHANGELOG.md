@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- New: **a practical over several classes.** Each past practical has **Resume**, and an ended
+  practical has **Continue in a new class**: the same practical runs again, collected into the
+  same folder. A student checks in on any PC and the server copies their last collected file
+  there (Lab Client shows "Getting your work from the last class" and opens it when it
+  arrives); a student with nothing collected yet starts from the starting file.
+- New: **Student list (CSV)** on the running practical and on every past practical and exam:
+  one row per student with the classes they came to, when they last submitted and were
+  collected, and the file. It is saved as `Students.csv` in the collected-work folder and opens
+  in Excel.
+- Changed: once the server has a copy with the same SHA-256 (after Submit, or at the end), the
+  file on the PC is deleted, so the next student on the shared student account cannot open it.
+  A file that is still open is kept. Exam safety copies do not delete anything.
 - Fixed: files a student saved on the desktop, in Downloads or in Documents could still be
   there after a restart when Windows did not delete the student profile. The startup script now
   also empties those folders of any student profile left behind, so only the student files

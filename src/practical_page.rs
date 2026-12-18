@@ -159,6 +159,53 @@ pub(crate) fn state(app: &mut LabApp, kind: ActivityKind) -> &mut PracticalPage 
     }
 }
 
+/// Writes the practical's student list (one row per student, over all its classes) as
+/// `Students.csv` in its collected-work folder and opens it (Excel, or the CSV program).
+fn export_students(app: &mut LabApp, kind: ActivityKind, id: &str, folder: &str) {
+    let result = (|| -> Result<PathBuf, String> {
+        if folder.is_empty() || !Path::new(folder).is_dir() {
+            return Err("Nothing was collected yet, so there is no folder for the list.".into());
+        }
+        let page = state(app, kind);
+        if page.history.is_none() {
+            page.history = Some(History::open_default()?);
+        }
+        let records = page
+            .history
+            .as_ref()
+            .map(|h| h.students(id))
+            .transpose()?
+            .unwrap_or_default();
+        let path = Path::new(folder).join("Students.csv");
+        std::fs::write(&path, history::students_csv(&records)).map_err(|e| {
+            format!(
+                "cannot write {}: {e} (is it open in Excel?)",
+                path.display()
+            )
+        })?;
+        Ok(path)
+    })();
+    match result {
+        Ok(path) => crate::tabs::open_path(app, &path),
+        Err(e) => state(app, kind).error = Some(e),
+    }
+}
+
+/// Runs a practical again as its next class: same files, same folder, and each student's
+/// last collected work is copied back to the PC they check in at.
+fn resume(app: &mut LabApp, kind: ActivityKind, def: &PracticalDef) {
+    let next = def.resumed(Local::now().naive_local());
+    match next.save() {
+        Ok(()) => {
+            let page = state(app, kind);
+            page.running = Some(next);
+            page.error = None;
+            page.refreshed = None;
+        }
+        Err(e) => state(app, kind).error = Some(e),
+    }
+}
+
 pub fn page(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     match kind {
         ActivityKind::Practical => theme::page_header(
@@ -525,6 +572,17 @@ pub(crate) fn seat_view(seat: Option<&Seat>, over: bool, now: NaiveDateTime) -> 
     if seat.submitted_at.is_some() {
         return (PcState::HandedIn, "Submitted".into());
     }
+    if seat.check_in.is_some() && seat.file_state == FileState::None {
+        match seat.restore {
+            client_link::Restore::Copying => {
+                return (PcState::On, "Getting earlier work".into());
+            }
+            client_link::Restore::Failed => {
+                return (PcState::Problem, "Earlier work not copied".into());
+            }
+            _ => {}
+        }
+    }
     let state = if quiet { PcState::Off } else { PcState::On };
     let text = match (&seat.check_in, seat.file_state) {
         (None, _) => "Not checked in".to_string(),
@@ -607,12 +665,21 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
         .started
         .map(|s| s.format("%H:%M").to_string())
         .unwrap_or_default();
-    let when = if over {
-        "Ended".to_string()
-    } else if def.ends_at.is_empty() {
-        format!("Started {started}, no set end")
+    let started = def
+        .class_started()
+        .map(|s| s.format("%H:%M").to_string())
+        .unwrap_or(started);
+    let class = if def.round > 0 {
+        format!("Class {}: ", def.round + 1)
     } else {
-        format!("Started {started}, ends {}", def.ends_at)
+        String::new()
+    };
+    let when = if over {
+        format!("{class}Ended")
+    } else if def.ends_at.is_empty() {
+        format!("{class}Started {started}, no set end")
+    } else {
+        format!("{class}Started {started}, ends {}", def.ends_at)
     };
     theme::card(ui, None, &def.title, &when, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -660,10 +727,32 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
                 let task = crate::exam_page::export_task(&status.folder, kind);
                 app.start(task);
             }
+            if theme::button(ui, true, "Student list (CSV)") {
+                export_students(app, kind, &def.id, &status.folder);
+            }
+            if over
+                && kind == ActivityKind::Practical
+                && theme::button_with_tip(
+                    ui,
+                    true,
+                    "Continue in a new class",
+                    "Runs this practical again for the next class. Each student gets their \
+                     last collected work on the PC they check in at.",
+                )
+            {
+                resume(app, kind, def);
+            }
             if over && theme::button(ui, true, &format!("Close this {noun}")) {
                 state(app, kind).confirm = Some(Confirm::Close);
             }
         });
+        if def.round > 0 {
+            theme::hint(
+                ui,
+                "Students who checked in before get their last collected work back on the PC \
+                 they sit at; new students start from the starting file.",
+            );
+        }
         if !status.folder.is_empty() {
             theme::hint(ui, &format!("Collected into {}", status.folder));
         }
@@ -724,7 +813,10 @@ fn past_card(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     };
     let mut open = None;
     let mut export = None;
+    let mut students = None;
+    let mut resume_id = None;
     let mut show_all = false;
+    let nothing_running = page.running.is_none();
     theme::card(ui, None, title, "Newest first.", |ui| {
         if shown.is_empty() {
             theme::hint(ui, empty);
@@ -769,6 +861,30 @@ fn past_card(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
                         if theme::button(ui, has_folder, "Export as zip") {
                             export = Some(p.folder.clone());
                         }
+                        if theme::button_with_tip(
+                            ui,
+                            has_folder,
+                            "Student list (CSV)",
+                            "Who checked in, submitted and was collected, one row per student. \
+                             Opens in Excel.",
+                        ) {
+                            students = Some((p.id.clone(), p.folder.clone()));
+                        }
+                        if kind == ActivityKind::Practical
+                            && theme::button_with_tip(
+                                ui,
+                                nothing_running,
+                                "Resume",
+                                if nothing_running {
+                                    "Runs it again as a new class: each student gets their last \
+                                     collected work on the PC they check in at."
+                                } else {
+                                    "End and close the running practical or exam first."
+                                },
+                            )
+                        {
+                            resume_id = Some(p.id.clone());
+                        }
                     });
                     ui.end_row();
                 }
@@ -788,6 +904,23 @@ fn past_card(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     }
     if let Some(folder) = export {
         app.start(crate::exam_page::export_task(&folder, kind));
+    }
+    if let Some((id, folder)) = students {
+        export_students(app, kind, &id, &folder);
+    }
+    if let Some(id) = resume_id {
+        let saved = state(app, kind)
+            .history
+            .as_ref()
+            .map(|h| h.definition(&id))
+            .transpose();
+        match saved {
+            Ok(Some(Some(def))) => resume(app, kind, &def),
+            Ok(_) => {
+                state(app, kind).error = Some(format!("\"{id}\" is not in the practical records."))
+            }
+            Err(e) => state(app, kind).error = Some(e),
+        }
     }
 }
 
@@ -813,7 +946,12 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
             format!("Close the {noun}"),
             format!(
                 "The collected work stays on the server. Lab Client deletes the {noun} folder on \
-                 the PCs, also on PCs whose work was not collected yet."
+                 the PCs, also on PCs whose work was not collected yet.{}",
+                if kind == ActivityKind::Practical {
+                    " You can resume it later from Past practicals."
+                } else {
+                    ""
+                }
             ),
         ),
     };

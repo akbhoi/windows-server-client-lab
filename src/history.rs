@@ -6,8 +6,11 @@
 //! a restart at the wrong moment) picks up its seats again. The window only reads it, except
 //! when a backup is restored (`merge_from`). No password is needed and the lab PCs cannot
 //! reach it. Student names are kept only as typed at that check-in, with that practical.
+//! A practical that runs over several classes (Resume) keeps one row per student in `students`:
+//! the classes they checked in, when they last submitted, and where their last collected file
+//! is, so the next class can carry on from it.
 
-use crate::client_link::{ActivityKind, CheckIn, FileState};
+use crate::client_link::{ActivityKind, CheckIn, FileState, Restore};
 use crate::config::app_data_dir;
 use crate::practical::{PracticalDef, PracticalStatus, Seat};
 use chrono::NaiveDateTime;
@@ -17,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The schema version (`PRAGMA user_version`).
-const SCHEMA: i32 = 1;
+const SCHEMA: i32 = 2;
 /// How long a reader or writer waits for the other side's lock.
 const BUSY: Duration = Duration::from_secs(5);
 const TIME: &str = "%Y-%m-%d %H:%M:%S";
@@ -55,12 +58,26 @@ CREATE TABLE IF NOT EXISTS seats (
     PRIMARY KEY (practical_id, pc)
 );
 CREATE INDEX IF NOT EXISTS practicals_by_start ON practicals(kind, started);
+CREATE TABLE IF NOT EXISTS students (
+    practical_id  TEXT NOT NULL REFERENCES practicals(id) ON DELETE CASCADE,
+    section       TEXT NOT NULL,
+    roll          INTEGER NOT NULL,
+    name          TEXT NOT NULL,
+    pc            TEXT NOT NULL,
+    classes       TEXT NOT NULL,
+    submitted_at  TEXT,
+    collected_at  TEXT,
+    file          TEXT NOT NULL,
+    PRIMARY KEY (practical_id, section, roll)
+);
 ";
 
 const PRACTICAL_COLUMNS: &str = "id, kind, title, session, extension, start_file, ends_at, \
      started, ended_at, closed_at, folder, end_collected, definition";
 const SEAT_COLUMNS: &str = "practical_id, pc, section, roll, name, file_state, saved_at, \
      last_seen, submitted_at, collected_at, files, open_at_end, problem";
+const STUDENT_COLUMNS: &str =
+    "practical_id, section, roll, name, pc, classes, submitted_at, collected_at, file";
 
 pub fn db_path() -> PathBuf {
     app_data_dir().join("practicals.db")
@@ -80,6 +97,73 @@ pub struct PastPractical {
     pub checked_in: u32,
     pub submitted: u32,
     pub collected: u32,
+}
+
+/// One student of a practical, over all its classes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudentRecord {
+    pub section: String,
+    pub roll: u8,
+    /// As typed at the last check-in.
+    pub name: String,
+    /// The PC of the last check-in.
+    pub pc: String,
+    /// The classes checked in, "1,2,3" (1 = the first class).
+    pub classes: String,
+    pub submitted_at: Option<NaiveDateTime>,
+    pub collected_at: Option<NaiveDateTime>,
+    /// The last collected work file on the server, or empty.
+    pub file: String,
+}
+
+/// One CSV field: quoted when it holds a comma, a quote or a line break.
+fn csv_field(text: &str) -> String {
+    if text.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.to_string()
+    }
+}
+
+/// The students of a practical as a CSV file for Excel: UTF-8 with a byte order mark (so
+/// Excel reads names right), one row per student.
+pub fn students_csv(records: &[StudentRecord]) -> String {
+    let time = |t: &Option<NaiveDateTime>| {
+        t.map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_default()
+    };
+    let mut out = String::from(
+        "\u{feff}Section,Roll,Name,PC,Classes,Last submitted,Last collected,Collected file\r\n",
+    );
+    for r in records {
+        // A Windows path, also when the tests run elsewhere.
+        let file = r.file.rsplit(['\\', '/']).next().unwrap_or_default();
+        let row = [
+            csv_field(&r.section),
+            r.roll.to_string(),
+            csv_field(&r.name),
+            csv_field(&r.pc),
+            csv_field(&r.classes),
+            time(&r.submitted_at),
+            time(&r.collected_at),
+            csv_field(file),
+        ];
+        out.push_str(&row.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// The student's work file on the server after collection: `<folder>\<label> (<PC>)\<file>`,
+/// the same place `Get-LabPracticalWork.ps1` copies it to.
+pub fn collected_file(folder: &str, pc: &str, check_in: &CheckIn, def: &PracticalDef) -> String {
+    let activity = def.activity(NaiveDateTime::default(), false, Restore::Unknown);
+    format!(
+        "{}\\{} ({pc})\\{}",
+        folder.trim_end_matches('\\'),
+        check_in.label(),
+        crate::client_link::work_file_name(&activity, check_in)
+    )
 }
 
 /// What the database knows of a practical's seats, to carry on after a restart.
@@ -242,8 +326,98 @@ impl History {
                     ])
                     .map_err(&err)?;
             }
+            let mut student = tx
+                .prepare(&format!(
+                    "INSERT INTO students ({STUDENT_COLUMNS}) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+                     ON CONFLICT(practical_id, section, roll) DO UPDATE SET \
+                     name = ?4, pc = ?5, \
+                     classes = CASE WHEN instr(',' || classes || ',', ',' || ?6 || ',') > 0 \
+                         THEN classes ELSE classes || ',' || ?6 END, \
+                     submitted_at = COALESCE(?7, submitted_at), \
+                     collected_at = COALESCE(?8, collected_at), \
+                     file = CASE WHEN ?8 IS NOT NULL THEN ?9 ELSE file END"
+                ))
+                .map_err(&err)?;
+            for (pc, seat) in &status.seats {
+                let Some(c) = &seat.check_in else { continue };
+                let collected = seat.collected_at.filter(|_| seat.problem.is_empty());
+                let file = if collected.is_some() {
+                    collected_file(&status.folder, pc, c, def)
+                } else {
+                    String::new()
+                };
+                student
+                    .execute(params![
+                        def.id,
+                        c.section,
+                        c.roll,
+                        c.name,
+                        pc,
+                        (def.round + 1).to_string(),
+                        time_text(seat.submitted_at),
+                        time_text(collected),
+                        file,
+                    ])
+                    .map_err(&err)?;
+            }
         }
         tx.commit().map_err(&err)
+    }
+
+    /// The student's last collected work file for this practical, from any class.
+    pub fn last_work(&self, id: &str, section: &str, roll: u8) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT file FROM students WHERE practical_id = ?1 AND section = ?2 \
+                 AND roll = ?3 AND collected_at IS NOT NULL AND file <> ''",
+                params![id, section, roll],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(self.err())
+    }
+
+    /// Every student of a practical, by section and roll number.
+    pub fn students(&self, id: &str) -> Result<Vec<StudentRecord>, String> {
+        let err = self.err();
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT section, roll, name, pc, classes, submitted_at, collected_at, file \
+                 FROM students WHERE practical_id = ?1 ORDER BY section, roll",
+            )
+            .map_err(&err)?;
+        let rows = query
+            .query_map(params![id], |row| {
+                Ok(StudentRecord {
+                    section: row.get(0)?,
+                    roll: row.get(1)?,
+                    name: row.get(2)?,
+                    pc: row.get(3)?,
+                    classes: row.get(4)?,
+                    submitted_at: parse_time(row.get(5)?),
+                    collected_at: parse_time(row.get(6)?),
+                    file: row.get(7)?,
+                })
+            })
+            .map_err(&err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(&err)
+    }
+
+    /// The practical as it was last started or resumed.
+    pub fn definition(&self, id: &str) -> Result<Option<PracticalDef>, String> {
+        let text: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT definition FROM practicals WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(self.err())?;
+        text.map(|t| serde_json::from_str(&t).map_err(|e| format!("practical records ({id}): {e}")))
+            .transpose()
     }
 
     /// Marks a practical as closed (it moves to the past list).
@@ -318,6 +492,7 @@ impl History {
                     files: row.get(9)?,
                     open_at_end: row.get(10)?,
                     problem: row.get(11)?,
+                    restore: Restore::Unknown,
                 };
                 Ok((row.get::<_, String>(0)?, seat))
             })
@@ -406,6 +581,13 @@ impl History {
                 ),
                 [],
             )?;
+            tx.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO main.students ({STUDENT_COLUMNS}) \
+                     SELECT {STUDENT_COLUMNS} FROM restored.students"
+                ),
+                [],
+            )?;
             tx.commit()?;
             Ok(added)
         })();
@@ -471,6 +653,7 @@ mod tests {
                 files: 1,
                 open_at_end: false,
                 problem: String::new(),
+                restore: Restore::Unknown,
             },
         );
         status.seats.insert(
@@ -516,6 +699,66 @@ mod tests {
         );
         assert!(history.open_seats("missing").unwrap().is_none());
         // Windows cannot delete a database file that is still open.
+        drop(history);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn students_are_kept_over_the_classes_of_a_practical() {
+        let dir = temp("students");
+        let mut history = History::open(&dir.join("p.db")).unwrap();
+        let first = def("p", ActivityKind::Practical, at(10, 0));
+        // Class 1: Asha at LAB-01 submits and is collected; LAB-02 nobody.
+        history.record(&first, &status("p"), at(10, 50)).unwrap();
+        history.close("p", at(11, 0)).unwrap();
+        let file = history.last_work("p", "9 A", 23).unwrap().unwrap();
+        assert_eq!(
+            file,
+            r"D:\LabWork\Practicals\p\9 A-23 ASHA VERMA (LAB-01)\Title p_9 A_23_ASHA VERMA.ods"
+        );
+        assert_eq!(history.last_work("p", "9 A", 24).unwrap(), None);
+        assert_eq!(history.definition("p").unwrap().unwrap(), first);
+        // Class 2: Asha sits at LAB-05 and has not been collected yet.
+        let second = first.resumed(at(10, 0) + chrono::Duration::days(1));
+        let mut next = PracticalStatus {
+            id: "p".into(),
+            round: 1,
+            folder: r"D:\LabWork\Practicals\p".into(),
+            ..PracticalStatus::default()
+        };
+        next.seats.insert(
+            "LAB-05".into(),
+            Seat {
+                check_in: Some(CheckIn {
+                    section: "9 A".into(),
+                    roll: 23,
+                    name: "ASHA VERMA".into(),
+                    activity: "p".into(),
+                }),
+                ..Seat::default()
+            },
+        );
+        history.record(&second, &next, at(10, 5)).unwrap();
+        assert!(history.open_seats("p").unwrap().is_some(), "open again");
+        let students = history.students("p").unwrap();
+        assert_eq!(students.len(), 1);
+        let asha = &students[0];
+        assert_eq!((asha.pc.as_str(), asha.classes.as_str()), ("LAB-05", "1,2"));
+        assert_eq!(
+            asha.submitted_at,
+            Some(at(10, 49)),
+            "the last Submit is kept"
+        );
+        assert_eq!(asha.file, file, "the last collected file is kept");
+        // Recording the same class again does not repeat it.
+        history.record(&second, &next, at(10, 6)).unwrap();
+        assert_eq!(history.students("p").unwrap()[0].classes, "1,2");
+        let csv = students_csv(&history.students("p").unwrap());
+        assert!(csv.starts_with("\u{feff}Section,Roll,Name,PC,Classes,"));
+        assert!(
+            csv.contains("9 A,23,ASHA VERMA,LAB-05,\"1,2\",2026-12-16 10:49,2026-12-16 10:50,Title p_9 A_23_ASHA VERMA.ods\r\n"),
+            "{csv}"
+        );
         drop(history);
         std::fs::remove_dir_all(&dir).unwrap();
     }
