@@ -131,13 +131,15 @@ pub enum Slot {
 }
 
 /// Lines run before every task: stop on the first error, UTF-8 output, no progress bars,
-/// and turn any uncaught error into a single "ERROR:" line plus exit code 1.
+/// and turn any uncaught error into a single "ERROR:" line (followed by where it happened in the
+/// script files, so a failure on Windows can be traced to a line) plus exit code 1.
 const PRELUDE: &str = "$ErrorActionPreference = 'Stop'\n\
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n\
 $ProgressPreference = 'SilentlyContinue'\n\
 try {\n";
-const EPILOGUE: &str =
-    "\n}\ncatch {\n    Write-Output ('ERROR: ' + $_.Exception.Message)\n    exit 1\n}\nexit 0\n";
+const EPILOGUE: &str = "\n}\ncatch {\n    Write-Output ('ERROR: ' + $_.Exception.Message)\n\
+    @([string]$_.ScriptStackTrace -split \"`r?`n\" | Where-Object { $_ -match ', .+: line \\d+$' -and $_ -notmatch '<No file>' }) |\n\
+        Select-Object -First 8 | ForEach-Object { Write-Output ('  ' + $_) }\n    exit 1\n}\nexit 0\n";
 
 /// Quotes a value for PowerShell as a single-quoted literal (nothing inside is expanded).
 pub fn ps_quote(value: &str) -> String {
@@ -741,6 +743,7 @@ mod tests {
         let script = wrap_script("Write-Host 'hi'");
         assert!(script.starts_with("$ErrorActionPreference = 'Stop'"));
         assert!(script.contains("Write-Host 'hi'"));
+        assert!(script.contains("ScriptStackTrace"));
         assert!(script.trim_end().ends_with("exit 0"));
     }
 

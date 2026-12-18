@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: step 8 (Group Policy) could stop with "Access is denied (E_ACCESSDENIED)" partway
+  through. When Windows briefly refuses a write to a Group Policy file, the step now waits and
+  tries again (up to five times, about 30 seconds in all) instead of failing.
+- Changed: when a task fails, the lines under **ERROR:** now show which script and line it
+  failed on, so a problem can be traced.
+- Fixed: step 8 no longer fills the activity log with Group Policy details (DisplayName,
+  UserVersion, ...).
+
 ## 2.1.1 — 2026-12-17
 
 - Fixed: a blank LibreOffice Base practical file could fail the first time it was opened with
