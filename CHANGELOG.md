@@ -9,6 +9,11 @@
   failed on, so a problem can be traced.
 - Fixed: step 8 no longer fills the activity log with Group Policy details (DisplayName,
   UserVersion, ...).
+- Note for servers set up before 2.1.1: 2.1.1 unticked cmd.exe only in the default programs
+  list, and Lab Manager never overwrites your own list. For NetBeans to run Maven projects,
+  untick both cmd.exe entries under **Allowed programs > Blocked Windows tools**, click
+  **Save and apply to the lab**, and restart the PCs. Students still cannot open a command
+  prompt themselves (step 8).
 
 ## 2.1.1 — 2026-12-17
 
