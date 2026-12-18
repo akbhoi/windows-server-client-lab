@@ -127,9 +127,18 @@ function Clear-StudentProfileFolders {
                         else { [System.IO.File]::Delete($item.FullName) }
                     }
                     elseif ($item.PSIsContainer) {
-                        $ErrorActionPreference = 'Continue'   # read stderr as text; the check below decides
-                        $output = & cmd.exe /c ('rd /s /q "{0}"' -f $item.FullName) 2>&1 | Out-String
-                        $ErrorActionPreference = 'Stop'
+                        # The path goes in through an environment variable: put in the command line,
+                        # cmd would expand a % name in it (a folder named %windir% would delete
+                        # C:\Windows). A variable's value is not expanded a second time.
+                        $env:LAB_DELETE_PATH = $item.FullName
+                        try {
+                            $ErrorActionPreference = 'Continue'   # read stderr as text; the check below decides
+                            $output = & cmd.exe /c 'rd /s /q "%LAB_DELETE_PATH%"' 2>&1 | Out-String
+                            $ErrorActionPreference = 'Stop'
+                        }
+                        finally {
+                            Remove-Item -LiteralPath Env:LAB_DELETE_PATH
+                        }
                         if (Test-Path -LiteralPath $item.FullName) { throw ('not fully deleted: {0}' -f $output.Trim()) }
                     }
                     else {
