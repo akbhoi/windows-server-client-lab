@@ -319,10 +319,34 @@ function Get-LabGpo {
     return $gpo
 }
 
+function Invoke-GpoWrite {
+    # Runs one write to a GPO's files in SYSVOL, retrying when it is refused. Each write rewrites
+    # Registry.pol (or Registry.xml) and GPT.INI; another process (SYSVOL replication, antivirus,
+    # Group Policy refreshing on this server) can hold the file for a moment, and the GroupPolicy
+    # cmdlets then fail with "Access is denied" (E_ACCESSDENIED) on a random setting.
+    param([Parameter(Mandatory)][scriptblock]$Write)
+    $delays = @(1, 2, 4, 8, 15)
+    for ($attempt = 0; ; $attempt++) {
+        try { return (& $Write) }
+        catch {
+            # 0x80070005 access denied, 0x80070020 sharing violation; the cmdlet may wrap the
+            # original exception, so the whole InnerException chain is checked.
+            $refused = $false
+            for ($e = $_.Exception; $null -ne $e; $e = $e.InnerException) {
+                if (($e -is [System.UnauthorizedAccessException]) -or ($e -is [System.IO.IOException]) -or
+                    ($e.HResult -eq -2147024891) -or ($e.HResult -eq -2147024864)) { $refused = $true; break }
+            }
+            if (-not $refused -or $attempt -ge $delays.Count) { throw }
+            Write-Host ('  Group Policy file busy ({0}); trying again in {1} s.' -f $_.Exception.Message, $delays[$attempt])
+            Start-Sleep -Seconds $delays[$attempt]
+        }
+    }
+}
+
 function Set-LabPolicy {
     # A registry-based policy (the same as an Administrative Templates setting).
     param($Gpo, [string]$Key, [string]$Name, [ValidateSet('DWord', 'String', 'ExpandString')][string]$Type, $Value)
-    $null = Set-GPRegistryValue -Guid $Gpo.Id -Key $Key -ValueName $Name -Type $Type -Value $Value
+    $null = Invoke-GpoWrite { Set-GPRegistryValue -Guid $Gpo.Id -Key $Key -ValueName $Name -Type $Type -Value $Value }
 }
 
 function Test-LabPolicyKey {
@@ -336,7 +360,7 @@ function Test-LabPolicyKey {
 
 function Clear-LabPolicyKey {
     param($Gpo, [string]$Key)
-    if (Test-LabPolicyKey -Gpo $Gpo -Key $Key) { $null = Remove-GPRegistryValue -Guid $Gpo.Id -Key $Key }
+    if (Test-LabPolicyKey -Gpo $Gpo -Key $Key) { $null = Invoke-GpoWrite { Remove-GPRegistryValue -Guid $Gpo.Id -Key $Key } }
 }
 
 function Set-LabPreference {
@@ -346,8 +370,8 @@ function Set-LabPreference {
     $present = $true
     try { $null = Get-GPPrefRegistryValue -Guid $Gpo.Id -Context $Context -Key $Key -ValueName $Name }
     catch { $present = $false }   # Get-GPPrefRegistryValue throws when the item does not exist yet
-    if ($present) { Remove-GPPrefRegistryValue -Guid $Gpo.Id -Context $Context -Key $Key -ValueName $Name }
-    $null = Set-GPPrefRegistryValue -Guid $Gpo.Id -Context $Context -Key $Key -ValueName $Name -Type $Type -Value $Value -Action Update
+    if ($present) { $null = Invoke-GpoWrite { Remove-GPPrefRegistryValue -Guid $Gpo.Id -Context $Context -Key $Key -ValueName $Name } }
+    $null = Invoke-GpoWrite { Set-GPPrefRegistryValue -Guid $Gpo.Id -Context $Context -Key $Key -ValueName $Name -Type $Type -Value $Value -Action Update }
 }
 
 function Read-SiteFile {
