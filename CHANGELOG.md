@@ -14,6 +14,12 @@
 - Changed: once the server has a copy with the same SHA-256 (after Submit, or at the end), the
   file on the PC is deleted, so the next student on the shared student account cannot open it.
   A file that is still open is kept. Exam safety copies do not delete anything.
+- Fixed: files a student saved on the desktop, in Downloads or in Documents could still be
+  there after a restart when Windows did not delete the student profile. The startup script now
+  also empties those folders of any student profile left behind, so only the student files
+  folder keeps files across a restart.
+- Changed: Word, Excel and PowerPoint save to the student files folder by default, not to
+  OneDrive (step 8, then a restart of the PCs).
 - Fixed: step 8 (Group Policy) could stop with "Access is denied (E_ACCESSDENIED)" partway
   through. When Windows briefly refuses a write to a Group Policy file, the step now waits and
   tries again (up to five times, about 30 seconds in all) instead of failing.

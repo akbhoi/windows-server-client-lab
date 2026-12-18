@@ -4,7 +4,9 @@
 
 .DESCRIPTION
     1. Resets the student account: deletes the student's Windows profile (desktop, settings,
-       browser history, app settings). Windows creates a fresh one at the next sign-in.
+       browser history, app settings). Windows creates a fresh one at the next sign-in. If a
+       student profile folder could not be deleted, its Desktop, Downloads and Documents are emptied, so
+       only the student files folder keeps files across a restart.
     2. Makes sure the student files folder (C:\StudentFiles) exists and students may save
        there, and puts "Student Files" and "Student Work" shortcuts on the public desktop.
        Files in the student files folder are NOT deleted at restart. Adds a RapidTyping shortcut
@@ -100,6 +102,67 @@ function Reset-StudentProfile {
             Write-Log ('RESET    leftover folder removed ({0})' -f $dir.FullName)
         }
     }
+}
+
+function Clear-StudentProfileFolders {
+    # Runs after Reset-StudentProfile. A student profile it could not delete (still loaded, or a
+    # delete that failed) would keep what the student saved on the desktop, in Downloads or in the
+    # profile's own Documents folder (used if the Documents redirect did not apply), so those
+    # folders are emptied in every student profile folder that is still there. Only the student
+    # files folder keeps files across a restart: a folder that is a link, or is the student files
+    # folder itself, is never emptied. Folders are deleted with rd,
+    # which does not follow junctions (Remove-Item -Recurse in PowerShell 5.1 does); a junction or
+    # link is removed itself, never what it points to. desktop.ini stays (folder look).
+    $pattern = '^{0}(\..+)?$' -f [regex]::Escape([string]$Lab.StudentUser)
+    $usersRoot = Split-Path -Parent $env:PUBLIC
+    $studentFiles = ([string]$Lab.StudentFiles).TrimEnd('\')
+    $problems = @()
+    foreach ($userDir in @(Get-ChildItem -LiteralPath $usersRoot -Directory -Force | Where-Object { $_.Name -match $pattern })) {
+        foreach ($sub in 'Desktop', 'Downloads', 'Documents') {
+            $folder = Join-Path $userDir.FullName $sub
+            if (-not (Test-Path -LiteralPath $folder)) { continue }
+            $folderItem = Get-Item -LiteralPath $folder -Force
+            if (($folderItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or
+                $folderItem.FullName.TrimEnd('\') -eq $studentFiles) {
+                Write-Log ('RESET    {0} left alone (a link, or the student files folder)' -f $folder)
+                continue
+            }
+            $removed = 0
+            foreach ($item in @(Get-ChildItem -LiteralPath $folder -Force)) {
+                if ($item.Name -eq 'desktop.ini') { continue }
+                try {
+                    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                        if ($item.PSIsContainer) { [System.IO.Directory]::Delete($item.FullName, $false) }
+                        else { [System.IO.File]::Delete($item.FullName) }
+                    }
+                    elseif ($item.PSIsContainer) {
+                        # The path goes in through an environment variable: put in the command line,
+                        # cmd would expand a % name in it (a folder named %windir% would delete
+                        # C:\Windows). A variable's value is not expanded a second time.
+                        $env:LAB_DELETE_PATH = $item.FullName
+                        try {
+                            $ErrorActionPreference = 'Continue'   # read stderr as text; the check below decides
+                            $output = & cmd.exe /c 'rd /s /q "%LAB_DELETE_PATH%"' 2>&1 | Out-String
+                            $ErrorActionPreference = 'Stop'
+                        }
+                        finally {
+                            Remove-Item -LiteralPath Env:LAB_DELETE_PATH
+                        }
+                        if (Test-Path -LiteralPath $item.FullName) { throw ('not fully deleted: {0}' -f $output.Trim()) }
+                    }
+                    else {
+                        Remove-Item -LiteralPath $item.FullName -Force
+                    }
+                    $removed++
+                }
+                catch {
+                    $problems += ('{0} ({1})' -f $item.FullName, $_.Exception.Message)
+                }
+            }
+            if ($removed -gt 0) { Write-Log ('RESET    {0} item(s) deleted from {1}' -f $removed, $folder) }
+        }
+    }
+    if ($problems.Count -gt 0) { throw ('{0} item(s) could not be deleted: {1}' -f $problems.Count, ($problems -join '; ')) }
 }
 
 function New-DesktopShortcut {
@@ -1090,6 +1153,8 @@ try {
     if ($Lab.ResetStudentProfile) {
         try { Reset-StudentProfile }
         catch { $failed++; Write-Log ('ERROR    profile reset: {0}' -f $_.Exception.Message) }
+        try { Clear-StudentProfileFolders }
+        catch { $failed++; Write-Log ('ERROR    student desktop clean-up: {0}' -f $_.Exception.Message) }
     }
     try { Start-AppLockerService }
     catch { $failed++; Write-Log ('ERROR    Application Identity service: {0}' -f $_.Exception.Message) }
