@@ -858,6 +858,13 @@ function Invoke-GroupPolicy {
     $shellFolders = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
     Set-LabPreference $r User $shellFolders 'Personal' ExpandString ([string]$Lab.StudentFiles)
     Set-LabPreference $r User $shellFolders '{F42EE2D3-909F-4907-8871-4C22FC0BF756}' ExpandString ([string]$Lab.StudentFiles)
+    # Office saves to the student files folder by default, not to OneDrive. These are the user
+    # settings behind File > Options > Save (not policies), so Office reads them like the user's own.
+    $officeUser = 'HKCU\Software\Microsoft\Office\16.0'
+    Set-LabPreference $r User "$officeUser\Common\General" 'PreferCloudSaveLocations' DWord 0
+    Set-LabPreference $r User "$officeUser\Word\Options" 'DOC-PATH' ExpandString ([string]$Lab.StudentFiles)
+    Set-LabPreference $r User "$officeUser\Excel\Options" 'DefaultPath' ExpandString ([string]$Lab.StudentFiles)
+    Set-LabPreference $r User "$officeUser\PowerPoint\RecentFolderList" 'Default' ExpandString ([string]$Lab.StudentFiles)
 
     $null = Set-GPPermission -Guid $r.Id -TargetName ([string]$Lab.StudentGroup) -TargetType Group -PermissionLevel GpoApply
     $null = Set-GPPermission -Guid $r.Id -TargetName 'Domain Computers' -TargetType Group -PermissionLevel GpoRead

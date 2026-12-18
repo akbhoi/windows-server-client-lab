@@ -5,7 +5,7 @@
 .DESCRIPTION
     1. Resets the student account: deletes the student's Windows profile (desktop, settings,
        browser history, app settings). Windows creates a fresh one at the next sign-in. If a
-       student profile folder could not be deleted, its Desktop and Downloads are emptied, so
+       student profile folder could not be deleted, its Desktop, Downloads and Documents are emptied, so
        only the student files folder keeps files across a restart.
     2. Makes sure the student files folder (C:\StudentFiles) exists and students may save
        there, and puts "Student Files" and "Student Work" shortcuts on the public desktop.
@@ -106,18 +106,27 @@ function Reset-StudentProfile {
 
 function Clear-StudentProfileFolders {
     # Runs after Reset-StudentProfile. A student profile it could not delete (still loaded, or a
-    # delete that failed) would keep what the student saved on the desktop or in Downloads, so
-    # those two folders are emptied in every student profile folder that is still there. Only the
-    # student files folder (Documents) keeps files across a restart. Folders are deleted with rd,
+    # delete that failed) would keep what the student saved on the desktop, in Downloads or in the
+    # profile's own Documents folder (used if the Documents redirect did not apply), so those
+    # folders are emptied in every student profile folder that is still there. Only the student
+    # files folder keeps files across a restart: a folder that is a link, or is the student files
+    # folder itself, is never emptied. Folders are deleted with rd,
     # which does not follow junctions (Remove-Item -Recurse in PowerShell 5.1 does); a junction or
     # link is removed itself, never what it points to. desktop.ini stays (folder look).
     $pattern = '^{0}(\..+)?$' -f [regex]::Escape([string]$Lab.StudentUser)
     $usersRoot = Split-Path -Parent $env:PUBLIC
+    $studentFiles = ([string]$Lab.StudentFiles).TrimEnd('\')
     $problems = @()
     foreach ($userDir in @(Get-ChildItem -LiteralPath $usersRoot -Directory -Force | Where-Object { $_.Name -match $pattern })) {
-        foreach ($sub in 'Desktop', 'Downloads') {
+        foreach ($sub in 'Desktop', 'Downloads', 'Documents') {
             $folder = Join-Path $userDir.FullName $sub
             if (-not (Test-Path -LiteralPath $folder)) { continue }
+            $folderItem = Get-Item -LiteralPath $folder -Force
+            if (($folderItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or
+                $folderItem.FullName.TrimEnd('\') -eq $studentFiles) {
+                Write-Log ('RESET    {0} left alone (a link, or the student files folder)' -f $folder)
+                continue
+            }
             $removed = 0
             foreach ($item in @(Get-ChildItem -LiteralPath $folder -Force)) {
                 if ($item.Name -eq 'desktop.ini') { continue }
