@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.2.0 — 2026-12-18
 
 - New: **a practical over several classes.** Each past practical has **Resume**, and an ended
   practical has **Continue in a new class**: the same practical runs again, collected into the
