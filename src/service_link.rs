@@ -280,8 +280,11 @@ impl Hub {
         let collected = seat.collected_at.is_some()
             && seat.problem.is_empty()
             && (seat.submitted_at.is_some() || over);
-        let needs_restore =
-            valid_check_in.is_some() && matches!(seat.restore, Restore::Unknown | Restore::Failed);
+        // Copying without a job: the service restarted while it copied (the job list is
+        // not saved), so decide again.
+        let needs_restore = valid_check_in.is_some()
+            && (matches!(seat.restore, Restore::Unknown | Restore::Failed)
+                || (seat.restore == Restore::Copying && !self.returns.contains_key(&pc)));
         let file_state = report.file_state;
         // A PC that was off at the end is collected when it reports again.
         if over && self.status.end_collected && seat.collected_at.is_none() {
@@ -325,7 +328,13 @@ impl Hub {
             .is_none_or(|t| now - *t >= chrono::Duration::minutes(RETRY_MINUTES));
         let decided = if def.round == 0 || file_state != FileState::None {
             Restore::Done
-        } else if self.returns.contains_key(pc) {
+        } else if self.returns.get(pc).is_some_and(|job| {
+            job.name
+                == client_link::work_file_name(
+                    &def.activity(now, false, Restore::Unknown),
+                    check_in,
+                )
+        }) {
             Restore::Copying
         } else if !retry_due {
             Restore::Failed
@@ -525,11 +534,34 @@ impl Hub {
         Some(lines.join("\n"))
     }
 
-    fn apply_returned(&mut self, results: &[Returned], now: NaiveDateTime) {
+    /// Takes the copy-back results of `jobs`. A job is done once it has a result; a result for
+    /// a student who is no longer checked in at that PC changes nothing.
+    fn apply_returned(
+        &mut self,
+        results: &[Returned],
+        jobs: &BTreeMap<String, ReturnJob>,
+        now: NaiveDateTime,
+    ) {
+        for (pc, job) in jobs {
+            if self.returns.get(pc) == Some(job) {
+                self.returns.remove(pc);
+            }
+        }
+        let activity = self
+            .def
+            .as_ref()
+            .map(|d| d.activity(now, false, Restore::Unknown));
         for result in results {
             let Some(seat) = self.status.seats.get_mut(&result.pc) else {
                 continue;
             };
+            let current = match (&activity, &seat.check_in) {
+                (Some(a), Some(c)) => Some(client_link::work_file_name(a, c)),
+                _ => None,
+            };
+            if jobs.get(&result.pc).map(|j| &j.name) != current.as_ref() {
+                continue;
+            }
             if result.ok {
                 seat.restore = Restore::Done;
                 self.return_failed.remove(&result.pc);
@@ -753,9 +785,10 @@ fn collect_pending(hub: &Arc<Mutex<Hub>>, now: NaiveDateTime) -> Result<(), Stri
 
 /// Copies students' earlier work to the PCs they checked in at (later classes).
 fn return_pending(hub: &Arc<Mutex<Hub>>, now: NaiveDateTime) -> Result<(), String> {
+    // The jobs stay in the list until their result is in, so a report meanwhile sees them.
     let (jobs, body) = {
-        let mut hub = lock(hub);
-        let jobs = std::mem::take(&mut hub.returns);
+        let hub = lock(hub);
+        let jobs = hub.returns.clone();
         let body = hub.return_body(&jobs);
         (jobs, body)
     };
@@ -764,14 +797,9 @@ fn return_pending(hub: &Arc<Mutex<Hub>>, now: NaiveDateTime) -> Result<(), Strin
     };
     let task_lock = match service::try_lock() {
         Ok(Some(task_lock)) => task_lock,
-        Ok(None) => {
-            lock(hub).returns.extend(jobs);
-            return Ok(());
-        }
-        Err(e) => {
-            lock(hub).returns.extend(jobs);
-            return Err(e);
-        }
+        // The window is running a task: try again next time.
+        Ok(None) => return Ok(()),
+        Err(e) => return Err(e),
     };
     let output = service::run_script_capture("Copy earlier work back", &body);
     drop(task_lock);
@@ -791,7 +819,7 @@ fn return_pending(hub: &Arc<Mutex<Hub>>, now: NaiveDateTime) -> Result<(), Strin
             });
         }
     }
-    lock(hub).apply_returned(&all, now);
+    lock(hub).apply_returned(&all, &jobs, now);
     Ok(())
 }
 
@@ -1100,18 +1128,23 @@ mod tests {
             .source
             .ends_with(r"9 A-23 ASHA VERMA (LAB-01)\Spreadsheet 3_9 A_23_ASHA VERMA.ods"));
         assert_eq!(job.name, "Spreadsheet 3_9 A_23_ASHA VERMA.ods");
-        let body = hub.return_body(&hub.returns.clone()).unwrap();
+        let jobs = hub.returns.clone();
+        let body = hub.return_body(&jobs).unwrap();
         assert!(
             body.contains("-Pc 'LAB-02'")
                 && body.contains("-Name 'Spreadsheet 3_9 A_23_ASHA VERMA.ods'"),
             "{body}"
         );
+        // While it copies, a report does not queue it again.
+        hub.report(ip(102), &fresh, day2);
+        assert_eq!(hub.returns.len(), 1);
         // The copy fails: Failed, and tried again only after the wait.
-        hub.returns.clear();
         hub.apply_returned(
             &parse_returned("LABRETURN:{\"Pc\":\"LAB-02\",\"Ok\":false,\"Error\":\"off\"}"),
+            &jobs,
             day2,
         );
+        assert!(hub.returns.is_empty(), "the job is done");
         let reply = hub
             .report(ip(102), &fresh, day2 + chrono::Duration::minutes(1))
             .unwrap();
@@ -1126,11 +1159,20 @@ mod tests {
                 .restore,
             Restore::Copying
         );
+        // The service restarted while it copied: the job list is gone, so it is queued again.
         hub.returns.clear();
-        hub.apply_returned(
-            &parse_returned("LABRETURN:{\"Pc\":\"LAB-02\",\"Ok\":true,\"Error\":\"\"}"),
-            later,
-        );
+        hub.report(ip(102), &fresh, later);
+        assert_eq!(hub.returns.len(), 1);
+        let jobs = hub.returns.clone();
+        // A result for a student who has since left this PC changes nothing.
+        let mut other = jobs.clone();
+        if let Some(job) = other.get_mut("LAB-02") {
+            job.name = "someone else.ods".into();
+        }
+        let ok = parse_returned("LABRETURN:{\"Pc\":\"LAB-02\",\"Ok\":true,\"Error\":\"\"}");
+        hub.apply_returned(&ok, &other, later);
+        assert_eq!(hub.status.seats["LAB-02"].restore, Restore::Copying);
+        hub.apply_returned(&ok, &jobs, later);
         assert_eq!(
             hub.report(ip(102), &fresh, later)
                 .unwrap()

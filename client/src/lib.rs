@@ -118,14 +118,18 @@ fn load_local(files: &Path, activity: &Activity) -> Option<LocalWork> {
 fn set_aside_earlier_files(dir: &Path) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     let earlier = dir.join(EARLIER_DIR);
+    let mut created = false;
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         let path = entry.path();
         if !path.is_file() || entry.file_name() == LOCAL_FILE {
             continue;
         }
-        fs::create_dir_all(&earlier)
-            .map_err(|e| format!("cannot create {}: {e}", earlier.display()))?;
+        if !created {
+            fs::create_dir_all(&earlier)
+                .map_err(|e| format!("cannot create {}: {e}", earlier.display()))?;
+            created = true;
+        }
         let target = earlier.join(entry.file_name());
         fs::rename(&path, &target).map_err(|e| {
             format!(
