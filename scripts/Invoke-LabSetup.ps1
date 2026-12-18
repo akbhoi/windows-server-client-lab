@@ -329,9 +329,13 @@ function Invoke-GpoWrite {
     for ($attempt = 0; ; $attempt++) {
         try { return (& $Write) }
         catch {
-            # 0x80070005 access denied, 0x80070020 sharing violation
-            $refused = ($_.Exception -is [System.UnauthorizedAccessException]) -or ($_.Exception -is [System.IO.IOException]) -or
-                ($_.Exception.HResult -eq -2147024891) -or ($_.Exception.HResult -eq -2147024864)
+            # 0x80070005 access denied, 0x80070020 sharing violation; the cmdlet may wrap the
+            # original exception, so the whole InnerException chain is checked.
+            $refused = $false
+            for ($e = $_.Exception; $null -ne $e; $e = $e.InnerException) {
+                if (($e -is [System.UnauthorizedAccessException]) -or ($e -is [System.IO.IOException]) -or
+                    ($e.HResult -eq -2147024891) -or ($e.HResult -eq -2147024864)) { $refused = $true; break }
+            }
             if (-not $refused -or $attempt -ge $delays.Count) { throw }
             Write-Host ('  Group Policy file busy ({0}); trying again in {1} s.' -f $_.Exception.Message, $delays[$attempt])
             Start-Sleep -Seconds $delays[$attempt]

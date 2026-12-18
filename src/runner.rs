@@ -132,13 +132,14 @@ pub enum Slot {
 
 /// Lines run before every task: stop on the first error, UTF-8 output, no progress bars,
 /// and turn any uncaught error into a single "ERROR:" line (followed by where it happened in the
-/// script files, so a failure on Windows can be traced to a line) plus exit code 1.
+/// script files, so a failure on Windows can be traced to a line) plus exit code 1. Frames are
+/// picked by their `.ps1:` path, not by the word "line", which Windows translates.
 const PRELUDE: &str = "$ErrorActionPreference = 'Stop'\n\
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n\
 $ProgressPreference = 'SilentlyContinue'\n\
 try {\n";
 const EPILOGUE: &str = "\n}\ncatch {\n    Write-Output ('ERROR: ' + $_.Exception.Message)\n\
-    @([string]$_.ScriptStackTrace -split \"`r?`n\" | Where-Object { $_ -match ', .+: line \\d+$' -and $_ -notmatch '<No file>' }) |\n\
+    @([string]$_.ScriptStackTrace -split \"`r?`n\" | Where-Object { $_ -match '\\.ps1:' }) |\n\
         Select-Object -First 8 | ForEach-Object { Write-Output ('  ' + $_) }\n    exit 1\n}\nexit 0\n";
 
 /// Quotes a value for PowerShell as a single-quoted literal (nothing inside is expanded).
