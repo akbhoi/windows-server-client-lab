@@ -2,7 +2,7 @@
 //! and how each seat is doing (`practical-status.json`, written by the service). Each file
 //! has one writer, so the window and the service never overwrite each other.
 
-use crate::client_link::{self, Activity, ActivityKind, CheckIn, FileState};
+use crate::client_link::{self, Activity, ActivityKind, CheckIn, FileState, Restore};
 use crate::config::{self, app_data_dir, LabConfig};
 use chrono::{NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,10 @@ pub struct PracticalDef {
     pub ended: bool,
     /// Raised by "Collect again": the service fetches every seat whose work is not in yet.
     pub collect_again: u32,
+    /// Which class of this practical is running: 0 for the first, one more for each Resume.
+    pub round: u32,
+    /// When the current class began (Resume); `None` for the first class (see `started`).
+    pub resumed: Option<NaiveDateTime>,
 }
 
 impl PracticalDef {
@@ -46,7 +50,7 @@ impl PracticalDef {
             return true;
         }
         let (Some(started), Ok(end)) = (
-            self.started,
+            self.resumed.or(self.started),
             NaiveTime::parse_from_str(self.ends_at.trim(), "%H:%M"),
         ) else {
             return false;
@@ -63,7 +67,24 @@ impl PracticalDef {
         self.computers.is_empty() || self.computers.iter().any(|c| c.eq_ignore_ascii_case(pc))
     }
 
-    pub fn activity(&self, now: NaiveDateTime, collected: bool) -> Activity {
+    /// The same practical as its next class: running again from `now`, no end time, and the
+    /// work collected into the same folder.
+    pub fn resumed(&self, now: NaiveDateTime) -> Self {
+        PracticalDef {
+            round: self.round + 1,
+            resumed: Some(now),
+            ended: false,
+            ends_at: String::new(),
+            ..self.clone()
+        }
+    }
+
+    /// When the current class began.
+    pub fn class_started(&self) -> Option<NaiveDateTime> {
+        self.resumed.or(self.started)
+    }
+
+    pub fn activity(&self, now: NaiveDateTime, collected: bool, restore: Restore) -> Activity {
         Activity {
             id: self.id.clone(),
             kind: self.kind,
@@ -73,6 +94,8 @@ impl PracticalDef {
             ends_at: self.ends_at.clone(),
             ended: self.is_over(now),
             collected,
+            round: self.round,
+            restore,
         }
     }
 
@@ -232,6 +255,8 @@ pub struct Seat {
     pub open_at_end: bool,
     /// Why the last collection failed.
     pub problem: String,
+    /// In a later class: copying the student's earlier work back to this PC.
+    pub restore: Restore,
 }
 
 /// How the practical is going (written by the service).
@@ -244,6 +269,8 @@ pub struct PracticalStatus {
     pub folder: String,
     /// Collection after the end was started for every seat.
     pub end_collected: bool,
+    /// The class of the practical these seats belong to ([`PracticalDef::round`]).
+    pub round: u32,
     /// Earlier practicals, newest first.
     pub past: Vec<String>,
     pub updated: Option<NaiveDateTime>,
@@ -263,14 +290,18 @@ impl PracticalStatus {
         config::save_json(&status_path(), self)
     }
 
-    /// Starts on a new practical: the current one joins the past ones.
-    pub fn switch_to(&mut self, id: &str, folder: String) {
+    /// Starts on a new practical, or a new class of the same one: the current one joins the
+    /// past ones when it is another practical. A practical that is resumed leaves the past list,
+    /// so Lab Client does not delete its folders.
+    pub fn switch_to(&mut self, id: &str, round: u32, folder: String) {
         if !self.id.is_empty() && self.id != id {
             self.past.retain(|p| p != &self.id);
             self.past.insert(0, std::mem::take(&mut self.id));
             self.past.truncate(KEEP_PAST);
         }
+        self.past.retain(|p| p != id);
         self.id = id.to_string();
+        self.round = round;
         self.seats.clear();
         self.folder = folder;
         self.end_collected = false;
@@ -285,6 +316,7 @@ impl PracticalStatus {
         }
         self.seats.clear();
         self.folder.clear();
+        self.round = 0;
         self.end_collected = false;
     }
 }
@@ -502,13 +534,41 @@ mod tests {
         assert!(def.takes_part("lab-01"));
         assert!(!def.takes_part("LAB-02"));
         let mut status = PracticalStatus::default();
-        status.switch_to("a", "f".into());
+        status.switch_to("a", 0, "f".into());
         status.seats.insert("LAB-01".into(), Seat::default());
-        status.switch_to("b", "g".into());
+        status.switch_to("b", 0, "g".into());
         assert_eq!(status.past, vec!["a".to_string()]);
         assert!(status.seats.is_empty());
         status.close();
         assert_eq!(status.past, vec!["b".to_string(), "a".to_string()]);
         assert!(status.id.is_empty());
+        // Resuming "a" takes it off the past list, so the PCs keep its folder.
+        status.switch_to("a", 1, "f".into());
+        assert_eq!(status.past, vec!["b".to_string()]);
+        assert_eq!((status.id.as_str(), status.round), ("a", 1));
+    }
+
+    #[test]
+    fn a_resumed_practical_is_a_new_class_in_the_same_folder() {
+        let def = PracticalDef {
+            id: "x".into(),
+            title: "Spreadsheet 3".into(),
+            extension: "ods".into(),
+            ends_at: "11:30".into(),
+            started: Some(at(10, 40)),
+            ended: true,
+            ..PracticalDef::default()
+        };
+        let next_day = at(10, 0) + chrono::Duration::days(1);
+        let mut resumed = def.resumed(next_day);
+        assert_eq!((resumed.round, resumed.resumed), (1, Some(next_day)));
+        assert!(!resumed.is_over(next_day + chrono::Duration::hours(5)));
+        // A new end time counts from the class it belongs to, not the first day.
+        resumed.ends_at = "10:45".into();
+        assert!(!resumed.is_over(next_day + chrono::Duration::minutes(44)));
+        assert!(resumed.is_over(next_day + chrono::Duration::minutes(45)));
+        let cfg = LabConfig::default();
+        assert_eq!(work_folder(&cfg, &def), work_folder(&cfg, &resumed));
+        assert_eq!(resumed.class_started(), Some(next_day));
     }
 }

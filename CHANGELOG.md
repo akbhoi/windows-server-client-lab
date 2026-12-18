@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- New: **a practical over several classes.** Each past practical has **Resume**, and an ended
+  practical has **Continue in a new class**: the same practical runs again, collected into the
+  same folder. A student checks in on any PC and the server copies their last collected file
+  there (Lab Client shows "Getting your work from the last class" and opens it when it
+  arrives); a student with nothing collected yet starts from the starting file.
+- New: **Student list (CSV)** on the running practical and on every past practical and exam:
+  one row per student with the classes they came to, when they last submitted and were
+  collected, and the file. It is saved as `Students.csv` in the collected-work folder and opens
+  in Excel.
+- Changed: once the server has a copy with the same SHA-256 (after Submit, or at the end), the
+  file on the PC is deleted, so the next student on the shared student account cannot open it.
+  A file that is still open is kept. Exam safety copies do not delete anything.
 - Fixed: step 8 (Group Policy) could stop with "Access is denied (E_ACCESSDENIED)" partway
   through. When Windows briefly refuses a write to a Group Policy file, the step now waits and
   tries again (up to five times, about 30 seconds in all) instead of failing.

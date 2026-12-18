@@ -77,6 +77,9 @@ pub struct Report {
     pub saved_at: String,
     /// True once the student pressed Submit for `check_in.activity`.
     pub submitted: bool,
+    /// The class `check_in` belongs to ([`Activity::round`]); a check-in from another class of
+    /// the same practical is not taken.
+    pub round: u32,
 }
 
 /// A daily practical or an exam: the same steps, different folders and words.
@@ -122,6 +125,28 @@ pub struct Activity {
     pub ended: bool,
     /// The server has this PC's work: Lab Client may delete its copy.
     pub collected: bool,
+    /// 0 for the first class; each Resume (a later class of the same practical) adds 1. A
+    /// check-in kept on the PC from an earlier class does not count for this one.
+    pub round: u32,
+    /// For this PC's check-in in a later class: whether the student's work from an earlier
+    /// class is being copied back to the PC.
+    pub restore: Restore,
+}
+
+/// Where a student's file comes from in a later class of a practical ([`Activity::round`] > 0).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Restore {
+    /// Not decided yet (no check-in here, or a server older than 2.2.0).
+    #[default]
+    Unknown,
+    /// Nothing collected from this student yet: start from the starting file (or a blank one).
+    Fresh,
+    /// The server is copying the student's last collected file to this PC.
+    Copying,
+    /// The file is on the PC.
+    Done,
+    /// The copy failed; the server tries again in a few minutes.
+    Failed,
 }
 
 /// What the service answers.
@@ -287,5 +312,13 @@ mod tests {
         for key in ["Pc", "Server", "Sections", "Activity", "Cleanup"] {
             assert!(reply.get(key).is_some(), "{key}");
         }
+        let activity = serde_json::to_value(Activity {
+            round: 2,
+            restore: Restore::Copying,
+            ..Activity::default()
+        })
+        .unwrap();
+        assert_eq!(activity["Round"], 2);
+        assert_eq!(activity["Restore"], "Copying");
     }
 }

@@ -1,8 +1,9 @@
 //! The service's side of Lab Client: it listens on port 8471, keeps each seat's check-in and
 //! file state for the running practical, and collects the work over WinRM when a student
-//! submits and when the practical ends.
+//! submits and when the practical ends. In a later class of a practical (Resume) it copies each
+//! student's last collected file back to the PC they check in at.
 
-use crate::client_link::{self, FileState, Reply, Report, MAX_BODY, PORT, REPORT_PATH};
+use crate::client_link::{self, FileState, Reply, Report, Restore, MAX_BODY, PORT, REPORT_PATH};
 use crate::config::LabConfig;
 use crate::history::History;
 use crate::practical::{self, PracticalDef, PracticalStatus};
@@ -27,6 +28,8 @@ const RETRY_MINUTES: i64 = 2;
 const SAFETY_MINUTES: i64 = 10;
 /// The prefix of the collection script's result lines.
 const COLLECT_PREFIX: &str = "LABCOLLECT:";
+/// The prefix of the copy-back script's result lines.
+const RETURN_PREFIX: &str = "LABRETURN:";
 
 /// One collection result (`Get-LabPracticalWork.ps1`).
 #[derive(serde::Deserialize, Debug, PartialEq, Eq)]
@@ -39,6 +42,25 @@ struct Collected {
     open: bool,
     #[serde(default)]
     error: String,
+}
+
+/// One copy-back result (`Send-LabPracticalWork.ps1`).
+#[derive(serde::Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+struct Returned {
+    pc: String,
+    ok: bool,
+    #[serde(default)]
+    error: String,
+}
+
+/// A student's earlier work to copy to the PC they checked in at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReturnJob {
+    /// The collected file on the server.
+    source: String,
+    /// The file name Lab Client expects for today's check-in.
+    name: String,
 }
 
 /// Everything the listener and the worker share.
@@ -60,6 +82,10 @@ pub struct Hub {
     last_safety: Option<NaiveDateTime>,
     /// The practical records (`practicals.db`), when they could be opened.
     history: Option<History>,
+    /// PCs to copy a student's earlier work to (later classes of a practical).
+    returns: BTreeMap<String, ReturnJob>,
+    /// When a copy-back to each PC last failed.
+    return_failed: BTreeMap<String, NaiveDateTime>,
 }
 
 impl Hub {
@@ -76,6 +102,8 @@ impl Hub {
             tried: BTreeMap::new(),
             last_safety: None,
             history: None,
+            returns: BTreeMap::new(),
+            return_failed: BTreeMap::new(),
         };
         hub.map_addresses();
         hub
@@ -116,22 +144,33 @@ impl Hub {
     /// Takes a new practical definition (or none) into use.
     fn set_def(&mut self, def: Option<PracticalDef>, now: NaiveDateTime) {
         match &def {
-            Some(d) if d.id != self.status.id => {
+            Some(d) if d.id != self.status.id || d.round != self.status.round => {
                 let folder = practical::work_folder(&self.cfg, d)
                     .to_string_lossy()
                     .into_owned();
-                self.status.switch_to(&d.id, folder);
-                self.resume_from_records(&d.title);
+                self.status.switch_to(&d.id, d.round, folder);
+                self.resume_from_records(d);
                 self.pending.clear();
                 self.tried.clear();
+                self.returns.clear();
+                self.return_failed.clear();
                 self.last_safety = None;
                 self.collect_again = d.collect_again;
                 self.dirty = true;
-                note(&format!(
-                    "{} \"{}\" started.",
-                    capital(d.kind.noun()),
-                    d.title
-                ));
+                if d.round == 0 {
+                    note(&format!(
+                        "{} \"{}\" started.",
+                        capital(d.kind.noun()),
+                        d.title
+                    ));
+                } else {
+                    note(&format!(
+                        "{} \"{}\" resumed: class {}.",
+                        capital(d.kind.noun()),
+                        d.title,
+                        d.round + 1
+                    ));
+                }
             }
             Some(d) if d.collect_again != self.collect_again => {
                 self.collect_again = d.collect_again;
@@ -158,11 +197,23 @@ impl Hub {
     }
 
     /// A practical that is already in the records (its status file was lost, or the service
-    /// was restarted before it saved one) carries on with the seats saved there.
-    fn resume_from_records(&mut self, title: &str) {
+    /// was restarted before it saved one) carries on with the seats saved there, when they
+    /// belong to the same class. A new class (Resume) starts with empty seats.
+    fn resume_from_records(&mut self, def: &PracticalDef) {
+        let title = &def.title;
         let Some(history) = &self.history else {
             return;
         };
+        match history.definition(&def.id) {
+            Ok(Some(saved)) if saved.round == def.round => {}
+            Ok(_) => return,
+            Err(e) => {
+                note(&format!(
+                    "\"{title}\": the practical records were not read: {e}"
+                ));
+                return;
+            }
+        }
         match history.open_seats(&self.status.id) {
             Ok(Some(saved)) => {
                 note(&format!(
@@ -208,15 +259,15 @@ impl Hub {
             return Some(reply);
         }
         let over = def.is_over(now);
-        let valid_check_in = report
-            .check_in
-            .as_ref()
-            .filter(|c| c.activity == def.id && self.check_in_is_valid(c));
+        let valid_check_in = report.check_in.as_ref().filter(|c| {
+            c.activity == def.id && report.round == def.round && self.check_in_is_valid(c)
+        });
         let seat = self.status.seats.entry(pc.clone()).or_default();
         seat.last_seen = Some(now);
         if let Some(check_in) = valid_check_in {
             if seat.check_in.as_ref() != Some(check_in) {
                 seat.check_in = Some(check_in.clone());
+                seat.restore = Restore::Unknown;
             }
             seat.file_state = report.file_state;
             seat.saved_at = report.saved_at.clone();
@@ -229,6 +280,9 @@ impl Hub {
         let collected = seat.collected_at.is_some()
             && seat.problem.is_empty()
             && (seat.submitted_at.is_some() || over);
+        let needs_restore =
+            valid_check_in.is_some() && matches!(seat.restore, Restore::Unknown | Restore::Failed);
+        let file_state = report.file_state;
         // A PC that was off at the end is collected when it reports again.
         if over && self.status.end_collected && seat.collected_at.is_none() {
             let recent = self
@@ -239,9 +293,72 @@ impl Hub {
                 self.pending.insert(pc.clone(), true);
             }
         }
+        if needs_restore {
+            if let Some(check_in) = valid_check_in {
+                self.decide_restore(&def, &pc, check_in, file_state, now);
+            }
+        }
+        let restore = self
+            .status
+            .seats
+            .get(&pc)
+            .map_or(Restore::Unknown, |s| s.restore);
         self.dirty = true;
-        reply.activity = Some(def.activity(now, collected));
+        reply.activity = Some(def.activity(now, collected, restore));
         Some(reply)
+    }
+
+    /// For a check-in in a later class: copy the student's last collected file to the PC, or
+    /// let Lab Client start from the starting file when there is none. A PC that already has
+    /// the file (its check-in from earlier today) is left alone.
+    fn decide_restore(
+        &mut self,
+        def: &PracticalDef,
+        pc: &str,
+        check_in: &client_link::CheckIn,
+        file_state: FileState,
+        now: NaiveDateTime,
+    ) {
+        let retry_due = self
+            .return_failed
+            .get(pc)
+            .is_none_or(|t| now - *t >= chrono::Duration::minutes(RETRY_MINUTES));
+        let decided = if def.round == 0 || file_state != FileState::None {
+            Restore::Done
+        } else if self.returns.contains_key(pc) {
+            Restore::Copying
+        } else if !retry_due {
+            Restore::Failed
+        } else {
+            let last = match &self.history {
+                Some(history) => history.last_work(&def.id, &check_in.section, check_in.roll),
+                None => Ok(None),
+            };
+            match last {
+                Ok(Some(source)) => {
+                    let activity = def.activity(now, false, Restore::Unknown);
+                    self.returns.insert(
+                        pc.to_string(),
+                        ReturnJob {
+                            source,
+                            name: client_link::work_file_name(&activity, check_in),
+                        },
+                    );
+                    Restore::Copying
+                }
+                Ok(None) => Restore::Fresh,
+                Err(e) => {
+                    note(&format!(
+                        "\"{}\": the practical records were not read: {e}",
+                        def.title
+                    ));
+                    return;
+                }
+            }
+        };
+        if let Some(seat) = self.status.seats.get_mut(pc) {
+            seat.restore = decided;
+        }
     }
 
     fn check_in_is_valid(&self, c: &client_link::CheckIn) -> bool {
@@ -328,8 +445,22 @@ impl Hub {
             .filter(|(_, final_round)| **final_round)
             .map(|(pc, _)| ps_quote(pc))
             .collect();
+        // After Submit or at the end, the PC's copy is deleted once the server has it, so the
+        // next student on the shared account cannot open it. Exam safety copies keep it.
+        let remove: Vec<String> = pcs
+            .iter()
+            .filter(|(pc, final_round)| {
+                **final_round
+                    || self
+                        .status
+                        .seats
+                        .get(*pc)
+                        .is_some_and(|s| s.submitted_at.is_some())
+            })
+            .map(|(pc, _)| ps_quote(pc))
+            .collect();
         Some(format!(
-            "& {} -Id {} -Folder {} -Seat {}{}{}",
+            "& {} -Id {} -Folder {} -Seat {}{}{}{}",
             ps_quote(&self.cfg.script("Get-LabPracticalWork.ps1")),
             ps_quote(&def.id),
             ps_quote(&self.status.folder),
@@ -338,6 +469,11 @@ impl Hub {
                 String::new()
             } else {
                 format!(" -Final {}", finals.join(","))
+            },
+            if remove.is_empty() {
+                String::new()
+            } else {
+                format!(" -Remove {}", remove.join(","))
             },
             if def.is_exam() {
                 " -Kind Exam -Manifest"
@@ -366,6 +502,50 @@ impl Hub {
     }
 }
 
+impl Hub {
+    /// The copy-back script's commands for the queued PCs, or `None` when there is nothing to do.
+    fn return_body(&self, jobs: &BTreeMap<String, ReturnJob>) -> Option<String> {
+        let def = self.def.as_ref()?;
+        if jobs.is_empty() || def.id != self.status.id {
+            return None;
+        }
+        let script = ps_quote(&self.cfg.script("Send-LabPracticalWork.ps1"));
+        let lines: Vec<String> = jobs
+            .iter()
+            .map(|(pc, job)| {
+                format!(
+                    "& {script} -Id {} -Pc {} -Source {} -Name {}",
+                    ps_quote(&def.id),
+                    ps_quote(pc),
+                    ps_quote(&job.source),
+                    ps_quote(&job.name)
+                )
+            })
+            .collect();
+        Some(lines.join("\n"))
+    }
+
+    fn apply_returned(&mut self, results: &[Returned], now: NaiveDateTime) {
+        for result in results {
+            let Some(seat) = self.status.seats.get_mut(&result.pc) else {
+                continue;
+            };
+            if result.ok {
+                seat.restore = Restore::Done;
+                self.return_failed.remove(&result.pc);
+            } else {
+                seat.restore = Restore::Failed;
+                self.return_failed.insert(result.pc.clone(), now);
+                note(&format!(
+                    "{}: the student's earlier work was not copied back: {}",
+                    result.pc, result.error
+                ));
+            }
+        }
+        self.dirty = true;
+    }
+}
+
 /// "Practical" from "practical".
 fn capital(word: &str) -> String {
     let mut chars = word.chars();
@@ -379,6 +559,14 @@ fn parse_collected(output: &str) -> Vec<Collected> {
     output
         .lines()
         .filter_map(|line| line.trim().strip_prefix(COLLECT_PREFIX))
+        .filter_map(|json| serde_json::from_str(json).ok())
+        .collect()
+}
+
+fn parse_returned(output: &str) -> Vec<Returned> {
+    output
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(RETURN_PREFIX))
         .filter_map(|json| serde_json::from_str(json).ok())
         .collect()
 }
@@ -501,6 +689,7 @@ fn work_once(hub: &Arc<Mutex<Hub>>, config_read: &mut Instant) -> Result<(), Str
         hub.queue_safety_copies(now);
     }
     collect_pending(hub, now)?;
+    return_pending(hub, now)?;
     let mut hub = lock(hub);
     if hub.dirty {
         hub.status.updated = Some(now);
@@ -559,6 +748,50 @@ fn collect_pending(hub: &Arc<Mutex<Hub>>, now: NaiveDateTime) -> Result<(), Stri
         });
     }
     lock(hub).apply_collected(&all, &names, now);
+    Ok(())
+}
+
+/// Copies students' earlier work to the PCs they checked in at (later classes).
+fn return_pending(hub: &Arc<Mutex<Hub>>, now: NaiveDateTime) -> Result<(), String> {
+    let (jobs, body) = {
+        let mut hub = lock(hub);
+        let jobs = std::mem::take(&mut hub.returns);
+        let body = hub.return_body(&jobs);
+        (jobs, body)
+    };
+    let Some(body) = body else {
+        return Ok(());
+    };
+    let task_lock = match service::try_lock() {
+        Ok(Some(task_lock)) => task_lock,
+        Ok(None) => {
+            lock(hub).returns.extend(jobs);
+            return Ok(());
+        }
+        Err(e) => {
+            lock(hub).returns.extend(jobs);
+            return Err(e);
+        }
+    };
+    let output = service::run_script_capture("Copy earlier work back", &body);
+    drop(task_lock);
+    let (mut all, failure) = match output {
+        Ok(output) => (
+            parse_returned(&output),
+            "no answer from the copy script".to_string(),
+        ),
+        Err(e) => (Vec::new(), e),
+    };
+    for pc in jobs.keys() {
+        if !all.iter().any(|r| &r.pc == pc) {
+            all.push(Returned {
+                pc: pc.clone(),
+                ok: false,
+                error: failure.clone(),
+            });
+        }
+    }
+    lock(hub).apply_returned(&all, now);
     Ok(())
 }
 
@@ -815,6 +1048,106 @@ mod tests {
         assert_eq!(past.len(), 1);
         assert_eq!(past[0].checked_in, 1);
         drop((first, second, history));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_later_class_copies_each_students_work_back_and_deletes_collected_copies() {
+        let dir = std::env::temp_dir().join(format!("labmanager-classes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = dir.join("practicals.db");
+        let mut hub = hub().with_history(History::open(&db).unwrap());
+        let def = hub.def.clone().unwrap();
+        hub.status = PracticalStatus::default();
+        hub.set_def(Some(def.clone()), at(10, 40));
+        // Class 1: Asha submits at LAB-01; collected, and the PC's copy is deleted.
+        hub.report(ip(101), &report("ASHA VERMA", true), at(10, 50));
+        let body = hub.collect_body(&hub.pending.clone()).unwrap();
+        assert!(body.contains("-Remove 'LAB-01'"), "{body}");
+        hub.pending.clear();
+        let results = parse_collected(
+            "LABCOLLECT:{\"Pc\":\"LAB-01\",\"Ok\":true,\"Files\":1,\"Open\":false,\"Error\":\"\"}",
+        );
+        hub.apply_collected(&results, &["LAB-01".into()], at(10, 51));
+        hub.save_records(at(10, 51)).unwrap();
+        hub.set_def(None, at(11, 0));
+        hub.save_records(at(11, 0)).unwrap();
+        assert_eq!(hub.status.past, vec!["p1".to_string()]);
+
+        // Class 2, the next day: Resume.
+        let day2 = at(10, 0) + chrono::Duration::days(1);
+        let resumed = def.resumed(day2);
+        hub.set_def(Some(resumed.clone()), day2);
+        assert!(hub.status.past.is_empty(), "the PCs keep its folder");
+        assert!(
+            hub.status.seats.is_empty(),
+            "a new class starts with empty seats"
+        );
+        assert_eq!(hub.status.round, 1);
+        // LAB-02 still reports Asha's check-in from class 1: not taken.
+        let stale = report("ASHA VERMA", true);
+        hub.report(ip(102), &stale, day2);
+        assert!(hub.status.seats["LAB-02"].check_in.is_none());
+        // Asha checks in at LAB-02 for class 2 and has no file yet: her work is copied back.
+        let mut fresh = report("ASHA VERMA", false);
+        fresh.round = 1;
+        fresh.file_state = FileState::None;
+        let reply = hub.report(ip(102), &fresh, day2).unwrap();
+        let activity = reply.activity.unwrap();
+        assert_eq!((activity.round, activity.restore), (1, Restore::Copying));
+        let job = hub.returns["LAB-02"].clone();
+        assert!(job
+            .source
+            .ends_with(r"9 A-23 ASHA VERMA (LAB-01)\Spreadsheet 3_9 A_23_ASHA VERMA.ods"));
+        assert_eq!(job.name, "Spreadsheet 3_9 A_23_ASHA VERMA.ods");
+        let body = hub.return_body(&hub.returns.clone()).unwrap();
+        assert!(
+            body.contains("-Pc 'LAB-02'")
+                && body.contains("-Name 'Spreadsheet 3_9 A_23_ASHA VERMA.ods'"),
+            "{body}"
+        );
+        // The copy fails: Failed, and tried again only after the wait.
+        hub.returns.clear();
+        hub.apply_returned(
+            &parse_returned("LABRETURN:{\"Pc\":\"LAB-02\",\"Ok\":false,\"Error\":\"off\"}"),
+            day2,
+        );
+        let reply = hub
+            .report(ip(102), &fresh, day2 + chrono::Duration::minutes(1))
+            .unwrap();
+        assert_eq!(reply.activity.unwrap().restore, Restore::Failed);
+        assert!(hub.returns.is_empty());
+        let later = day2 + chrono::Duration::minutes(RETRY_MINUTES);
+        assert_eq!(
+            hub.report(ip(102), &fresh, later)
+                .unwrap()
+                .activity
+                .unwrap()
+                .restore,
+            Restore::Copying
+        );
+        hub.returns.clear();
+        hub.apply_returned(
+            &parse_returned("LABRETURN:{\"Pc\":\"LAB-02\",\"Ok\":true,\"Error\":\"\"}"),
+            later,
+        );
+        assert_eq!(
+            hub.report(ip(102), &fresh, later)
+                .unwrap()
+                .activity
+                .unwrap()
+                .restore,
+            Restore::Done
+        );
+        // A student with nothing collected starts from the starting file.
+        let mut ravi = fresh.clone();
+        if let Some(c) = ravi.check_in.as_mut() {
+            c.roll = 4;
+            c.name = "RAVI".into();
+        }
+        let reply = hub.report(ip(101), &ravi, later).unwrap();
+        assert_eq!(reply.activity.unwrap().restore, Restore::Fresh);
+        drop(hub);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
