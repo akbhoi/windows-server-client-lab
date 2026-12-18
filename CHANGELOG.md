@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: files a student saved on the desktop or in Downloads could still be there after a
+  restart when Windows did not delete the student profile. The startup script now also empties
+  the Desktop and Downloads folders of any student profile left behind, so only the student
+  files folder (Documents) keeps files across a restart.
 - Fixed: step 8 (Group Policy) could stop with "Access is denied (E_ACCESSDENIED)" partway
   through. When Windows briefly refuses a write to a Group Policy file, the step now waits and
   tries again (up to five times, about 30 seconds in all) instead of failing.
