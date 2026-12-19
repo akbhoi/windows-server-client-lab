@@ -7,8 +7,16 @@
 //! collected file to the PC they check in at; Lab Client waits for it instead of making a new one.
 //!
 //! It has no Close, Quit or Exit: closing the window only hides it.
+//!
+//! At time up it saves and closes the student's file itself and submits it. A website practical
+//! opens in Edge's kiosk mode instead of a file, without a check-in.
+//!
+//! Locked mode (`--kiosk`): the exam account's whole desktop. Lab Client then fills the screen,
+//! shrinks to a bar at the top while the student works, and is started again by a small
+//! watchdog process if it ever closes.
 
 mod ui;
+mod win;
 
 use chrono::{DateTime, Local};
 use lab_manager::client_link::{
@@ -28,18 +36,24 @@ const LOCAL_FILE: &str = "checkin.json";
 /// Where files left from an earlier class go at a new check-in (the server collects them).
 const EARLIER_DIR: &str = "Earlier";
 
-/// Command line: `lab-client.exe --server SERVER01 --files C:\StudentFiles [--port 8471]`.
+/// Command line: `lab-client.exe --server SERVER01 --files C:\StudentFiles [--port 8471]
+/// [--kiosk]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Args {
     pub server: String,
     pub files: PathBuf,
     pub port: u16,
+    /// Locked mode: Lab Client is the exam account's desktop (its shell).
+    pub kiosk: bool,
+    /// Set by the watchdog for the process that shows the window (`--kiosk-window`).
+    pub kiosk_window: bool,
 }
 
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut server = None;
     let mut files = None;
     let mut port = PORT;
+    let (mut kiosk, mut kiosk_window) = (false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -51,6 +65,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Strin
                     .parse()
                     .map_err(|_| "--port needs a number".to_string())?;
             }
+            "--kiosk" => kiosk = true,
+            "--kiosk-window" => (kiosk, kiosk_window) = (true, true),
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -66,6 +82,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Strin
         server,
         files: files.unwrap_or_else(|| PathBuf::from(r"C:\StudentFiles")),
         port,
+        kiosk,
+        kiosk_window,
     })
 }
 
@@ -191,6 +209,18 @@ pub struct Shared {
     shown_for: Option<String>,
     /// The practical whose "time is up" was already shown.
     told_time_up: Option<String>,
+    /// The class whose file was already saved, closed and submitted at time up.
+    time_up_done: Option<String>,
+    /// Saving and closing the student's file at time up is under way.
+    pub closing: bool,
+    /// What happened at time up, for the student.
+    pub time_up_note: String,
+    /// Edge in kiosk mode for a website practical, while it runs.
+    pub website: Option<std::process::Child>,
+    /// The class whose website was already opened once by itself.
+    site_opened: Option<String>,
+    /// When the server last answered.
+    pub last_contact: Option<std::time::Instant>,
 }
 
 impl Shared {
@@ -220,18 +250,7 @@ fn file_state(dir: &Path, name: &str) -> (FileState, String) {
         .map(|t| DateTime::<Local>::from(t).format("%H:%M").to_string())
         .unwrap_or_default();
     // LibreOffice keeps a lock file next to an open document; Office keeps an owner file.
-    let stem = Path::new(name)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let lock_files = [
-        format!(".~lock.{name}#"),
-        // Office replaces the first two characters (not bytes) of the name.
-        format!("~${}", name.chars().skip(2).collect::<String>()),
-        // Access keeps "<name>.laccdb" next to an open database.
-        format!("{stem}.laccdb"),
-    ];
-    let open = lock_files.iter().any(|f| dir.join(f).exists()) || is_locked(&path);
+    let open = lock_files(dir, name).iter().any(|f| f.exists()) || is_locked(&path);
     let state = if open {
         FileState::Open
     } else {
@@ -326,6 +345,12 @@ fn take_reply(shared: &mut Shared, args: &Args, reply: Reply) -> Vec<String> {
             shared.page = Page::Main;
             shared.show = true;
         }
+        if activity.is_website() && !activity.ended && shared.website.is_none() {
+            // Edge closed by the student: the window offers to open it again.
+            if shared.site_opened.is_some() && !shared.show {
+                shared.page = Page::Main;
+            }
+        }
     }
     let current = reply.activity.as_ref().map(|a| a.id.as_str());
     for id in &reply.cleanup {
@@ -410,13 +435,284 @@ pub fn spawn_reporter(args: Args, shared: SharedState, wake: impl Fn(bool) + Sen
             let show = {
                 let mut state = lock(&shared);
                 state.reported_once = true;
+                if outcome.is_ok() {
+                    state.last_contact = Some(std::time::Instant::now());
+                }
                 state.problem = outcome.err().unwrap_or_default();
                 state.show
             };
+            let mut problems = Vec::new();
+            if let Err(e) = follow_website(&shared) {
+                problems.push(e);
+            }
+            if finish_at_time_up(&args, &shared, &wake) {
+                // It took a while: report the submit at once.
+                continue;
+            }
+            if !problems.is_empty() {
+                let mut state = lock(&shared);
+                if state.problem.is_empty() {
+                    state.problem = problems.join("; ");
+                }
+            }
             wake(show);
             std::thread::sleep(Duration::from_secs(REPORT_SECONDS));
         }
     });
+}
+
+/// A website practical: opens Edge once when it starts, and closes it when it ends (or when
+/// another practical, or none, is running).
+fn follow_website(shared: &SharedState) -> Result<(), String> {
+    let mut state = lock(shared);
+    let activity = state.activity().cloned();
+    let running = activity.as_ref().filter(|a| a.is_website() && !a.ended);
+    // Edge closed by the student (or crashed): forget it, so the window offers it again.
+    if let Some(child) = state.website.as_mut() {
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            state.website = None;
+        }
+    }
+    match running {
+        Some(a) => {
+            let class = format!("{}#{}", a.id, a.round);
+            if state.website.is_none() && state.site_opened.as_deref() != Some(&class) {
+                state.site_opened = Some(class);
+                state.website = Some(open_website(&a.url)?);
+            }
+            Ok(())
+        }
+        None => close_website(&mut state),
+    }
+}
+
+/// Ends Edge if Lab Client started it.
+fn close_website(state: &mut Shared) -> Result<(), String> {
+    if let Some(mut child) = state.website.take() {
+        if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            child
+                .kill()
+                .map_err(|e| format!("cannot close the website: {e}"))?;
+            // Collect the exit status so no zombie entry is left.
+            let _ = child.wait();
+        }
+    }
+    Ok(())
+}
+
+/// Where Edge is installed.
+fn edge_path() -> Option<PathBuf> {
+    ["ProgramFiles(x86)", "ProgramFiles"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|dir| PathBuf::from(dir).join(r"Microsoft\Edge\Application\msedge.exe"))
+        .find(|p| p.is_file())
+}
+
+/// Edge's arguments for a website practical: kiosk mode, full screen (one tab, no address
+/// bar), no first-run pages, and its own profile folder so it starts as a new Edge (an Edge
+/// already open would otherwise take the page into a normal window).
+pub fn edge_arguments(url: &str, profile: &Path) -> Result<Vec<std::ffi::OsString>, String> {
+    if !client_link::is_web_address(url) {
+        return Err(
+            "The website's address from the server is not valid. Tell your teacher.".into(),
+        );
+    }
+    let mut profile_arg = std::ffi::OsString::from("--user-data-dir=");
+    profile_arg.push(profile.as_os_str());
+    Ok(vec![
+        "--kiosk".into(),
+        url.into(),
+        "--edge-kiosk-type=fullscreen".into(),
+        "--no-first-run".into(),
+        profile_arg,
+    ])
+}
+
+/// Opens the website in Edge's kiosk mode.
+pub fn open_website(url: &str) -> Result<std::process::Child, String> {
+    let edge = edge_path().ok_or("Microsoft Edge is not installed on this computer.")?;
+    let profile = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(r"Lab Client\Edge");
+    std::process::Command::new(&edge)
+        .args(edge_arguments(url, &profile)?)
+        .spawn()
+        .map_err(|e| format!("cannot start Edge: {e}"))
+}
+
+/// Opens the website again after the student closed Edge.
+pub fn reopen_website(shared: &SharedState) -> Result<(), String> {
+    let mut state = lock(shared);
+    let url = state
+        .activity()
+        .filter(|a| a.is_website() && !a.ended)
+        .map(|a| a.url.clone())
+        .ok_or("No website practical is running.")?;
+    if state.website.is_none() {
+        state.website = Some(open_website(&url)?);
+    }
+    Ok(())
+}
+
+/// Office's owner file and LibreOffice's lock file of `name` in `dir`.
+fn lock_files(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let stem = Path::new(name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    [
+        format!(".~lock.{name}#"),
+        // Office replaces the first two characters (not bytes) of the name.
+        format!("~${}", name.chars().skip(2).collect::<String>()),
+        // Access keeps "<name>.laccdb" next to an open database.
+        format!("{stem}.laccdb"),
+    ]
+    .into_iter()
+    .map(|f| dir.join(f))
+    .collect()
+}
+
+/// At time up (once per class): saves and closes the student's file if it is open, then
+/// submits it, so the server's collection at the end gets the last work. Returns true when it
+/// did something.
+fn finish_at_time_up(args: &Args, shared: &SharedState, wake: &impl Fn(bool)) -> bool {
+    let (work, class, open) = {
+        let mut state = lock(shared);
+        let Some(activity) = state.activity().cloned() else {
+            return false;
+        };
+        let class = format!("{}#{}", activity.id, activity.round);
+        let due = activity.ended
+            && !activity.is_website()
+            && !state.closing
+            && state.time_up_done.as_deref() != Some(&class)
+            && state
+                .work
+                .as_ref()
+                .is_some_and(|w| !w.submitted && !w.waiting);
+        if !due {
+            return false;
+        }
+        let Some(work) = state.work.clone() else {
+            return false;
+        };
+        state.time_up_done = Some(class.clone());
+        state.closing = true;
+        let open = state.file_state == FileState::Open;
+        (work, class, open)
+    };
+    wake(true);
+    let note = close_and_submit(args, shared, work, &class, open, true);
+    let mut state = lock(shared);
+    state.time_up_note = note;
+    state.show = true;
+    drop(state);
+    wake(true);
+    true
+}
+
+/// The student pressed Submit: saves and closes the file first if it is open (in a thread of
+/// its own, as it can take half a minute). The outcome lands in `time_up_note`.
+pub fn submit_now(args: &Args, shared: &SharedState) -> Result<(), String> {
+    let (work, class, open) = {
+        let mut state = lock(shared);
+        if state.closing {
+            return Err("Lab Client is already closing your file. Please wait.".into());
+        }
+        let work = state
+            .work
+            .clone()
+            .filter(|w| !w.submitted && !w.waiting)
+            .ok_or("There is nothing to submit.")?;
+        state.closing = true;
+        let class = format!("{}#{}", work.check_in.activity, work.round);
+        let open = state.file_state == FileState::Open;
+        (work, class, open)
+    };
+    let (args, shared) = (args.clone(), shared.clone());
+    std::thread::spawn(move || {
+        let note = close_and_submit(&args, &shared, work, &class, open, false);
+        lock(&shared).time_up_note = note;
+    });
+    Ok(())
+}
+
+/// Saves and closes the student's file if it is open, then submits it. Clears `closing` and
+/// returns what to tell the student.
+fn close_and_submit(
+    args: &Args,
+    shared: &SharedState,
+    work: LocalWork,
+    class: &str,
+    open: bool,
+    time_up: bool,
+) -> String {
+    let dir = work.dir(&args.files);
+    let path = dir.join(&work.file);
+    let lead = if time_up { "Time is up: " } else { "" };
+    let mut note = String::new();
+    if open {
+        let outcome =
+            win::save_and_close(&path, || file_state(&dir, &work.file).0 == FileState::Open);
+        note = match outcome {
+            Ok(win::Closed::Saved) => format!("{lead}your file was saved, closed and submitted."),
+            Ok(win::Closed::Unchanged) => format!("{lead}your file was closed and submitted."),
+            Ok(win::Closed::Ended) => {
+                // The program was ended: its lock files would make the file look open forever.
+                for f in lock_files(&dir, &work.file) {
+                    if f.exists() {
+                        if let Err(e) = fs::remove_file(&f) {
+                            eprintln!("cannot delete {}: {e}", f.display());
+                        }
+                    }
+                }
+                format!(
+                    "{lead}the program did not close by itself and was ended. Your teacher \
+                     gets the last saved version."
+                )
+            }
+            Ok(win::Closed::NoWindow) | Err(_) => {
+                if let Err(e) = &outcome {
+                    eprintln!("saving before submitting: {e}");
+                }
+                format!(
+                    "{lead}Lab Client could not save your file for you. Your teacher gets \
+                     the last saved version."
+                )
+            }
+        };
+    }
+    let mut work = work;
+    let submitted = submit(args, &mut work);
+    let mut state = lock(shared);
+    state.closing = false;
+    match submitted {
+        Ok(()) => {
+            if state
+                .work
+                .as_ref()
+                .is_some_and(|w| format!("{}#{}", w.check_in.activity, w.round) == class)
+            {
+                state.work = Some(work);
+            }
+            if note.is_empty() {
+                note = format!("{lead}your work was submitted.");
+            }
+        }
+        Err(e) => note = format!("{lead}your work could not be submitted: {e}"),
+    }
+    capitalise(&note)
+}
+
+/// The note with its first letter in capitals ("Your file was ...").
+fn capitalise(note: &str) -> String {
+    let mut chars = note.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// Check-in: makes the student's file (a copy of the starting file, or an empty one), keeps
@@ -580,9 +876,44 @@ fn open_with(program: &str, _path: &Path) -> Result<(), String> {
     Err(format!("{program}: only on Windows"))
 }
 
+/// Locked mode: Lab Client is the account's desktop, so if its window ever closed the student
+/// would face a black screen. This process only starts the window process (`--kiosk-window`)
+/// and starts it again when it exits.
+fn watchdog() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find myself: {e}"))?;
+    let mut child_args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| a != "--kiosk")
+        .collect();
+    child_args.push("--kiosk-window".into());
+    let mut quick_exits = 0u32;
+    loop {
+        let started = std::time::Instant::now();
+        let status = std::process::Command::new(&exe)
+            .args(&child_args)
+            .status()
+            .map_err(|e| format!("cannot start the window: {e}"));
+        if let Err(e) = &status {
+            eprintln!("Lab Client watchdog: {e}");
+        }
+        // A window that keeps closing at once (another copy is running, a broken install):
+        // wait longer between tries instead of spinning.
+        if started.elapsed() < Duration::from_secs(10) {
+            quick_exits += 1;
+        } else {
+            quick_exits = 0;
+        }
+        let pause = if quick_exits >= 3 { 30 } else { 1 };
+        std::thread::sleep(Duration::from_secs(pause));
+    }
+}
+
 /// Starts Lab Client: one per signed-in user, window hidden until it is needed.
 pub fn run() -> Result<(), String> {
     let args = parse_args(std::env::args().skip(1))?;
+    if args.kiosk && !args.kiosk_window {
+        return watchdog();
+    }
     let _instance = match lab_manager::tray::claim(APP) {
         Ok(Some(instance)) => Some(instance),
         Ok(None) => return Ok(()),
@@ -632,6 +963,8 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
+            kiosk: false,
+            kiosk_window: false,
         };
         let a = activity("2026-12-15_104000_Sheet-3");
         assert!(check_in(&args, &a, "9 A", 23, "d'souza").is_err());
@@ -666,6 +999,8 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
+            kiosk: false,
+            kiosk_window: false,
         };
         for (ext, magic) in [
             ("accdb", &b"\0\x01\0\0Standard ACE DB"[..]),
@@ -711,6 +1046,8 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
+            kiosk: false,
+            kiosk_window: false,
         };
         let mut a = activity("2026-12-15_090000_Practical-Exam");
         a.kind = ActivityKind::Exam;
@@ -739,6 +1076,8 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
+            kiosk: false,
+            kiosk_window: false,
         };
         let mut shared = Shared::default();
         let a = activity("2026-12-15_104000_Sheet-3");
@@ -773,6 +1112,8 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
+            kiosk: false,
+            kiosk_window: false,
         };
         let first = activity("2026-12-15_104000_Sheet-3");
         let day1 = check_in(&args, &first, "9 A", 23, "asha verma").unwrap();
@@ -839,6 +1180,8 @@ mod tests {
             server: "SERVER01".into(),
             files: PathBuf::from("x"),
             port: PORT,
+            kiosk: false,
+            kiosk_window: false,
         };
         let mut a = activity("p");
         a.start_file = r"..\secret".into();

@@ -643,6 +643,164 @@ pub fn client_button(ui: &mut Ui, enabled: bool, label: &str) -> bool {
     )
 }
 
+/// A Lab Client button of a set width (0: as wide as its label): blue, 48 px tall.
+pub fn client_button_width(ui: &mut Ui, enabled: bool, label: &str, width: f32) -> bool {
+    filled_button(
+        ui,
+        enabled,
+        RichText::new(label).font(semibold(text::SECTION + 1.0)),
+        (ACCENT, theme::ACCENT_HOVER),
+        CLIENT_CONTROL_HEIGHT,
+        width,
+    )
+}
+
+/// A button on Lab Client's dark bar, 36 px tall and as wide as its label: green for Submit
+/// (`primary`), dark grey otherwise.
+pub fn client_bar_button(ui: &mut Ui, enabled: bool, label: &str, primary: bool) -> bool {
+    let colors = if primary {
+        (GREEN, Color32::from_rgb(0x16, 0x65, 0x34))
+    } else {
+        (theme::CONSOLE_RAISED, theme::CONSOLE_RAISED_HOVER)
+    };
+    filled_button(
+        ui,
+        enabled,
+        RichText::new(label).font(semibold(text::BODY)),
+        colors,
+        36.0,
+        0.0,
+    )
+}
+
+/// The dark app bar of Lab Client's locked mode (full screen and the bar over the work).
+pub const CLIENT_BAR: Color32 = theme::CONSOLE;
+/// Height of that bar, in points.
+pub const CLIENT_BAR_HEIGHT: f32 = 56.0;
+
+/// Lab Client's mark: a green rounded square with an L, `size` points wide.
+pub fn client_logo(ui: &mut Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same((size / 4.0) as u8), GREEN);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "L",
+        semibold(size * 0.55),
+        Color32::WHITE,
+    );
+}
+
+/// One choice of a grid of big buttons (a class, a roll number). Returns true when clicked.
+pub fn client_choice(ui: &mut Ui, selected: bool, enabled: bool, label: &str, size: Vec2) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = enabled && resp.hovered();
+    let (fill, stroke, fg) = if !enabled {
+        (SUBTLE, Stroke::new(1.0, LINE), theme::SIDE_MUTED)
+    } else if selected {
+        (ACCENT_SOFT, Stroke::new(2.0, ACCENT), theme::ACCENT_HOVER)
+    } else if hovered {
+        (theme::PAPER, Stroke::new(1.0, ACCENT), INK)
+    } else {
+        (CARD, Stroke::new(1.0, LINE_STRONG), INK)
+    };
+    let radius = CornerRadius::same(radius::CONTROL);
+    ui.painter().rect_filled(rect, radius, fill);
+    ui.painter()
+        .rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
+    let font = if selected {
+        semibold(text::SECTION)
+    } else {
+        egui::FontId::proportional(text::SECTION)
+    };
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    } else {
+        false
+    }
+}
+
+/// One page in the Lab Client window's navigation rail: an icon and a name; the current page
+/// is white with a blue marker on its left. Returns true when clicked.
+pub fn client_nav_item(ui: &mut Ui, selected: bool, item_icon: &str, label: &str) -> bool {
+    let size = Vec2::new(ui.available_width(), 40.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let radius = CornerRadius::same(6);
+    if selected {
+        ui.painter().rect_filled(rect, radius, CARD);
+        let marker = egui::Rect::from_min_size(
+            rect.left_top() + Vec2::new(0.0, 10.0),
+            Vec2::new(3.0, rect.height() - 20.0),
+        );
+        ui.painter()
+            .rect_filled(marker, CornerRadius::same(2), ACCENT);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, radius, SUBTLE);
+    }
+    let color = if selected { INK } else { theme::SIDE_TEXT };
+    ui.painter().text(
+        rect.left_center() + Vec2::new(16.0, 0.0),
+        Align2::LEFT_CENTER,
+        item_icon,
+        egui::FontId::proportional(text::ICON),
+        color,
+    );
+    let font = if selected {
+        semibold(text::BODY)
+    } else {
+        egui::FontId::proportional(text::BODY)
+    };
+    ui.painter().text(
+        rect.left_center() + Vec2::new(46.0, 0.0),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        color,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// A dot and a word for the connection to the server: green when connected, grey otherwise.
+pub fn connection_chip(ui: &mut Ui, connected: bool, label: &str, dark: bool) {
+    let (bg, fg, dot) = match (connected, dark) {
+        (true, false) => (theme::GREEN_SOFT, GREEN, GREEN),
+        (false, false) => (SUBTLE, theme::SIDE_TEXT, OFF),
+        (true, true) => (
+            theme::CONSOLE_RAISED,
+            theme::CONSOLE_TEXT,
+            theme::CONSOLE_SUCCESS,
+        ),
+        (false, true) => (theme::CONSOLE_RAISED, theme::CONSOLE_TEXT, OFF),
+    };
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.0, dot);
+                ui.label(RichText::new(label).size(text::SMALL).color(fg));
+            });
+        });
+}
+
+/// Time left as the exam countdown shows it: `1:24:37`, or `24:37` under an hour.
+pub fn countdown(seconds: i64) -> String {
+    let s = seconds.max(0);
+    let (h, m, sec) = (s / 3600, (s % 3600) / 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m:02}:{sec:02}")
+    }
+}
+
 /// A quiet text button under the Lab Client's main button ("This is not me").
 pub fn client_link(ui: &mut Ui, label: &str) -> bool {
     ui.add(
@@ -672,6 +830,13 @@ mod tests {
     fn contrast(a: Color32, b: Color32) -> f64 {
         let (la, lb) = (luminance(a), luminance(b));
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn countdown_reads_like_a_clock() {
+        assert_eq!(countdown(5077), "1:24:37");
+        assert_eq!(countdown(65), "01:05");
+        assert_eq!(countdown(-3), "00:00");
     }
 
     #[test]

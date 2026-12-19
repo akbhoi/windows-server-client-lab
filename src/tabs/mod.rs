@@ -91,7 +91,7 @@ pub(super) fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(super) fn names_arg(names: &[String]) -> String {
+pub(crate) fn names_arg(names: &[String]) -> String {
     if names.is_empty() {
         String::new()
     } else {

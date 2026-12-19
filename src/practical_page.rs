@@ -37,8 +37,12 @@ pub struct PracticalPage {
     plan_text: String,
     /// Exams: the program folders the exam allows; `None` until the list is first shown.
     pub(crate) programs: Option<Vec<String>>,
-    blank: bool,
+    source: Source,
     extension: String,
+    /// The website's address, for [`Source::Website`].
+    url: String,
+    /// Locked mode (full screen).
+    locked: bool,
     start_path: String,
     /// "Only these" PCs is chosen (otherwise all lab PCs).
     only: bool,
@@ -60,6 +64,14 @@ pub struct PracticalPage {
     pub(crate) exam_mode: Option<crate::exam::ExamMode>,
 }
 
+/// What students work on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Blank,
+    StartFile,
+    Website,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
     End,
@@ -74,8 +86,10 @@ impl Default for PracticalPage {
             session: String::new(),
             plan_text: String::new(),
             programs: None,
-            blank: true,
+            source: Source::Blank,
             extension: "docx".into(),
+            url: String::new(),
+            locked: false,
             start_path: String::new(),
             only: false,
             computers: Vec::new(),
@@ -162,33 +176,51 @@ pub(crate) fn state(app: &mut LabApp, kind: ActivityKind) -> &mut PracticalPage 
 /// Writes the practical's student list (one row per student, over all its classes) as
 /// `Students.csv` in its collected-work folder and opens it (Excel, or the CSV program).
 fn export_students(app: &mut LabApp, kind: ActivityKind, id: &str, folder: &str) {
-    let result = (|| -> Result<PathBuf, String> {
-        if folder.is_empty() || !Path::new(folder).is_dir() {
-            return Err("Nothing was collected yet, so there is no folder for the list.".into());
-        }
-        let page = state(app, kind);
-        if page.history.is_none() {
-            page.history = Some(History::open_default()?);
-        }
-        let records = page
-            .history
-            .as_ref()
-            .map(|h| h.students(id))
-            .transpose()?
-            .unwrap_or_default();
-        let path = Path::new(folder).join("Students.csv");
-        std::fs::write(&path, history::students_csv(&records)).map_err(|e| {
-            format!(
-                "cannot write {}: {e} (is it open in Excel?)",
-                path.display()
-            )
-        })?;
-        Ok(path)
-    })();
-    match result {
+    match write_students(app, kind, id, folder) {
         Ok(path) => crate::tabs::open_path(app, &path),
         Err(e) => state(app, kind).error = Some(e),
     }
+}
+
+/// Writes `Students.csv` into the collected-work folder and returns its path.
+fn write_students(
+    app: &mut LabApp,
+    kind: ActivityKind,
+    id: &str,
+    folder: &str,
+) -> Result<PathBuf, String> {
+    if folder.is_empty() || !Path::new(folder).is_dir() {
+        return Err("Nothing was collected yet, so there is no folder for the list.".into());
+    }
+    let page = state(app, kind);
+    if page.history.is_none() {
+        page.history = Some(History::open_default()?);
+    }
+    let records = page
+        .history
+        .as_ref()
+        .map(|h| h.students(id))
+        .transpose()?
+        .unwrap_or_default();
+    let path = Path::new(folder).join("Students.csv");
+    std::fs::write(&path, history::students_csv(&records)).map_err(|e| {
+        format!(
+            "cannot write {}: {e} (is it open in Excel?)",
+            path.display()
+        )
+    })?;
+    Ok(path)
+}
+
+/// Exports the collected work as zips (everything, and one per section). The student list
+/// is written first so each section's zip carries its own rows; if it cannot be written the
+/// zips are still made, without it, and the reason is shown.
+fn export_zips(app: &mut LabApp, kind: ActivityKind, id: &str, folder: &str) {
+    if let Err(e) = write_students(app, kind, id, folder) {
+        state(app, kind).error = Some(format!("The zips are made without the student list: {e}"));
+    }
+    let task = crate::exam_page::export_task(folder, kind, &app.cfg.sections);
+    app.start(task);
 }
 
 /// Runs a practical again as its next class: same files, same folder, and each student's
@@ -297,41 +329,81 @@ fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
             });
         }
         ui.horizontal_wrapped(|ui| {
-            super_label(ui, "File");
+            super_label(ui, "Students get");
             theme::choice(
                 ui,
-                &mut page.blank,
-                &[(true, "A blank file"), (false, "A starting file")],
+                &mut page.source,
+                &[
+                    (Source::Blank, "A blank file"),
+                    (Source::StartFile, "A starting file"),
+                    (Source::Website, "A website"),
+                ],
             );
         });
-        if page.blank {
-            ui.horizontal(|ui| {
-                super_label(ui, "Kind of file");
-                egui::ComboBox::from_id_salt(("practical-ext", kind.noun()))
-                    .selected_text(kind_label(&page.extension))
-                    .show_ui(ui, |ui| {
-                        for ext in EXTENSIONS {
-                            ui.selectable_value(
-                                &mut page.extension,
-                                ext.to_string(),
-                                kind_label(ext),
-                            );
+        match page.source {
+            Source::Blank => {
+                ui.horizontal(|ui| {
+                    super_label(ui, "Kind of file");
+                    egui::ComboBox::from_id_salt(("practical-ext", kind.noun()))
+                        .selected_text(kind_label(&page.extension))
+                        .show_ui(ui, |ui| {
+                            for ext in EXTENSIONS {
+                                ui.selectable_value(
+                                    &mut page.extension,
+                                    ext.to_string(),
+                                    kind_label(ext),
+                                );
+                            }
+                        });
+                });
+            }
+            Source::StartFile => {
+                ui.horizontal(|ui| {
+                    super_label(ui, "Starting file");
+                    ui.add(
+                        theme::field(&mut page.start_path, theme::FIELD)
+                            .hint_text(r"C:\Users\...\Sheet.ods"),
+                    );
+                    if cfg!(windows) && theme::button(ui, true, "Choose...") {
+                        if let Some(path) = pick_file() {
+                            page.start_path = path.to_string_lossy().into_owned();
                         }
-                    });
-            });
-        } else {
-            ui.horizontal(|ui| {
-                super_label(ui, "Starting file");
-                ui.add(
-                    theme::field(&mut page.start_path, theme::FIELD)
-                        .hint_text(r"C:\Users\...\Sheet.ods"),
-                );
-                if cfg!(windows) && theme::button(ui, true, "Choose...") {
-                    if let Some(path) = pick_file() {
-                        page.start_path = path.to_string_lossy().into_owned();
                     }
-                }
-            });
+                });
+            }
+            Source::Website => {
+                ui.horizontal(|ui| {
+                    super_label(ui, "Website address");
+                    ui.add(
+                        theme::field(&mut page.url, theme::FIELD)
+                            .hint_text("https://forms.example.org/test"),
+                    );
+                });
+                theme::hint(
+                    ui,
+                    "Edge opens this page full screen, with one tab and no address bar. There \
+                     is no check-in and nothing is collected: the website keeps the answers. \
+                     The site must be allowed on the Websites page; in exam mode no website \
+                     opens, and Edge must be one of the exam's programs.",
+                );
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            super_label(ui, "Full screen");
+            theme::checklist_item(
+                ui,
+                &mut page.locked,
+                "Locked: students see only Lab Client and their work",
+            );
+        });
+        if page.locked {
+            theme::hint(
+                ui,
+                "PCs switched on after you start sign in to the locked exam account by \
+                 themselves. PCs that are already on need a restart (a button appears once \
+                 it has started). Close it and restart the PCs to give students their normal \
+                 desktop back.",
+            );
         }
         ui.horizontal_wrapped(|ui| {
             super_label(ui, "Which PCs");
@@ -442,28 +514,30 @@ fn draft(
     if page.only && page.computers.is_empty() {
         return Err("Tick at least one PC, or choose All lab PCs.".into());
     }
-    let (start_file, extension) = if page.blank {
-        (String::new(), page.extension.clone())
-    } else {
-        let path = Path::new(page.start_path.trim());
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        if page.start_path.trim().is_empty() {
-            return Err("Choose the starting file.".into());
+    let (start_file, extension, url) = match page.source {
+        Source::Blank => (String::new(), page.extension.clone(), String::new()),
+        Source::Website => (String::new(), String::new(), page.url.trim().to_string()),
+        Source::StartFile => {
+            let path = Path::new(page.start_path.trim());
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if page.start_path.trim().is_empty() {
+                return Err("Choose the starting file.".into());
+            }
+            if !client_link::is_extension(&ext) {
+                return Err(format!(
+                    "The starting file must be one of: {}.",
+                    EXTENSIONS.map(|e| format!(".{e}")).join(", ")
+                ));
+            }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (name, ext, String::new())
         }
-        if !client_link::is_extension(&ext) {
-            return Err(format!(
-                "The starting file must be one of: {}.",
-                EXTENSIONS.map(|e| format!(".{e}")).join(", ")
-            ));
-        }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        (name, ext)
     };
     let exam = page.kind == ActivityKind::Exam;
     let seat_plan = if exam {
@@ -488,6 +562,8 @@ fn draft(
             Vec::new()
         },
         ends_at: page.ends_at.trim().to_string(),
+        url,
+        locked: page.locked,
         ..PracticalDef::default()
     })
 }
@@ -516,6 +592,7 @@ fn start_practical(app: &mut LabApp, kind: ActivityKind) -> Result<(), String> {
             )
         })?;
     }
+    let website = def.is_website();
     def.save()?;
     service::log_activity(&format!(
         "{} \"{}\" started from the window.",
@@ -527,12 +604,13 @@ fn start_practical(app: &mut LabApp, kind: ActivityKind) -> Result<(), String> {
     page.status = PracticalStatus::default();
     page.refreshed = None;
     page.error = None;
-    let text = if kind == ActivityKind::Exam {
-        "Exam started. Students can check in now."
+    let noun = kind.folder();
+    let text = if website {
+        format!("{noun} started. The website opens on the PCs within a few seconds.")
     } else {
-        "Practical started. Students can check in now."
+        format!("{noun} started. Students can check in now.")
     };
-    app.push_flash(Tone::Success, text.into());
+    app.push_flash(Tone::Success, text);
     Ok(())
 }
 
@@ -595,11 +673,60 @@ pub(crate) fn seat_view(seat: Option<&Seat>, over: bool, now: NaiveDateTime) -> 
     (state, text)
 }
 
+/// A seat of a website practical: there is no check-in, so only whether Lab Client is there.
+fn website_seat_view(seat: Option<&Seat>, now: NaiveDateTime) -> (PcState, String) {
+    let seen = seat
+        .and_then(|s| s.last_seen)
+        .is_some_and(|t| (now - t).num_seconds() <= QUIET_SECONDS);
+    if seen {
+        (PcState::On, "On the website".into())
+    } else {
+        (PcState::Off, "Not seen".into())
+    }
+}
+
+/// Asks to restart the PCs taking part: into locked mode (`into_locked`), or back to the
+/// normal desktop after a locked practical or exam.
+fn ask_restart(app: &mut LabApp, pcs: &[String], kind: ActivityKind, into_locked: bool) {
+    let task = restart_task(app, pcs);
+    let noun = kind.noun();
+    let (title, body) = if into_locked {
+        (
+            "Restart the PCs into locked mode?".to_string(),
+            format!(
+                "Every PC taking part restarts now and signs in as the locked exam account. \
+                 Programs are closed without asking, so unsaved work is lost. PCs that are off \
+                 stay off; they start locked when switched on while the {noun} runs."
+            ),
+        )
+    } else {
+        (
+            "Restart the PCs to unlock them?".to_string(),
+            "Every PC that took part restarts now and signs in to the normal student desktop. \
+             Programs are closed without asking."
+                .to_string(),
+        )
+    };
+    app.ask(
+        &title,
+        &format!("Restart {} PCs", pcs.len()),
+        &body,
+        None,
+        task,
+    );
+}
+
+fn restart_task(app: &LabApp, pcs: &[String]) -> crate::PendingTask {
+    let args = format!("-Action Restart {}", crate::tabs::names_arg(pcs));
+    app.script_task("Restart PCs", "Invoke-LabPcAction.ps1", args.trim_end())
+}
+
 fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
     let kind = def.kind;
     let noun = kind.noun();
     let now = Local::now().naive_local();
     let over = def.is_over(now);
+    let website = def.is_website();
     let pcs: Vec<String> = app
         .cfg
         .pc_names()
@@ -707,7 +834,19 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
             if !over && theme::danger_button(ui, true, &format!("End the {noun} now")) {
                 state(app, kind).confirm = Some(Confirm::End);
             }
-            if over && theme::button(ui, true, "Collect again") {
+            if def.locked
+                && !over
+                && theme::button_with_tip(
+                    ui,
+                    true,
+                    "Restart PCs into locked mode",
+                    "PCs that were already on when you started sign in again as the locked \
+                     exam account. Unsaved work on them is lost.",
+                )
+            {
+                ask_restart(app, &pcs, def.kind, true);
+            }
+            if over && !website && theme::button(ui, true, "Collect again") {
                 let mut def = def.clone();
                 def.collect_again = def.collect_again.wrapping_add(1);
                 match def.save() {
@@ -715,19 +854,29 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
                     Err(e) => state(app, kind).error = Some(e),
                 }
             }
-            if theme::button(
-                ui,
-                true,
-                &format!("{}  Open the collected work", theme::icon::FOLDER),
-            ) {
+            if !website
+                && theme::button(
+                    ui,
+                    true,
+                    &format!("{}  Open the collected work", theme::icon::FOLDER),
+                )
+            {
                 let folder = status.folder.clone();
                 crate::tabs::open_in_explorer(app, &folder);
             }
-            if over && theme::button(ui, true, "Export as one zip") {
-                let task = crate::exam_page::export_task(&status.folder, kind);
-                app.start(task);
+            if over
+                && !website
+                && theme::button_with_tip(
+                    ui,
+                    true,
+                    "Export as zips",
+                    "One zip with everything, and one zip per section in the folder \
+                     \"<name> - by section\", each with that section's student list.",
+                )
+            {
+                export_zips(app, kind, &def.id, &status.folder);
             }
-            if theme::button(ui, true, "Student list (CSV)") {
+            if !website && theme::button(ui, true, "Student list (CSV)") {
                 export_students(app, kind, &def.id, &status.folder);
             }
             if over
@@ -753,8 +902,22 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
                  they sit at; new students start from the starting file.",
             );
         }
-        if !status.folder.is_empty() {
+        if website {
+            theme::hint(
+                ui,
+                &format!(
+                    "Website: {}. Nothing is collected; the website keeps the answers.",
+                    def.url
+                ),
+            );
+        } else if !status.folder.is_empty() {
             theme::hint(ui, &format!("Collected into {}", status.folder));
+        }
+        if def.locked {
+            theme::hint(
+                ui,
+                "Locked mode: the PCs stay locked until you close this and they restart.",
+            );
         }
     });
     theme::card(ui, None, "Seats", "Updates every few seconds.", |ui| {
@@ -763,6 +926,9 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
             for pc in &pcs {
                 let seat = status.seats.get(pc);
                 let (mut tile, mut text) = seat_view(seat, over, now);
+                if website {
+                    (tile, text) = website_seat_view(seat, now);
+                }
                 let check_in = seat.and_then(|s| s.check_in.as_ref());
                 if let (Some(_), Some(planned)) = (check_in, def.plan_mismatch(pc, check_in)) {
                     tile = PcState::Problem;
@@ -858,8 +1024,13 @@ fn past_card(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
                         ) {
                             open = Some(p.folder.clone());
                         }
-                        if theme::button(ui, has_folder, "Export as zip") {
-                            export = Some(p.folder.clone());
+                        if theme::button_with_tip(
+                            ui,
+                            has_folder,
+                            "Export as zips",
+                            "One zip with everything, and one zip per section.",
+                        ) {
+                            export = Some((p.id.clone(), p.folder.clone()));
                         }
                         if theme::button_with_tip(
                             ui,
@@ -902,8 +1073,8 @@ fn past_card(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     if let Some(folder) = open {
         crate::tabs::open_in_explorer(app, &folder);
     }
-    if let Some(folder) = export {
-        app.start(crate::exam_page::export_task(&folder, kind));
+    if let Some((id, folder)) = export {
+        export_zips(app, kind, &id, &folder);
     }
     if let Some((id, folder)) = students {
         export_students(app, kind, &id, &folder);
@@ -934,21 +1105,39 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         return;
     };
     let (title, action, body) = match confirm {
+        Confirm::End if def.is_website() => (
+            format!("End the {noun} now?"),
+            format!("End the {noun}"),
+            "Lab Client closes the website on every PC. Answers the students did not send on \
+             the website itself are lost."
+                .to_string(),
+        ),
         Confirm::End => (
             format!("End the {noun} now?"),
             "End and collect".to_string(),
-            "Lab Client tells every student to save and close. The server then collects each \
-             PC's last saved file; a file still open is marked \"was open\"."
+            "Lab Client saves and closes every student's file and submits it. The server then \
+             collects each PC's last saved file; a file that could not be closed is marked \
+             \"was open\"."
                 .to_string(),
         ),
         Confirm::Close => (
             format!("Close this {noun}?"),
-            format!("Close the {noun}"),
+            if def.locked {
+                "Close and restart the PCs".to_string()
+            } else {
+                format!("Close the {noun}")
+            },
             format!(
                 "The collected work stays on the server. Lab Client deletes the {noun} folder on \
-                 the PCs, also on PCs whose work was not collected yet.{}",
+                 the PCs, also on PCs whose work was not collected yet.{}{}",
                 if kind == ActivityKind::Practical {
                     " You can resume it later from Past practicals."
+                } else {
+                    ""
+                },
+                if def.locked {
+                    " The PCs that took part restart now, so students get their normal desktop \
+                     back; programs still open are closed without asking."
                 } else {
                     ""
                 }
@@ -967,6 +1156,13 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     match result {
         Some(kit::DialogResult::Confirm) => {
             state(app, kind).confirm = None;
+            let unlock = (confirm == Confirm::Close && def.locked).then(|| {
+                app.cfg
+                    .pc_names()
+                    .into_iter()
+                    .filter(|pc| def.takes_part(pc))
+                    .collect::<Vec<_>>()
+            });
             let outcome = match confirm {
                 Confirm::End => {
                     let mut def = def;
@@ -978,9 +1174,14 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
                     .map_err(|e| format!("cannot remove {}: {e}", practical::def_path().display())),
             };
             match outcome {
-                Ok(def) => {
-                    state(app, kind).running = def;
+                Ok(new_def) => {
+                    state(app, kind).running = new_def;
                     state(app, kind).refreshed = None;
+                    if let Some(pcs) = unlock {
+                        // The dialog was the confirmation: no second question.
+                        let task = restart_task(app, &pcs);
+                        app.start(task);
+                    }
                 }
                 Err(e) => state(app, kind).error = Some(e),
             }
@@ -1049,7 +1250,7 @@ mod tests {
             .unwrap()
             .problem()
             .is_none());
-        page.blank = false;
+        page.source = Source::StartFile;
         assert!(draft(&page, &[], &[], &BTreeMap::new()).is_err());
         page.start_path = r"C:\x\Task.EXE".into();
         assert!(draft(&page, &[], &[], &BTreeMap::new()).is_err());
@@ -1057,6 +1258,28 @@ mod tests {
         let def = draft(&page, &[], &[], &BTreeMap::new()).unwrap();
         assert_eq!(def.extension, "ods");
         assert_eq!(def.start_file, "Task 1.ODS");
+    }
+
+    #[test]
+    fn a_website_needs_a_valid_address_and_no_file() {
+        let mut page = PracticalPage {
+            title: "Quiz".into(),
+            source: Source::Website,
+            locked: true,
+            ..PracticalPage::default()
+        };
+        let none = BTreeMap::new();
+        page.url = "forms.example.org".into();
+        assert!(draft(&page, &[], &[], &none).unwrap().problem().is_some());
+        page.url = " https://forms.example.org/quiz ".into();
+        let def = draft(&page, &[], &[], &none).unwrap();
+        assert!(def.problem().is_none());
+        assert!(def.is_website());
+        assert!(def.locked);
+        assert_eq!(def.url, "https://forms.example.org/quiz");
+        assert!(def.extension.is_empty() && def.start_file.is_empty());
+        let now = at(10, 0, 0);
+        assert_eq!(website_seat_view(None, now).1, "Not seen");
     }
 
     #[test]

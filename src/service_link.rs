@@ -3,7 +3,9 @@
 //! submits and when the practical ends. In a later class of a practical (Resume) it copies each
 //! student's last collected file back to the PC they check in at.
 
-use crate::client_link::{self, FileState, Reply, Report, Restore, MAX_BODY, PORT, REPORT_PATH};
+use crate::client_link::{
+    self, FileState, ModeReply, Reply, Report, Restore, MAX_BODY, MODE_PATH, PORT, REPORT_PATH,
+};
 use crate::config::LabConfig;
 use crate::history::History;
 use crate::practical::{self, PracticalDef, PracticalStatus};
@@ -26,6 +28,10 @@ const CONFIG_EVERY: Duration = Duration::from_secs(60);
 const RETRY_MINUTES: i64 = 2;
 /// During an exam every checked-in seat is copied to the server this often (safety copies).
 const SAFETY_MINUTES: i64 = 10;
+/// How long after the end the final collection waits for the PCs: Lab Client saves, closes
+/// and submits each open file first (up to about 40 s, plus a report). Not waited for once
+/// every checked-in student has submitted.
+const END_GRACE_SECONDS: i64 = 90;
 /// The prefix of the collection script's result lines.
 const COLLECT_PREFIX: &str = "LABCOLLECT:";
 /// The prefix of the copy-back script's result lines.
@@ -84,6 +90,8 @@ pub struct Hub {
     history: Option<History>,
     /// PCs to copy a student's earlier work to (later classes of a practical).
     returns: BTreeMap<String, ReturnJob>,
+    /// When the running practical was first seen over (for [`END_GRACE_SECONDS`]).
+    over_since: Option<NaiveDateTime>,
     /// When a copy-back to each PC last failed.
     return_failed: BTreeMap<String, NaiveDateTime>,
 }
@@ -103,6 +111,7 @@ impl Hub {
             last_safety: None,
             history: None,
             returns: BTreeMap::new(),
+            over_since: None,
             return_failed: BTreeMap::new(),
         };
         hub.map_addresses();
@@ -311,6 +320,21 @@ impl Hub {
         Some(reply)
     }
 
+    /// The startup script's question for the PC at `from`: sign in as the locked exam
+    /// account? Yes while a locked practical or exam that this PC takes part in is running,
+    /// also after its end, until the teacher closes it. `None`: not a lab PC address.
+    pub fn mode(&self, from: IpAddr) -> Option<ModeReply> {
+        let pc = self.addresses.get(&from)?;
+        let running = self
+            .def
+            .as_ref()
+            .filter(|d| d.locked && d.id == self.status.id && d.takes_part(pc));
+        Some(ModeReply {
+            locked: running.is_some(),
+            title: running.map(|d| d.title.clone()).unwrap_or_default(),
+        })
+    }
+
     /// For a check-in in a later class: copy the student's last collected file to the PC, or
     /// let Lab Client start from the starting file when there is none. A PC that already has
     /// the file (its check-in from earlier today) is left alone.
@@ -382,7 +406,30 @@ impl Hub {
         let Some(def) = self.def.clone() else {
             return;
         };
-        if def.id != self.status.id || !def.is_over(now) || self.status.end_collected {
+        if def.id != self.status.id || self.status.end_collected {
+            return;
+        }
+        if !def.is_over(now) {
+            self.over_since = None;
+            return;
+        }
+        let over_since = *self.over_since.get_or_insert(now);
+        if !def.is_website()
+            && (now - over_since).num_seconds() < END_GRACE_SECONDS
+            && !self.all_checked_in_submitted(&def)
+        {
+            // Give Lab Client time to save, close and submit the open files.
+            return;
+        }
+        if def.is_website() {
+            // Nothing to collect: the website keeps the students' answers.
+            self.status.end_collected = true;
+            self.dirty = true;
+            note(&format!(
+                "{} \"{}\" ended (website, nothing to collect).",
+                capital(def.kind.noun()),
+                def.title
+            ));
             return;
         }
         for pc in self.taking_part(&def) {
@@ -404,13 +451,23 @@ impl Hub {
         ));
     }
 
+    /// Every taking-part PC with a check-in has submitted.
+    fn all_checked_in_submitted(&self, def: &PracticalDef) -> bool {
+        self.taking_part(def).iter().all(|pc| {
+            self.status
+                .seats
+                .get(pc)
+                .is_none_or(|s| s.check_in.is_none() || s.submitted_at.is_some())
+        })
+    }
+
     /// During an exam, every seat with a check-in is copied every [`SAFETY_MINUTES`], so a PC
     /// that fails loses little work. Submitted seats already collected are left alone.
     fn queue_safety_copies(&mut self, now: NaiveDateTime) {
         let Some(def) = self.def.clone() else {
             return;
         };
-        if !def.is_exam() || def.id != self.status.id || def.is_over(now) {
+        if !def.is_exam() || def.is_website() || def.id != self.status.id || def.is_over(now) {
             return;
         }
         let due = self
@@ -661,12 +718,22 @@ fn answer(mut request: tiny_http::Request, hub: &Arc<Mutex<Hub>>) {
         // The PC may have gone away meanwhile; it reports again in a few seconds.
         let _ = request.respond(response);
     };
-    if request.method() != &tiny_http::Method::Post || request.url() != REPORT_PATH {
-        return respond(request, 404, String::new());
-    }
     let Some(from) = request.remote_addr().map(|a| a.ip()) else {
         return respond(request, 400, String::new());
     };
+    if request.method() == &tiny_http::Method::Get && request.url() == MODE_PATH {
+        // None: not a lab PC address.
+        let Some(mode) = lock(hub).mode(from) else {
+            return respond(request, 403, String::new());
+        };
+        return match serde_json::to_string(&mode) {
+            Ok(json) => respond(request, 200, json),
+            Err(e) => respond(request, 500, format!("reply not serialised: {e}")),
+        };
+    }
+    if request.method() != &tiny_http::Method::Post || request.url() != REPORT_PATH {
+        return respond(request, 404, String::new());
+    }
     let mut body = Vec::new();
     let read = request
         .as_reader()
@@ -913,6 +980,47 @@ mod tests {
     }
 
     #[test]
+    fn locked_mode_is_asked_by_address_until_the_practical_is_closed() {
+        let mut hub = hub();
+        assert!(hub.mode(ip(5)).is_none(), "not a lab PC");
+        assert!(!hub.mode(ip(101)).unwrap().locked, "not a locked practical");
+        let mut def = hub.def.clone().unwrap();
+        def.locked = true;
+        hub.set_def(Some(def), at(10, 41));
+        let mode = hub.mode(ip(101)).unwrap();
+        assert!(mode.locked);
+        assert_eq!(mode.title, "Spreadsheet 3");
+        assert!(
+            !hub.mode(ip(103)).unwrap().locked,
+            "LAB-03 does not take part"
+        );
+        // Still locked after the end time, until the teacher closes it.
+        hub.queue_end_collection(at(11, 31));
+        assert!(hub.mode(ip(101)).unwrap().locked);
+        hub.set_def(None, at(11, 40));
+        assert!(!hub.mode(ip(101)).unwrap().locked);
+    }
+
+    #[test]
+    fn a_website_practical_has_nothing_to_collect() {
+        let mut hub = hub();
+        let mut def = hub.def.clone().unwrap();
+        def.url = "https://forms.example.org/quiz".into();
+        def.extension = String::new();
+        hub.set_def(Some(def), at(10, 41));
+        let activity = hub
+            .report(ip(101), &Report::default(), at(10, 42))
+            .unwrap()
+            .activity
+            .unwrap();
+        assert!(activity.is_website());
+        assert_eq!(activity.url, "https://forms.example.org/quiz");
+        hub.queue_end_collection(at(11, 31));
+        assert!(hub.status.end_collected);
+        assert!(hub.pending.is_empty(), "no collection for a website");
+    }
+
+    #[test]
     fn check_ins_are_checked_and_submit_queues_a_collection() {
         let mut hub = hub();
         hub.report(ip(101), &report("asha verma", false), at(10, 45));
@@ -943,6 +1051,29 @@ mod tests {
             .report(ip(101), &report("ASHA VERMA", true), at(10, 52))
             .unwrap();
         assert!(reply.activity.unwrap().collected);
+    }
+
+    #[test]
+    fn the_end_waits_for_lab_client_to_save_open_files() {
+        let mut hub = hub();
+        hub.report(ip(101), &report("ASHA VERMA", false), at(10, 45));
+        hub.queue_end_collection(at(11, 30));
+        assert!(hub.pending.is_empty(), "LAB-01 has not submitted yet");
+        hub.queue_end_collection(at(11, 31));
+        assert!(hub.pending.is_empty(), "still within the grace time");
+        hub.queue_end_collection(at(11, 32));
+        assert_eq!(hub.pending.len(), 2, "collected after the grace time");
+
+        // Everyone who checked in submitted before the end: nothing to wait for.
+        let mut hub = super::tests::hub();
+        hub.report(ip(101), &report("ASHA VERMA", true), at(10, 50));
+        hub.pending.clear();
+        hub.queue_end_collection(at(11, 30));
+        assert_eq!(
+            hub.pending.len(),
+            2,
+            "at once: both PCs, LAB-01 not collected yet"
+        );
     }
 
     #[test]

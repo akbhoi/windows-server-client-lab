@@ -41,6 +41,12 @@ pub struct PracticalDef {
     pub round: u32,
     /// When the current class began (Resume); `None` for the first class (see `started`).
     pub resumed: Option<NaiveDateTime>,
+    /// A website practical: the address Lab Client opens in Edge's kiosk mode. No check-in,
+    /// no file and nothing to collect. Empty for a file practical.
+    pub url: String,
+    /// Locked mode (full screen): PCs taking part sign in as the exam account, whose whole
+    /// screen is Lab Client, until the practical is closed and the PCs restart.
+    pub locked: bool,
 }
 
 impl PracticalDef {
@@ -96,7 +102,13 @@ impl PracticalDef {
             collected,
             round: self.round,
             restore,
+            url: self.url.clone(),
+            locked: self.locked,
         }
+    }
+
+    pub fn is_website(&self) -> bool {
+        !self.url.is_empty()
     }
 
     pub fn is_exam(&self) -> bool {
@@ -125,7 +137,11 @@ impl PracticalDef {
         if self.is_exam() && !is_session(&self.session) {
             return Some("Write the session like 2026-27.");
         }
-        if !client_link::is_extension(&self.extension) {
+        if self.is_website() {
+            if !client_link::is_web_address(self.url.trim()) {
+                return Some("Write the website's address like https://www.example.org/test.");
+            }
+        } else if !client_link::is_extension(&self.extension) {
             return Some("Choose the kind of file.");
         }
         if !self.ends_at.trim().is_empty() && !crate::validate::is_clock_time(self.ends_at.trim()) {
