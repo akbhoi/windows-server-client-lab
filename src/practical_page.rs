@@ -401,7 +401,7 @@ fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
                 ui,
                 "Starts by itself on every PC, without a restart. The taskbar is hidden and \
                  the student's program fills the screen with only its Close button; closing \
-                 it shows Lab Client again. Students cannot close Lab Client; it goes away by \
+                 it shows Lab Client again. Students cannot open other files. They cannot close Lab Client; it goes away by \
                  itself when the practical or exam ends and the work is collected.",
             );
         }

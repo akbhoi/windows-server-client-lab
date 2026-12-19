@@ -143,6 +143,14 @@ pub fn title_contains(hwnd: windows_sys::Win32::Foundation::HWND, part: &str) ->
 }
 
 #[cfg(windows)]
+pub use imp::title_of;
+
+#[cfg(windows)]
+pub fn title_is(hwnd: windows_sys::Win32::Foundation::HWND, title: &str) -> bool {
+    title_of(hwnd).trim().eq_ignore_ascii_case(title)
+}
+
+#[cfg(windows)]
 mod imp {
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;

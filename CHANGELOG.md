@@ -9,6 +9,10 @@
   left and Submit. Students cannot close Lab Client; each PC goes back to the
   normal desktop by itself when the practical has ended and its work is collected. "Full screen" is
   now ticked by default.
+- New: during a full-screen practical or exam students **cannot open other files**. The "Open"
+  window of their program is cancelled, and another Word, Excel, PowerPoint or LibreOffice file
+  opened some other way (the list of recent files) is closed again. New blank files, mail merge
+  and inserting pictures still work. Not for website practicals.
 - Changed: **Ctrl+Alt+Del is always blocked** for students (Keyboard Filter; Windows IoT
   Enterprise, Enterprise and Education, not Pro). Administrators can still use it. Pressing
   Scroll Lock five times shows the sign-in screen, for the teacher.

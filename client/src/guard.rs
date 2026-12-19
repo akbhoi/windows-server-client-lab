@@ -52,6 +52,73 @@ impl Closing {
     }
 }
 
+/// What a window of Word, Excel, PowerPoint or LibreOffice shows, by its title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shows {
+    /// The student's own file.
+    Own,
+    /// Another file from the disk.
+    Other,
+    /// No file: the start screen, or a program still loading.
+    Nothing,
+    /// Something the program made: a new document, a mail merge, a chart's data.
+    Made,
+}
+
+/// `class`: the window's class. `own`: the student's file name without its extension.
+/// `None`: not a document window of these programs.
+fn shows(class: &str, title: &str, own: &str) -> Option<Shows> {
+    if !["OpusApp", "XLMAIN", "PPTFrameClass", "SALFRAME"].contains(&class) {
+        return None;
+    }
+    let title = title.to_lowercase();
+    if title.contains(&own.to_lowercase()) {
+        return Some(Shows::Own);
+    }
+    // "Notes.docx - Word", "Notes.odt \u{2014} LibreOffice Writer"
+    let ends = [" - ", " \u{2013} ", " \u{2014} "];
+    let Some(at) = ends.iter().filter_map(|e| title.rfind(e)).max() else {
+        return Some(Shows::Nothing);
+    };
+    let program = title[at..].trim_start_matches([' ', '-', '\u{2013}', '\u{2014}']);
+    if !["word", "excel", "powerpoint", "libreoffice"]
+        .iter()
+        .any(|p| program.starts_with(p))
+    {
+        return Some(Shows::Nothing);
+    }
+    let name = title[..at].trim();
+    if name.is_empty() || name.starts_with("opening") {
+        return Some(Shows::Nothing);
+    }
+    // "Document2", "Letters1", "Untitled 1", "Chart in Microsoft Word"
+    let words = [
+        "document",
+        "book",
+        "presentation",
+        "letters",
+        "labels",
+        "envelopes",
+        "directory",
+        "catalog",
+        "form letters",
+        "e-mail messages",
+        "untitled",
+        "sheet",
+        "chart",
+    ];
+    let first = name.split(" - ").next().unwrap_or(name).trim();
+    let made = words.iter().any(|w| {
+        first
+            .strip_prefix(w)
+            .is_some_and(|n| !n.is_empty() && n.trim().chars().all(|c| c.is_ascii_digit()))
+    });
+    if made || name.contains(" in microsoft ") {
+        return Some(Shows::Made);
+    }
+    Some(Shows::Other)
+}
+
 /// Starts the guard. `changed` is called when the window must be drawn again.
 pub fn spawn(
     shared: SharedState,
@@ -111,21 +178,23 @@ pub fn spawn(
 
 #[cfg(windows)]
 mod imp {
-    use super::Keep;
+    use super::{shows, Keep, Shows};
     use crate::win;
     use lab_manager::tray::WindowHandle;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
         GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-        IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-        ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_BOTTOM, SM_CXSCREEN, SM_CYSCREEN,
-        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNA, WS_CAPTION,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX,
+        IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongPtrW,
+        SetWindowPos, ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_BOTTOM, SM_CXSCREEN,
+        SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNA, WM_CLOSE,
+        WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
     };
 
     /// Explorer's own windows: the desktop and the taskbars.
@@ -137,6 +206,8 @@ mod imp {
     ];
     /// How often in a row a window is stretched over the screen before it is left as it is.
     const STRETCHES: u8 = 10;
+    /// Between two tries to close another document: the program may ask something first.
+    const CLOSE_AGAIN: Duration = Duration::from_secs(3);
 
     // SAFETY (whole module): every call gets window handles that Windows handed out; a handle
     // whose window is gone makes the call fail, which is harmless here. Buffers are sized as
@@ -157,6 +228,12 @@ mod imp {
         /// Client that crashed comes back at the next start.
         holding: bool,
         hooked: bool,
+        /// Windows that were open when the lock began.
+        before: HashSet<isize>,
+        /// Windows that showed the student's file; still theirs after "Save As".
+        own: HashSet<isize>,
+        /// Other documents told to close, and when.
+        closed: HashMap<isize, Instant>,
     }
 
     // The window handles are only numbers for the other thread; Windows allows these calls from
@@ -268,6 +345,9 @@ mod imp {
                 pinned: HashMap::new(),
                 holding: true,
                 hooked: false,
+                before: HashSet::new(),
+                own: HashSet::new(),
+                closed: HashMap::new(),
             }
         }
 
@@ -298,6 +378,7 @@ mod imp {
             }
             if first {
                 for hwnd in self.look()?.programs {
+                    self.before.insert(hwnd as isize);
                     if unsafe { IsIconic(hwnd) } == 0 && !kept(hwnd, keep) {
                         unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE) };
                     }
@@ -331,7 +412,9 @@ mod imp {
                     continue;
                 }
                 present = true;
-                self.pin(hwnd, iconic);
+                if !self.refuse(hwnd, iconic, keep) {
+                    self.pin(hwnd, iconic);
+                }
             }
             if seen.ours_above {
                 let front = unsafe { GetForegroundWindow() };
@@ -355,6 +438,54 @@ mod imp {
                 }
             }
             Ok(present)
+        }
+
+        /// Students work only on their own file: cancels a program's "Open" dialog and closes
+        /// another document that was opened some other way (the list of recent files). True
+        /// when the window is one of these. Not for websites, which may ask for a file.
+        fn refuse(&mut self, hwnd: HWND, iconic: bool, keep: &Keep) -> bool {
+            let Some(own) = &keep.title else {
+                return false;
+            };
+            let key = hwnd as isize;
+            let class = class_of(hwnd);
+            if class == "#32770" {
+                let open = ["Open", "File Open"].iter().any(|t| win::title_is(hwnd, t));
+                if open {
+                    unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+                }
+                return open;
+            }
+            match shows(&class, &win::title_of(hwnd), own) {
+                Some(Shows::Own) => {
+                    self.own.insert(key);
+                    false
+                }
+                Some(Shows::Nothing) => {
+                    // The student's file was closed: what opens here next is not theirs.
+                    self.own.remove(&key);
+                    false
+                }
+                Some(Shows::Other) if !self.own.contains(&key) => {
+                    if self.before.contains(&key) {
+                        // Left open before the practical and may hold unsaved work.
+                        if !iconic {
+                            unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE) };
+                        }
+                        return true;
+                    }
+                    let waiting = self
+                        .closed
+                        .get(&key)
+                        .is_some_and(|t| t.elapsed() < CLOSE_AGAIN);
+                    if !waiting && unsafe { IsWindowEnabled(hwnd) } != 0 {
+                        self.closed.insert(key, Instant::now());
+                        close_document(hwnd, &class);
+                    }
+                    true
+                }
+                _ => false,
+            }
         }
 
         fn pin(&mut self, hwnd: HWND, iconic: bool) {
@@ -432,6 +563,9 @@ mod imp {
                 return;
             }
             self.holding = false;
+            self.before.clear();
+            self.own.clear();
+            self.closed.clear();
             for (hwnd, pinned) in self.pinned.drain() {
                 let hwnd = hwnd as HWND;
                 if unsafe { IsWindow(hwnd) } == 0 {
@@ -469,6 +603,35 @@ mod imp {
         }
     }
 
+    fn child(parent: HWND, class: &str) -> HWND {
+        let name: Vec<u16> = class.encode_utf16().chain([0]).collect();
+        unsafe {
+            FindWindowExW(
+                parent,
+                std::ptr::null_mut(),
+                name.as_ptr(),
+                std::ptr::null(),
+            )
+        }
+    }
+
+    /// Closes one document. Excel closes every workbook, the student's too, when one of its
+    /// windows is closed, so there only the workbook inside the window is.
+    fn close_document(hwnd: HWND, class: &str) {
+        let target = if class == "XLMAIN" {
+            let desk = child(hwnd, "XLDESK");
+            if desk.is_null() {
+                return;
+            }
+            child(desk, "EXCEL7")
+        } else {
+            hwnd
+        };
+        if !target.is_null() {
+            unsafe { PostMessageW(target, WM_CLOSE, 0, 0) };
+        }
+    }
+
     fn kept(hwnd: HWND, keep: &Keep) -> bool {
         keep.pid == Some(pid_of(hwnd))
             || keep
@@ -503,6 +666,48 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_documents_are_told_apart_by_their_title() {
+        let word = |title: &str| shows("OpusApp", title, "9A-12");
+        assert_eq!(word("9A-12.docx - Word"), Some(Shows::Own));
+        assert_eq!(
+            word("9a-12  -  Compatibility Mode - Word"),
+            Some(Shows::Own)
+        );
+        assert_eq!(word("Notes.docx - Word"), Some(Shows::Other));
+        assert_eq!(
+            word("Notes  -  Read-Only - Compatibility Mode - Word"),
+            Some(Shows::Other)
+        );
+        assert_eq!(word("Book review.docx - Word"), Some(Shows::Other));
+        for made in ["Document2", "Letters1", "Document1  -  Compatibility Mode"] {
+            assert_eq!(word(&format!("{made} - Word")), Some(Shows::Made), "{made}");
+        }
+        for empty in ["Word", "", "Opening - Word"] {
+            assert_eq!(word(empty), Some(Shows::Nothing), "{empty}");
+        }
+        assert_eq!(
+            shows("XLMAIN", "Chart in Microsoft Word - Excel", "9A-12"),
+            Some(Shows::Made)
+        );
+        let office = |title: &str| shows("SALFRAME", title, "9A-12");
+        assert_eq!(
+            office("Notes.odt \u{2014} LibreOffice Writer"),
+            Some(Shows::Other)
+        );
+        assert_eq!(office("Notes.ods - LibreOffice Calc"), Some(Shows::Other));
+        assert_eq!(
+            office("Untitled 1 \u{2014} LibreOffice Writer"),
+            Some(Shows::Made)
+        );
+        assert_eq!(office("LibreOffice"), Some(Shows::Nothing));
+        assert_eq!(
+            shows("Notepad", "Notes.txt - Notepad", "9A-12"),
+            None,
+            "only the office programs"
+        );
+    }
 
     #[test]
     fn a_program_counts_as_closed_once_and_only_after_a_while() {
