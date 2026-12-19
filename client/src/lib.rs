@@ -11,10 +11,14 @@
 //! At time up it saves and closes the student's file itself and submits it. A website practical
 //! opens in Edge's kiosk mode instead of a file, without a check-in.
 //!
+//! A locked practical fills the screen in the student's normal session, without a restart
+//! (guard.rs).
+//!
 //! Locked mode (`--kiosk`): the exam account's whole desktop. Lab Client then fills the screen,
 //! shrinks to a bar at the top while the student works, and is started again by a small
 //! watchdog process if it ever closes.
 
+mod guard;
 mod ui;
 mod win;
 
@@ -221,11 +225,86 @@ pub struct Shared {
     site_opened: Option<String>,
     /// When the server last answered.
     pub last_contact: Option<std::time::Instant>,
+    /// When "Open my file" (or Start) last started the program, until the file shows as open.
+    pub opening_since: Option<std::time::Instant>,
+    /// Why the screen could not be held during a locked practical; empty when it is.
+    pub lock_problem: String,
+}
+
+/// How long "Open my file" stays greyed out after a press while the program starts. LibreOffice
+/// and Access can take this long on a cold start; once the file shows as open, the open state
+/// keeps the button greyed out instead.
+const OPENING_SECONDS: u64 = 60;
+
+/// What the screen shows during a locked practical.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Not locked: the normal desktop and the small window.
+    Off,
+    /// Lab Client covers everything: check-in, file closed, time up, submitted.
+    Attend,
+    /// The student's program covers everything, with Lab Client underneath.
+    Work,
 }
 
 impl Shared {
     pub fn activity(&self) -> Option<&Activity> {
         self.reply.as_ref().and_then(|r| r.activity.as_ref())
+    }
+
+    /// True for a minute after "Open my file" (or Start) was pressed.
+    pub fn is_opening(&self) -> bool {
+        self.opening_since
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(OPENING_SECONDS))
+    }
+
+    /// Locked from the start of a locked practical until the teacher closes it. `always`: the
+    /// exam account's session, which has no desktop to go back to.
+    pub fn phase(&self, always: bool) -> Phase {
+        let Some(activity) = self.activity().filter(|a| a.locked || always) else {
+            return if always { Phase::Attend } else { Phase::Off };
+        };
+        let working = if activity.ended || self.closing {
+            false
+        } else if activity.is_website() {
+            self.website.is_some()
+        } else {
+            self.work.as_ref().is_some_and(|w| {
+                !w.submitted
+                    && !w.waiting
+                    && (self.file_state == FileState::Open || self.is_opening())
+            })
+        };
+        if working {
+            Phase::Work
+        } else {
+            Phase::Attend
+        }
+    }
+
+    /// The student's own window, for the guard.
+    fn keep(&self) -> guard::Keep {
+        guard::Keep {
+            title: self.work.as_ref().and_then(|w| {
+                Path::new(&w.file)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+            }),
+            pid: self.website.as_ref().map(std::process::Child::id),
+        }
+    }
+
+    /// The guard saw the student's program close: shows it without waiting for the next report.
+    fn program_closed(&mut self, files: &Path) {
+        self.opening_since = None;
+        if let Some(work) = &self.work {
+            (self.file_state, self.saved_at) = file_state(&work.dir(files), &work.file);
+        }
+        if let Some(child) = self.website.as_mut() {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                self.website = None;
+            }
+        }
     }
 }
 
@@ -289,6 +368,10 @@ fn build_report(shared: &mut Shared, files: &Path) -> Report {
         None => (FileState::None, String::new()),
     };
     shared.file_state = state;
+    if state == FileState::Open {
+        // It opened: closing it later makes the button available again at once.
+        shared.opening_since = None;
+    }
     shared.saved_at = saved_at.clone();
     let submitted = shared.work.as_ref().is_some_and(|w| w.submitted);
     Report {
@@ -302,6 +385,7 @@ fn build_report(shared: &mut Shared, files: &Path) -> Report {
         saved_at,
         submitted,
         round: shared.work.as_ref().map_or(0, |w| w.round),
+        exam_account: false,
     }
 }
 
@@ -400,7 +484,8 @@ fn finish_waiting(args: &Args, activity: &Activity, work: &mut LocalWork) -> Res
 
 /// Sends one report and takes the answer.
 fn report_once(agent: &ureq::Agent, args: &Args, shared: &SharedState) -> Result<(), String> {
-    let report = build_report(&mut lock(shared), &args.files);
+    let mut report = build_report(&mut lock(shared), &args.files);
+    report.exam_account = args.kiosk_window;
     let body = serde_json::to_string(&report).map_err(|e| e.to_string())?;
     let url = format!("http://{}:{}{REPORT_PATH}", args.server, args.port);
     let mut response = agent

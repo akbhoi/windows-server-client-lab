@@ -528,7 +528,18 @@ function Set-LabSignInAccount {
     param([Parameter(Mandatory)][bool]$Locked)
     $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
     $user = [string]$Lab.StudentUser
-    if ($Locked) { $user = Get-LabExamUser -Lab $Lab }
+    if ($Locked) {
+        $examUser = Get-LabExamUser -Lab $Lab
+        try {
+            $null = ([System.Security.Principal.NTAccount]('{0}\{1}' -f $Lab.NetBios, $examUser)).Translate([System.Security.Principal.SecurityIdentifier])
+            $user = $examUser
+        }
+        catch [System.Security.Principal.IdentityNotMappedException] {
+            # Step 4 (Accounts) has not made the account yet: signing in with it would leave the PC
+            # at the sign-in screen. Lab Client covers the screen in the student account too.
+            Write-Log ('SIGNIN   {0}\{1} does not exist (run step 4, Accounts): the student account is used' -f $Lab.NetBios, $examUser)
+        }
+    }
     $current = (Get-ItemProperty -LiteralPath $winlogon).PSObject.Properties['DefaultUserName']
     if (-not $current -or [string]$current.Value -ne $user) {
         Set-ItemProperty -LiteralPath $winlogon -Name 'DefaultUserName' -Value $user

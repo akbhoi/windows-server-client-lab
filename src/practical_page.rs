@@ -89,7 +89,7 @@ impl Default for PracticalPage {
             source: Source::Blank,
             extension: "docx".into(),
             url: String::new(),
-            locked: false,
+            locked: true,
             start_path: String::new(),
             only: false,
             computers: Vec::new(),
@@ -393,16 +393,15 @@ fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
             theme::checklist_item(
                 ui,
                 &mut page.locked,
-                "Locked: students see only Lab Client and their work",
+                "Students see only Lab Client and their work, over the whole screen",
             );
         });
         if page.locked {
             theme::hint(
                 ui,
-                "PCs switched on after you start sign in to the locked exam account by \
-                 themselves. PCs that are already on need a restart (a button appears once \
-                 it has started). Close it and restart the PCs to give students their normal \
-                 desktop back.",
+                "Starts by itself on every PC, without a restart. The taskbar is hidden and \
+                 the student's program fills the screen with only its Close button; closing \
+                 it shows Lab Client again. It ends when you close this.",
             );
         }
         ui.horizontal_wrapped(|ui| {
@@ -685,35 +684,30 @@ fn website_seat_view(seat: Option<&Seat>, now: NaiveDateTime) -> (PcState, Strin
     }
 }
 
-/// Asks to restart the PCs taking part: into locked mode (`into_locked`), or back to the
-/// normal desktop after a locked practical or exam.
-fn ask_restart(app: &mut LabApp, pcs: &[String], kind: ActivityKind, into_locked: bool) {
+/// Asks to restart the PCs taking part into the exam account, where Keyboard Filter also
+/// blocks Ctrl+Alt+Del.
+fn ask_restart(app: &mut LabApp, pcs: &[String], kind: ActivityKind) {
     let task = restart_task(app, pcs);
-    let noun = kind.noun();
-    let (title, body) = if into_locked {
-        (
-            "Restart the PCs into locked mode?".to_string(),
-            format!(
-                "Every PC taking part restarts now and signs in as the locked exam account. \
-                 Programs are closed without asking, so unsaved work is lost. PCs that are off \
-                 stay off; they start locked when switched on while the {noun} runs."
-            ),
-        )
-    } else {
-        (
-            "Restart the PCs to unlock them?".to_string(),
-            "Every PC that took part restarts now and signs in to the normal student desktop. \
-             Programs are closed without asking."
-                .to_string(),
-        )
-    };
+    let body = format!(
+        "Every PC taking part restarts now and signs in as the exam account, where \
+         Ctrl+Alt+Del is blocked too. Programs are closed without asking, so unsaved work is \
+         lost. The full screen itself does not need this. These PCs restart once more when you \
+         close the {}.",
+        kind.noun()
+    );
     app.ask(
-        &title,
+        "Restart the PCs to block Ctrl+Alt+Del too?",
         &format!("Restart {} PCs", pcs.len()),
         &body,
         None,
         task,
     );
+}
+
+/// The PCs signed in as the exam account: only a restart brings their normal desktop back.
+fn in_exam_account(status: &PracticalStatus) -> Vec<String> {
+    let seats = status.seats.iter().filter(|(_, seat)| seat.exam_account);
+    seats.map(|(pc, _)| pc.clone()).collect()
 }
 
 fn restart_task(app: &LabApp, pcs: &[String]) -> crate::PendingTask {
@@ -839,12 +833,13 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
                 && theme::button_with_tip(
                     ui,
                     true,
-                    "Restart PCs into locked mode",
-                    "PCs that were already on when you started sign in again as the locked \
-                     exam account. Unsaved work on them is lost.",
+                    "Restart PCs to block Ctrl+Alt+Del too",
+                    "Not needed for the full screen. Restarted PCs sign in as the exam \
+                     account, where Windows can also block Ctrl+Alt+Del (not on Windows 11 \
+                     Pro). Unsaved work on them is lost.",
                 )
             {
-                ask_restart(app, &pcs, def.kind, true);
+                ask_restart(app, &pcs, def.kind);
             }
             if over && !website && theme::button(ui, true, "Collect again") {
                 let mut def = def.clone();
@@ -916,7 +911,7 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
         if def.locked {
             theme::hint(
                 ui,
-                "Locked mode: the PCs stay locked until you close this and they restart.",
+                "Full screen: the PCs show only Lab Client and the student's work until you close this.",
             );
         }
     });
@@ -1104,6 +1099,11 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         state(app, kind).confirm = None;
         return;
     };
+    let restarting = if state(app, kind).status.id == def.id {
+        in_exam_account(&state(app, kind).status)
+    } else {
+        Vec::new()
+    };
     let (title, action, body) = match confirm {
         Confirm::End if def.is_website() => (
             format!("End the {noun} now?"),
@@ -1122,8 +1122,8 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         ),
         Confirm::Close => (
             format!("Close this {noun}?"),
-            if def.locked {
-                "Close and restart the PCs".to_string()
+            if !restarting.is_empty() {
+                format!("Close and restart {} PCs", restarting.len())
             } else {
                 format!("Close the {noun}")
             },
@@ -1135,11 +1135,14 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
                 } else {
                     ""
                 },
-                if def.locked {
-                    " The PCs that took part restart now, so students get their normal desktop \
-                     back; programs still open are closed without asking."
+                if restarting.is_empty() {
+                    String::new()
                 } else {
-                    ""
+                    format!(
+                        " These PCs were started during the {noun} and restart now to get the \
+                         normal desktop back; programs still open are closed without asking: {}.",
+                        restarting.join(", ")
+                    )
                 }
             ),
         ),
@@ -1156,13 +1159,8 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     match result {
         Some(kit::DialogResult::Confirm) => {
             state(app, kind).confirm = None;
-            let unlock = (confirm == Confirm::Close && def.locked).then(|| {
-                app.cfg
-                    .pc_names()
-                    .into_iter()
-                    .filter(|pc| def.takes_part(pc))
-                    .collect::<Vec<_>>()
-            });
+            let unlock =
+                (confirm == Confirm::Close && !restarting.is_empty()).then(|| restarting.clone());
             let outcome = match confirm {
                 Confirm::End => {
                     let mut def = def;

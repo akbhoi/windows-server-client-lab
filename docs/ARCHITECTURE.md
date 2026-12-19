@@ -102,16 +102,23 @@ requireAdministrator, hence the separate package). It uses the main crate as a l
   after 20 s), then submits. Submit by the student does the same when the file is still open.
   The service waits up to `END_GRACE_SECONDS` (90 s) after the end before the final collection,
   unless every checked-in student has already submitted.
-- **Locked mode** (`Locked` on the practical): the startup script asks
-  `GET /lab-client/mode` (answered by the PC's address) and sets the automatic sign-in to
-  `ExamUser` (`LAB\exam`) instead of the student account, and blocks or unblocks the Keyboard
-  Filter keys (Ctrl+Alt+Del, the Windows key, Alt+Tab, ...). The GPO Lab - Locked Mode makes
-  `lab-client.exe --kiosk` that account's shell. `--kiosk` runs a watchdog that restarts the
-  window process (`--kiosk-window`) if it exits. The window fills the screen (check-in, time
-  up, nothing running) and becomes a 56 px bar at the top while the file or website is open
-  (title, who, time left, Submit); `SPI_SETWORKAREA` keeps maximised programs below the bar and
-  a low-level keyboard hook backs up Keyboard Filter. The mode stays locked from Start until
-  the teacher closes the practical; restarts move the PCs in and out (buttons in Lab Manager).
+- **Full screen** (`Locked` on the practical, `Phase` in `client/src/lib.rs`, the screen in
+  `client/src/guard.rs`): works in the student's normal session, as the student, without a
+  restart. Lab Client covers the whole screen and is topmost while it waits for the student
+  (`Attend`: check-in, file closed, time up, submitted). While the file or website is open
+  (`Work`) the guard, every 300 ms, maximises the program over the hidden taskbar, removes its
+  Minimise and Maximise buttons, and keeps Lab Client underneath, so closing the program shows
+  it; dialogs are left alone. Programs open at the start are minimised, not closed. A low-level
+  keyboard hook blocks the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc. It all ends when the
+  teacher closes the practical. Lab Client must never run as administrator: every program it
+  starts would be one too.
+- **Exam account** (optional, adds blocking Ctrl+Alt+Del): the startup script asks
+  `GET /lab-client/mode` (answered by the PC's address) and, while a locked practical runs, sets
+  the automatic sign-in to `ExamUser` (`LAB\exam`, if it exists) instead of the student account
+  and blocks the Keyboard Filter keys. The GPO Lab - Locked Mode makes `lab-client.exe --kiosk`
+  that account's shell; `--kiosk` runs a watchdog that restarts the window process
+  (`--kiosk-window`) if it exits. Lab Client reports `ExamAccount`, so closing the practical
+  restarts only those PCs.
 - Files never travel over the HTTP link: the server fetches them with
   `Get-LabPracticalWork.ps1` (WinRM, `Copy-Item -FromSession`), so students get no write access to
   any server folder.

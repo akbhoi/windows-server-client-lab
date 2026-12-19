@@ -273,6 +273,8 @@ pub struct Seat {
     pub problem: String,
     /// In a later class: copying the student's earlier work back to this PC.
     pub restore: Restore,
+    /// Signed in as the exam account ([`crate::client_link::Report::exam_account`]).
+    pub exam_account: bool,
 }
 
 /// How the practical is going (written by the service).

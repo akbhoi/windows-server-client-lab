@@ -273,6 +273,7 @@ impl Hub {
         });
         let seat = self.status.seats.entry(pc.clone()).or_default();
         seat.last_seen = Some(now);
+        seat.exam_account = report.exam_account;
         if let Some(check_in) = valid_check_in {
             if seat.check_in.as_ref() != Some(check_in) {
                 seat.check_in = Some(check_in.clone());
@@ -999,6 +1000,19 @@ mod tests {
         assert!(hub.mode(ip(101)).unwrap().locked);
         hub.set_def(None, at(11, 40));
         assert!(!hub.mode(ip(101)).unwrap().locked);
+    }
+
+    #[test]
+    fn a_pc_in_the_exam_account_is_known_for_the_restart_at_the_end() {
+        let mut hub = hub();
+        let exam = Report {
+            exam_account: true,
+            ..Report::default()
+        };
+        hub.report(ip(101), &exam, at(10, 42));
+        assert!(hub.status.seats["LAB-01"].exam_account);
+        hub.report(ip(101), &Report::default(), at(10, 43));
+        assert!(!hub.status.seats["LAB-01"].exam_account, "restarted");
     }
 
     #[test]

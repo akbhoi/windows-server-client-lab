@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Changed: a **full-screen** practical or exam needs no restart. When it starts, Lab Client
+  covers the whole screen on every PC taking part, the taskbar included, in the student's
+  normal sign-in. The student's program fills the screen too, without Minimise and Resize (only
+  Close), and the bar over the work is gone: closing the program shows Lab Client with the time
+  left and Submit. It ends on every PC when the teacher closes the practical. "Full screen" is
+  now ticked by default.
+- Changed: restarting the PCs is optional. It adds blocking Ctrl+Alt+Del (exam account and
+  Keyboard Filter), and only PCs in the exam account restart when the practical is closed.
+- Fixed: a PC started during a locked practical stays with the student account when the exam
+  account does not exist yet (step 4 not run again), instead of stopping at the sign-in screen.
+
 ## 2.3.0 — 2026-12-19
 
 - New: **locked mode** for practicals and exams ("Full screen" when starting one). After

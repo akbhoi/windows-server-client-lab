@@ -83,6 +83,9 @@ pub struct Report {
     /// The class `check_in` belongs to ([`Activity::round`]); a check-in from another class of
     /// the same practical is not taken.
     pub round: u32,
+    /// The PC is signed in as the exam account (it was started during a locked practical), so
+    /// it needs a restart to get the student's normal desktop back.
+    pub exam_account: bool,
 }
 
 /// A daily practical or an exam: the same steps, different folders and words.
@@ -137,7 +140,8 @@ pub struct Activity {
     /// A website practical: Lab Client opens this address in Edge's kiosk mode (one tab, no
     /// address bar) instead of a file, without a check-in. Empty for a file practical.
     pub url: String,
-    /// Locked mode: the PC signs in as the exam account, whose whole screen is Lab Client.
+    /// Full screen: Lab Client and the student's program cover the whole screen until the
+    /// teacher closes the practical. A PC started while it runs signs in as the exam account.
     pub locked: bool,
 }
 

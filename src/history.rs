@@ -493,6 +493,7 @@ impl History {
                     open_at_end: row.get(10)?,
                     problem: row.get(11)?,
                     restore: Restore::Unknown,
+                    exam_account: false,
                 };
                 Ok((row.get::<_, String>(0)?, seat))
             })
@@ -654,6 +655,7 @@ mod tests {
                 open_at_end: false,
                 problem: String::new(),
                 restore: Restore::Unknown,
+                exam_account: false,
             },
         );
         status.seats.insert(
