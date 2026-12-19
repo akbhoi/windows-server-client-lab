@@ -67,7 +67,7 @@ function Expand-LabText {
 }
 
 function Reset-StudentProfile {
-    # $User: the student account or the locked-mode account (both are reset at every start).
+    # $User: the student account.
     param([Parameter(Mandatory)][string]$User)
     $account = '{0}\{1}' -f $Lab.NetBios, $User
     $pattern = '^{0}(\..+)?$' -f [regex]::Escape($User)   # student, student.LAB, student.LAB.000 ...
@@ -495,8 +495,8 @@ function Install-LabClient {
 function Get-LabLockedMode {
     # Asks the Lab Manager service whether this PC takes part in a locked practical or exam
     # (Lab Client's /lab-client/mode, answered by this PC's address). The network may still be
-    # starting, so it tries for about a minute; when the server does not answer, the PC starts
-    # normally (as the student account).
+    # starting, so it tries for about a minute; when the server does not answer, the keys stay
+    # unblocked (the service blocks them once Lab Client reports).
     [OutputType([bool])]
     param()
     $uri = 'http://{0}:8471/lab-client/mode' -f $Lab.ServerName
@@ -521,32 +521,12 @@ function Get-LabLockedMode {
     return $false
 }
 
-function Set-LabSignInAccount {
-    # The automatic sign-in (Lab - Computer Settings sets the student account at every start, before
-    # this script runs) switches to the locked-mode account for a locked practical. Both accounts
-    # have the same password, so only the name changes.
-    param([Parameter(Mandatory)][bool]$Locked)
-    $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-    $user = [string]$Lab.StudentUser
-    if ($Locked) { $user = Get-LabExamUser -Lab $Lab }
-    $current = (Get-ItemProperty -LiteralPath $winlogon).PSObject.Properties['DefaultUserName']
-    if (-not $current -or [string]$current.Value -ne $user) {
-        Set-ItemProperty -LiteralPath $winlogon -Name 'DefaultUserName' -Value $user
-    }
-    Write-Log ('SIGNIN   automatic sign-in as {0}\{1}' -f $Lab.NetBios, $user)
-}
-
-# The Keyboard Filter keys blocked in locked mode (names from Microsoft's list of predefined key
-# combinations; Ctrl+Alt+Del appears under both spellings in the documentation). Alt+F4 stays: it
-# only closes the student's own program, and Lab Client ignores it.
-$LockedKeys = @('Ctrl+Alt+Del', 'Ctrl+Alt+Delete', 'Shift+Ctrl+Esc', 'Win+L', 'Windows', 'Ctrl+Esc',
-    'Alt+Tab', 'Alt+Space', 'Ctrl+Win+F', 'LShift+LAlt+PrintScrn', 'LShift+LAlt+NumLock', 'AltWin', 'CtrlWin', 'ShiftWin')
-
 function Set-LabKeyboardFilter {
     # Keyboard Filter (Windows IoT Enterprise, Enterprise and Education; not Pro) blocks the keys
     # that leave Lab Client's screen, Ctrl+Alt+Del included, for everyone but administrators. It is
-    # switched on here once (it takes effect after the next restart) and its keys are blocked only
-    # on locked starts, unblocked otherwise.
+    # switched on here once (it takes effect after the next restart). Its keys are blocked when a
+    # locked practical runs at start, unblocked otherwise; during the day the Lab Manager service
+    # sets them (Set-LabKeyLock.ps1), without a restart.
     param([Parameter(Mandatory)][bool]$Locked)
     $service = @(Get-Service | Where-Object Name -eq 'MsKeyboardFilter')
     if ($service.Count -eq 0) {
@@ -565,7 +545,7 @@ function Set-LabKeyboardFilter {
     }
     if ($service[0].Status -ne 'Running') { Start-Service -Name 'MsKeyboardFilter' }
     $keys = @(Get-CimInstance -Namespace 'root\standardcimv2\embedded' -ClassName 'WEKF_PredefinedKey' |
-            Where-Object { $LockedKeys -contains $_.Id })
+            Where-Object { $LabLockedKeys -contains $_.Id })
     $changed = 0
     foreach ($key in $keys) {
         if ([bool]$key.Enabled -ne $Locked) {
@@ -1240,12 +1220,11 @@ try {
     $failed = 0
 
     if ($Lab.ResetStudentProfile) {
-        foreach ($user in @([string]$Lab.StudentUser, (Get-LabExamUser -Lab $Lab))) {
-            try { Reset-StudentProfile -User $user }
-            catch { $failed++; Write-Log ('ERROR    profile reset ({0}): {1}' -f $user, $_.Exception.Message) }
-            try { Clear-StudentProfileFolders -User $user }
-            catch { $failed++; Write-Log ('ERROR    desktop clean-up ({0}): {1}' -f $user, $_.Exception.Message) }
-        }
+        $user = [string]$Lab.StudentUser
+        try { Reset-StudentProfile -User $user }
+        catch { $failed++; Write-Log ('ERROR    profile reset: {0}' -f $_.Exception.Message) }
+        try { Clear-StudentProfileFolders -User $user }
+        catch { $failed++; Write-Log ('ERROR    student desktop clean-up: {0}' -f $_.Exception.Message) }
     }
     try { Start-AppLockerService }
     catch { $failed++; Write-Log ('ERROR    Application Identity service: {0}' -f $_.Exception.Message) }
@@ -1259,12 +1238,10 @@ try {
     catch { $failed++; Write-Log ('ERROR    wallpaper: {0}' -f $_.Exception.Message) }
     try { Install-LabClient }
     catch { $failed++; Write-Log ('ERROR    Lab Client: {0}' -f $_.Exception.Message) }
-    # Locked mode: which account signs in, and Keyboard Filter's keys to match.
+    # A locked practical running when the PC starts: Keyboard Filter's keys to match.
     $locked = $false
     try { $locked = Get-LabLockedMode }
     catch { $failed++; Write-Log ('ERROR    locked mode question: {0}' -f $_.Exception.Message) }
-    try { Set-LabSignInAccount -Locked $locked }
-    catch { $failed++; Write-Log ('ERROR    automatic sign-in account: {0}' -f $_.Exception.Message) }
     try { Set-LabKeyboardFilter -Locked $locked }
     catch { $failed++; Write-Log ('ERROR    Keyboard Filter: {0}' -f $_.Exception.Message) }
     try { Lock-WifiNetwork }

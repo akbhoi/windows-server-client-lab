@@ -1,7 +1,8 @@
 //! What Lab Client does to other windows on the PC, as the signed-in student (no administrator
 //! rights needed): save and close the student's file at time up, bring the work program to the
-//! front, keep the shortcuts that leave the screen away in locked mode, and keep maximised
-//! programs below the locked-mode bar. Windows only; elsewhere every call says so.
+//! front, and in a locked practical keep the student's program full screen (no minimise, no
+//! resize) and the shortcuts that leave the screen away. Windows only; elsewhere every call
+//! says so.
 //!
 //! None of this has run on a lab PC yet (see docs/KNOWN-ISSUES.md, "Locked mode").
 
@@ -105,32 +106,53 @@ pub fn save_and_close(path: &Path, is_open: impl Fn() -> bool) -> Result<Closed,
     }
 }
 
-/// Brings the window whose title holds `title_part` to the front. True when one was found.
-pub fn focus_window(title_part: &str) -> Result<bool, String> {
+/// Locked practical: keeps each window whose title holds `title_part` covering the whole screen
+/// (the taskbar too) and on top, without its minimise, maximise and resize controls; restores
+/// it if it was minimised. Cheap when nothing needs changing, so it can be called every half
+/// second. Returns how many windows were found.
+pub fn hold_full_screen(title_part: &str) -> Result<usize, String> {
     let windows = imp::windows_with_title(title_part)?;
-    match windows.first() {
-        Some(w) => imp::bring_to_front(w.hwnd).map(|()| true),
-        None => Ok(false),
+    for w in &windows {
+        imp::hold(w.hwnd)?;
     }
+    Ok(windows.len())
 }
 
-/// Locked mode: maximised programs fill the screen below the top `height` pixels (the bar).
-/// Without Explorer nobody else sets the work area.
-pub fn reserve_top(height: i32) -> Result<(), String> {
-    imp::reserve_top(height)
+/// Gives the windows [`hold_full_screen`] held their controls back and lets other windows over
+/// them again (the locked practical was closed).
+pub fn let_go(title_part: &str) -> Result<(), String> {
+    for w in imp::windows_with_title(title_part)? {
+        imp::release(w.hwnd)?;
+    }
+    Ok(())
 }
 
-/// Locked mode: swallows the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc for as long as the
-/// program runs. A backup only: Windows drops a hook that is slow to answer, and Ctrl+Alt+Del
-/// never reaches it (Keyboard Filter covers both, see Invoke-LabStartup.ps1).
+/// Locked practical: swallows the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc while
+/// [`set_blocking`] is on. Installed once, when Lab Client starts. A backup only: Windows drops
+/// a hook that is slow to answer, and Ctrl+Alt+Del never reaches it (the server blocks those
+/// keys with Keyboard Filter, see Set-LabKeyLock.ps1).
 pub fn block_shortcuts() -> Result<(), String> {
     imp::block_shortcuts()
 }
 
+/// Whether the keyboard hook swallows the shortcuts now.
+pub fn set_blocking(on: bool) {
+    BLOCKING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+static BLOCKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn blocking() -> bool {
+    BLOCKING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(windows)]
 mod imp {
-    use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -139,11 +161,13 @@ mod imp {
     };
     pub use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_RETURN};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, EnumWindows, GetMessageW, GetSystemMetrics, GetWindowTextLengthW,
-        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-        SetForegroundWindow, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, HC_ACTION,
-        KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
-        SPI_SETWORKAREA, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN,
+        CallNextHookEx, EnumWindows, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+        SetWindowsHookExW, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HC_ACTION, HWND_NOTOPMOST,
+        HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SW_MAXIMIZE, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE, WM_KEYDOWN,
+        WM_SYSKEYDOWN, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
     };
 
     pub struct Found {
@@ -281,29 +305,75 @@ mod imp {
         Ok(())
     }
 
-    pub fn reserve_top(height: i32) -> Result<(), String> {
-        let (width, screen_height) =
-            unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-        let mut area = RECT {
-            left: 0,
-            top: height,
-            right: width,
-            bottom: screen_height,
-        };
+    /// The controls a held window loses: minimise, maximise and the resizing border.
+    const CONTROLS: isize = (WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME) as isize;
+
+    fn os_error(what: &str) -> String {
+        format!("{what}: {}", std::io::Error::last_os_error())
+    }
+
+    pub fn hold(hwnd: HWND) -> Result<(), String> {
+        unsafe {
+            if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+        }
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+            return Err(os_error("cannot read the screen size"));
+        }
+        let screen = info.rcMonitor;
+        let mut now: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetWindowRect(hwnd, &mut now) } == 0 {
+            return Err(os_error("cannot read the window's size"));
+        }
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        let on_top = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST as isize != 0;
+        let placed = now.left == screen.left
+            && now.top == screen.top
+            && now.right == screen.right
+            && now.bottom == screen.bottom;
+        if style & CONTROLS == 0 && on_top && placed {
+            return Ok(());
+        }
+        unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, style & !CONTROLS) };
         let ok = unsafe {
-            SystemParametersInfoW(
-                SPI_SETWORKAREA,
-                0,
-                &mut area as *mut RECT as *mut c_void,
-                SPIF_SENDCHANGE,
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                screen.left,
+                screen.top,
+                screen.right - screen.left,
+                screen.bottom - screen.top,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE,
             )
         };
         if ok == 0 {
-            return Err(format!(
-                "cannot set the work area: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(os_error("cannot place the window"));
         }
+        Ok(())
+    }
+
+    pub fn release(hwnd: HWND) -> Result<(), String> {
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, style | CONTROLS) };
+        let ok = unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+            )
+        };
+        if ok == 0 {
+            return Err(os_error("cannot release the window"));
+        }
+        unsafe { ShowWindow(hwnd, SW_MAXIMIZE) };
         Ok(())
     }
 
@@ -313,7 +383,8 @@ mod imp {
     }
 
     unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code == HC_ACTION as i32
+        if super::blocking()
+            && code == HC_ACTION as i32
             && (wparam == WM_KEYDOWN as WPARAM || wparam == WM_SYSKEYDOWN as WPARAM)
         {
             let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
@@ -379,7 +450,10 @@ mod imp {
     pub fn end_process(_pid: u32) -> Result<(), String> {
         Err(ONLY.into())
     }
-    pub fn reserve_top(_height: i32) -> Result<(), String> {
+    pub fn hold(_hwnd: usize) -> Result<(), String> {
+        Err(ONLY.into())
+    }
+    pub fn release(_hwnd: usize) -> Result<(), String> {
         Err(ONLY.into())
     }
     pub fn block_shortcuts() -> Result<(), String> {

@@ -102,16 +102,18 @@ requireAdministrator, hence the separate package). It uses the main crate as a l
   after 20 s), then submits. Submit by the student does the same when the file is still open.
   The service waits up to `END_GRACE_SECONDS` (90 s) after the end before the final collection,
   unless every checked-in student has already submitted.
-- **Locked mode** (`Locked` on the practical): the startup script asks
-  `GET /lab-client/mode` (answered by the PC's address) and sets the automatic sign-in to
-  `ExamUser` (`LAB\exam`) instead of the student account, and blocks or unblocks the Keyboard
-  Filter keys (Ctrl+Alt+Del, the Windows key, Alt+Tab, ...). The GPO Lab - Locked Mode makes
-  `lab-client.exe --kiosk` that account's shell. `--kiosk` runs a watchdog that restarts the
-  window process (`--kiosk-window`) if it exits. The window fills the screen (check-in, time
-  up, nothing running) and becomes a 56 px bar at the top while the file or website is open
-  (title, who, time left, Submit); `SPI_SETWORKAREA` keeps maximised programs below the bar and
-  a low-level keyboard hook backs up Keyboard Filter. The mode stays locked from Start until
-  the teacher closes the practical; restarts move the PCs in and out (buttons in Lab Manager).
+- **Locked practicals** (`Locked` on the practical), no restart and no other account. In the
+  student's session Lab Client (`practical_locked`) covers the whole screen on top, taskbar
+  included, and ignores Alt+F4. While the student's program (or the website) is open it hides,
+  and `spawn_lock_keeper` keeps every window whose title holds the file name monitor-sized,
+  topmost and without minimise/maximise/resize (`win::hold_full_screen`, every 500 ms, restoring
+  a minimised window); closing the program brings Lab Client back. A low-level keyboard hook,
+  switched on only then, swallows the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc. The service
+  blocks the Keyboard Filter keys (`$LabLockedKeys` in LabCommon.ps1, Ctrl+Alt+Del included) on
+  the taking-part PCs that report (`Hub::key_changes`, `Set-LabKeyLock.ps1` over WinRM, retried
+  after a minute) and unblocks them when the practical ends or is closed; a PC started during a
+  locked practical gets them from the startup script (`GET /lab-client/mode`). Everything is
+  released at the end, once the time-up save and submit has run.
 - Files never travel over the HTTP link: the server fetches them with
   `Get-LabPracticalWork.ps1` (WinRM, `Copy-Item -FromSession`), so students get no write access to
   any server folder.
@@ -177,6 +179,7 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 | `Set-LabWebFilter.ps1 -Mode AllowList\|BlockList\|Exam\|Off\|Show` | server | DNS query resolution policy for the lab client subnets (Exam: only the required Windows sites and the lab domain); `Show` ends with `LABFILTER:{json}` (`TaskKind::Filter`) |
 | `Get-LabStatus.ps1` | server | async ping, fixed IP (`Get-LabPcIp`), last log line, ERROR/FATAL/WARNING lines of the last start (`Problems`), last Windows Update log line (`UpdateLog`) → `LABSTATUS:` JSON |
 | `Get-LabSetupState.ps1` | server | read-only: which setup steps are done on this server (also those run by hand) and which lab PCs joined outside Lab-Computers → `LABCHECK:` JSON (`TaskKind::Check`). The app only adds ticks from it, never removes them |
+| `Set-LabKeyLock.ps1 -Block <PCs> -Unblock <PCs>` | server (service) | Keyboard Filter keys of a locked practical (`$LabLockedKeys`) on the PCs over WinRM; one `LABKEYS:` line per PC |
 | `Set-LabStudentWorkAccess.ps1 -Access Block\|Allow` | server | `Block-SmbShareAccess` / `Unblock-SmbShareAccess` of `<NetBios>\<StudentGroup>` on the StudentWork share (exam mode); Block also closes open files on the share |
 | `Invoke-LabPcAction.ps1 -Action Restart\|PowerOff\|SignOut\|Lock`, `Clear-LabStudentFiles.ps1`, `Start-LabWindowsUpdate.ps1 [-Restart At\|Now\|Never] [-RestartAt HH:MM]` (log ends with `LABUPDATE:`) | server → PCs via WinRM | maintenance; restart/power off are forced (`shutdown /f /t 3`), sign out/lock use the sessions of the PC's `explorer.exe` processes (`logoff`, `tsdiscon`) |
 | `Start-LabPCs.ps1` | server | Wake-on-LAN: magic packets from `ServerIp` to the lab broadcast and 255.255.255.255 (UDP 9 and 7), MACs from `Config\pc-mac.json` (written by `Get-LabStatus.ps1` from the neighbour table) |
@@ -201,7 +204,6 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 |---|---|---|
 | Lab - Computer Settings | Lab-Computers | Restricted Groups "Member of": the domain group Lab Manager Servers (only the server's computer account, for the service) joins each PC's Administrators (GptTmpl.inf, written directly, `Set-LabServerGroup`), loopback Merge, wait for network, no first-logon animation, no script timeout, WinRM (listener `*`, firewall from server only), ping from server, Windows Update notify-only + no notifications, no sleep, no Store, removable storage always denied (`Deny_All`; the same user setting in Lab - Student Restrictions covers the server seat), auto-logon GPP registry, WinRM service auto, Edge `HideFirstRunExperience`, LibreOffice policies (`HKLM\Software\Policies\LibreOffice`, `Value` + `Final`), apps may not access radios, no ICS/hotspot, no network bridge, Point and Print restricted (`RestrictDriverInstallationToAdministrators` 1, connections only to the server's names, warning and elevation prompts kept), Windows Security: Defender real-time/behaviour/script/download scanning, PUA block, cloud protection (advanced MAPS, safe samples, block at first sight, `MpCloudBlockLevel` 2), network protection (block), 14 attack surface reduction rules in block mode (`Set-LabDefenderPolicy`), Windows and Edge SmartScreen without override, enhanced phishing protection, exploit protection locked (`Set-LabSmartScreenPolicy`), memory integrity and LSA protection without UEFI lock, `RunAsPPL` policy value (24H2+), vulnerable driver block list via memory integrity (`Set-LabDeviceSecurityPolicy`) |
 | Lab - Student Restrictions | Lab-Computers + Domain Controllers | user side, security-filtered to Lab Students (+ Read for Domain Computers/Controllers): no Control Panel/Run/cmd/regedit/lock/change password, no network icon, wallpaper locked (and set by `Set-LabWallpaper.ps1`), Edge policies incl. no first-run/promotions, Office first-run/sign-in/Start screen off, Documents → `C:\StudentFiles` (GPP registry User Shell Folders), `LegacyDefaultPrinterMode` 1 (GPP registry: Windows does not move the default printer) |
-| Lab - Locked Mode | Lab-Computers | user side, security-filtered to `ExamUser` only (+ Read for Domain Computers): Custom User Interface `Shell` = `"C:\Program Files\Lab Client\lab-client.exe" --kiosk --server <server> --files "<StudentFiles>"`, `NoLogoff`, `NoClose`, Sticky/Toggle/Filter Keys hotkeys off (GPP registry). The account is in Lab Students, so Lab - Student Restrictions and AppLocker apply as well |
 | Lab - AppLocker | Lab-Computers | AppLocker rules (script-written), AppIDSvc auto (GPP registry; also enforced by the startup script) |
 | Lab - Startup | Lab-Computers | `Machine\Scripts\scripts.ini` (written directly) + Scripts CSE in `gPCMachineExtensionNames` |
 | Server - Student Seat | Domain Controllers | loopback Merge, Edge `HideFirstRunExperience`, LibreOffice policies |

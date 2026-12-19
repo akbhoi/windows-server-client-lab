@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Changed: **locked practicals no longer need a restart or a separate account.** When a
+  practical or exam with "Locked" starts, Lab Client covers the whole screen on every PC taking
+  part, taskbar included, and students cannot close it. Their file opens full screen without
+  minimise or resize; closing it brings Lab Client back. The server blocks Ctrl+Alt+Del, the
+  Windows key, Alt+Tab and similar keys on the PCs at once (Windows IoT Enterprise, Enterprise
+  and Education). When the teacher ends it, the file is saved and submitted and everything is
+  released. "Restart PCs into locked mode" is gone.
+- Removed: the `LAB\exam` account and the "Lab - Locked Mode" Group Policy object of 2.3.0
+  are no longer used. If step 4 or step 8 of 2.3.0 made them, delete them in Active Directory
+  Users and Computers and the Group Policy Management console.
+
 ## 2.3.0 — 2026-12-19
 
 - New: **locked mode** for practicals and exams ("Full screen" when starting one). After

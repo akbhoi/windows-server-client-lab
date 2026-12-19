@@ -36,6 +36,13 @@ const END_GRACE_SECONDS: i64 = 90;
 const COLLECT_PREFIX: &str = "LABCOLLECT:";
 /// The prefix of the copy-back script's result lines.
 const RETURN_PREFIX: &str = "LABRETURN:";
+/// The prefix of the key lock script's result lines (`Set-LabKeyLock.ps1`).
+const KEYS_PREFIX: &str = "LABKEYS:";
+/// A PC that reported this recently is on: its keys are set over WinRM. PCs that are off get
+/// them from the startup script, which asks [`MODE_PATH`].
+const KEYS_SEEN_SECONDS: i64 = 30;
+/// How long to wait before trying a PC's keys again after a failure.
+const KEYS_RETRY_SECONDS: i64 = 60;
 
 /// One collection result (`Get-LabPracticalWork.ps1`).
 #[derive(serde::Deserialize, Debug, PartialEq, Eq)]
@@ -56,6 +63,19 @@ struct Collected {
 struct Returned {
     pc: String,
     ok: bool,
+    #[serde(default)]
+    error: String,
+}
+
+/// One result of `Set-LabKeyLock.ps1`.
+#[derive(serde::Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+struct KeysResult {
+    pc: String,
+    ok: bool,
+    /// The keys are blocked now.
+    #[serde(default)]
+    blocked: bool,
     #[serde(default)]
     error: String,
 }
@@ -92,6 +112,13 @@ pub struct Hub {
     returns: BTreeMap<String, ReturnJob>,
     /// When the running practical was first seen over (for [`END_GRACE_SECONDS`]).
     over_since: Option<NaiveDateTime>,
+    /// When each PC last reported (whatever runs).
+    seen: BTreeMap<String, NaiveDateTime>,
+    /// Keyboard Filter keys as last set on each PC: true blocked. Missing: not known (the
+    /// service just started), so they are set once.
+    keys: BTreeMap<String, bool>,
+    /// When setting a PC's keys last failed.
+    keys_failed: BTreeMap<String, NaiveDateTime>,
     /// When a copy-back to each PC last failed.
     return_failed: BTreeMap<String, NaiveDateTime>,
 }
@@ -112,6 +139,9 @@ impl Hub {
             history: None,
             returns: BTreeMap::new(),
             over_since: None,
+            seen: BTreeMap::new(),
+            keys: BTreeMap::new(),
+            keys_failed: BTreeMap::new(),
             return_failed: BTreeMap::new(),
         };
         hub.map_addresses();
@@ -253,6 +283,7 @@ impl Hub {
     /// Handles one report from the PC at `from`.
     pub fn report(&mut self, from: IpAddr, report: &Report, now: NaiveDateTime) -> Option<Reply> {
         let pc = self.addresses.get(&from)?.clone();
+        self.seen.insert(pc.clone(), now);
         let mut reply = Reply {
             pc: pc.clone(),
             server: self.cfg.server_name.clone(),
@@ -323,16 +354,84 @@ impl Hub {
     /// The startup script's question for the PC at `from`: sign in as the locked exam
     /// account? Yes while a locked practical or exam that this PC takes part in is running,
     /// also after its end, until the teacher closes it. `None`: not a lab PC address.
-    pub fn mode(&self, from: IpAddr) -> Option<ModeReply> {
+    pub fn mode(&self, from: IpAddr, now: NaiveDateTime) -> Option<ModeReply> {
         let pc = self.addresses.get(&from)?;
-        let running = self
-            .def
-            .as_ref()
-            .filter(|d| d.locked && d.id == self.status.id && d.takes_part(pc));
+        let running = self.locking(pc, now);
         Some(ModeReply {
             locked: running.is_some(),
             title: running.map(|d| d.title.clone()).unwrap_or_default(),
         })
+    }
+
+    /// The locked practical or exam `pc` takes part in, from Start until it ends.
+    fn locking(&self, pc: &str, now: NaiveDateTime) -> Option<&PracticalDef> {
+        self.def
+            .as_ref()
+            .filter(|d| d.locked && d.id == self.status.id && d.takes_part(pc) && !d.is_over(now))
+    }
+
+    /// PCs that are on whose keys must change: (to block, to unblock).
+    fn key_changes(&self, now: NaiveDateTime) -> (Vec<String>, Vec<String>) {
+        let (mut block, mut unblock) = (Vec::new(), Vec::new());
+        for (pc, seen) in &self.seen {
+            if (now - *seen).num_seconds() > KEYS_SEEN_SECONDS {
+                continue;
+            }
+            if self
+                .keys_failed
+                .get(pc)
+                .is_some_and(|t| (now - *t).num_seconds() < KEYS_RETRY_SECONDS)
+            {
+                continue;
+            }
+            let want = self.locking(pc, now).is_some();
+            if self.keys.get(pc) != Some(&want) {
+                if want {
+                    block.push(pc.clone());
+                } else {
+                    unblock.push(pc.clone());
+                }
+            }
+        }
+        (block, unblock)
+    }
+
+    fn keys_body(&self, block: &[String], unblock: &[String]) -> Option<String> {
+        if block.is_empty() && unblock.is_empty() {
+            return None;
+        }
+        let list = |pcs: &[String]| {
+            pcs.iter()
+                .map(|p| ps_quote(p))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let mut body = format!("& {}", ps_quote(&self.cfg.script("Set-LabKeyLock.ps1")));
+        if !block.is_empty() {
+            body.push_str(&format!(" -Block {}", list(block)));
+        }
+        if !unblock.is_empty() {
+            body.push_str(&format!(" -Unblock {}", list(unblock)));
+        }
+        Some(body)
+    }
+
+    fn apply_keys(&mut self, results: &[KeysResult], tried: &[String], now: NaiveDateTime) {
+        for pc in tried {
+            match results.iter().find(|r| &r.pc == pc) {
+                Some(r) if r.ok => {
+                    self.keys.insert(pc.clone(), r.blocked);
+                    self.keys_failed.remove(pc);
+                }
+                Some(r) => {
+                    note(&format!("Keys on {pc} not set: {}", r.error));
+                    self.keys_failed.insert(pc.clone(), now);
+                }
+                None => {
+                    self.keys_failed.insert(pc.clone(), now);
+                }
+            }
+        }
     }
 
     /// For a check-in in a later class: copy the student's last collected file to the PC, or
@@ -723,7 +822,8 @@ fn answer(mut request: tiny_http::Request, hub: &Arc<Mutex<Hub>>) {
     };
     if request.method() == &tiny_http::Method::Get && request.url() == MODE_PATH {
         // None: not a lab PC address.
-        let Some(mode) = lock(hub).mode(from) else {
+        let now = Local::now().naive_local();
+        let Some(mode) = lock(hub).mode(from, now) else {
             return respond(request, 403, String::new());
         };
         return match serde_json::to_string(&mode) {
@@ -789,6 +889,7 @@ fn work_once(hub: &Arc<Mutex<Hub>>, config_read: &mut Instant) -> Result<(), Str
     }
     collect_pending(hub, now)?;
     return_pending(hub, now)?;
+    keys_pending(hub, now)?;
     let mut hub = lock(hub);
     if hub.dirty {
         hub.status.updated = Some(now);
@@ -848,6 +949,45 @@ fn collect_pending(hub: &Arc<Mutex<Hub>>, now: NaiveDateTime) -> Result<(), Stri
     }
     lock(hub).apply_collected(&all, &names, now);
     Ok(())
+}
+
+/// Blocks the Keyboard Filter keys on the PCs of a locked practical when it starts (and on a
+/// PC switched on meanwhile), and unblocks them when it ends or is closed.
+fn keys_pending(hub: &Arc<Mutex<Hub>>, now: NaiveDateTime) -> Result<(), String> {
+    let (tried, body) = {
+        let hub = lock(hub);
+        let (block, unblock) = hub.key_changes(now);
+        let body = hub.keys_body(&block, &unblock);
+        ([block, unblock].concat(), body)
+    };
+    let Some(body) = body else {
+        return Ok(());
+    };
+    let task_lock = match service::try_lock() {
+        Ok(Some(task_lock)) => task_lock,
+        // The window is running a task: try again next time.
+        Ok(None) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let output = service::run_script_capture("Lock or unlock keys", &body);
+    drop(task_lock);
+    let results = match output {
+        Ok(output) => parse_keys(&output),
+        Err(e) => {
+            note(&format!("Keys not set: {e}"));
+            Vec::new()
+        }
+    };
+    lock(hub).apply_keys(&results, &tried, now);
+    Ok(())
+}
+
+fn parse_keys(output: &str) -> Vec<KeysResult> {
+    output
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(KEYS_PREFIX))
+        .filter_map(|json| serde_json::from_str(json).ok())
+        .collect()
 }
 
 /// Copies students' earlier work to the PCs they checked in at (later classes).
@@ -980,25 +1120,61 @@ mod tests {
     }
 
     #[test]
-    fn locked_mode_is_asked_by_address_until_the_practical_is_closed() {
+    fn locked_mode_is_asked_by_address_until_the_practical_ends() {
         let mut hub = hub();
-        assert!(hub.mode(ip(5)).is_none(), "not a lab PC");
-        assert!(!hub.mode(ip(101)).unwrap().locked, "not a locked practical");
+        let now = at(10, 45);
+        assert!(hub.mode(ip(5), now).is_none(), "not a lab PC");
+        assert!(
+            !hub.mode(ip(101), now).unwrap().locked,
+            "not a locked practical"
+        );
         let mut def = hub.def.clone().unwrap();
         def.locked = true;
         hub.set_def(Some(def), at(10, 41));
-        let mode = hub.mode(ip(101)).unwrap();
+        let mode = hub.mode(ip(101), now).unwrap();
         assert!(mode.locked);
         assert_eq!(mode.title, "Spreadsheet 3");
         assert!(
-            !hub.mode(ip(103)).unwrap().locked,
+            !hub.mode(ip(103), now).unwrap().locked,
             "LAB-03 does not take part"
         );
-        // Still locked after the end time, until the teacher closes it.
-        hub.queue_end_collection(at(11, 31));
-        assert!(hub.mode(ip(101)).unwrap().locked);
-        hub.set_def(None, at(11, 40));
-        assert!(!hub.mode(ip(101)).unwrap().locked);
+        // Unlocked once it ends (the end time here is 11:30).
+        assert!(!hub.mode(ip(101), at(11, 31)).unwrap().locked);
+    }
+
+    #[test]
+    fn keys_are_blocked_on_pcs_that_are_on_and_unblocked_at_the_end() {
+        let mut hub = hub();
+        let mut def = hub.def.clone().unwrap();
+        def.locked = true;
+        hub.set_def(Some(def), at(10, 41));
+        // LAB-01 and LAB-03 are on; LAB-02 (taking part) is off.
+        hub.report(ip(101), &Report::default(), at(10, 42));
+        hub.report(ip(103), &Report::default(), at(10, 42));
+        let (block, unblock) = hub.key_changes(at(10, 42));
+        assert_eq!(block, vec!["LAB-01".to_string()]);
+        assert_eq!(
+            unblock,
+            vec!["LAB-03".to_string()],
+            "not known yet: set once"
+        );
+        let body = hub.keys_body(&block, &unblock).unwrap();
+        assert!(body.contains("-Block 'LAB-01' -Unblock 'LAB-03'"), "{body}");
+        let results = parse_keys(
+            "x\nLABKEYS:{\"Pc\":\"LAB-01\",\"Ok\":true,\"Blocked\":true}\n\
+             LABKEYS:{\"Pc\":\"LAB-03\",\"Ok\":false,\"Error\":\"off\"}\n",
+        );
+        hub.apply_keys(&results, &["LAB-01".into(), "LAB-03".into()], at(10, 42));
+        let (block, unblock) = hub.key_changes(at(10, 42));
+        assert!(
+            block.is_empty() && unblock.is_empty(),
+            "LAB-03 waits before a retry"
+        );
+        // After the end, LAB-01 (still reporting) is unblocked.
+        hub.report(ip(101), &Report::default(), at(11, 31));
+        let (block, unblock) = hub.key_changes(at(11, 31));
+        assert!(block.is_empty());
+        assert_eq!(unblock, vec!["LAB-01".to_string()]);
     }
 
     #[test]

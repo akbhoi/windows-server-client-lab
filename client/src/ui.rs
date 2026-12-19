@@ -6,14 +6,14 @@
 //! drawn its first frames and comes back when the student clicks the icon, picks a menu item,
 //! or the teacher starts a practical.
 //!
-//! Locked mode (`--kiosk-window`): Lab Client is the whole desktop. It fills the screen for the
-//! check-in and whenever the student is not working, and shrinks to a bar at the top of the
-//! screen (title, who, time left, Submit) while the file or the website is open. It never
-//! hides and has no icon (there is no notification area without Explorer).
+//! A locked practical: Lab Client covers the whole screen, taskbar included, and cannot be
+//! closed. While the student's program or the website is open it steps out of the way (the
+//! program is kept full screen, see `spawn_lock_keeper`); closing the program brings it back.
+//! When the practical ends it goes back to the small window, hidden.
 
 use crate::{
-    check_in, lock, open_work, reopen_website, spawn_reporter, submit_now, win, Args, LocalWork,
-    Page, Shared, SharedState, APP,
+    check_in, lock, open_work, practical_locked, reopen_website, spawn_lock_keeper, spawn_reporter,
+    submit_now, win, Args, LocalWork, Page, Shared, SharedState, APP,
 };
 use chrono::{Local, NaiveTime, Timelike};
 use eframe::egui::{self, RichText, Ui, Vec2};
@@ -62,27 +62,27 @@ fn is_opening(opening_since: Option<Instant>) -> bool {
 /// How the window is laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layout {
-    /// Normal mode: the small desktop window.
+    /// The small desktop window (hidden next to the clock until it is needed).
     Window,
-    /// Locked mode, the whole screen.
+    /// A locked practical: the whole screen, taskbar included, on top.
     Full,
-    /// Locked mode, the bar at the top of the screen over the student's work.
-    Bar,
+    /// A locked practical while the student works: out of the way behind their program (which
+    /// is kept full screen) or the website. It comes back when they close it.
+    Behind,
 }
 
-/// Locked mode: the bar while the student works in their file or on the website, the whole
-/// screen otherwise (check-in, time up, submitted, nothing running) or when the student asked
-/// for it (`expanded`). `opening`: the file was just opened and its program is starting.
-fn kiosk_layout(state: &Shared, expanded: bool, opening: bool) -> Layout {
+/// A locked practical: out of the way while the student's program or website is open (or the
+/// program is starting, `opening`), the whole screen otherwise.
+fn locked_layout(state: &Shared, opening: bool) -> Layout {
     let Some(activity) = state.activity() else {
         return Layout::Full;
     };
-    if expanded || activity.ended || state.closing {
+    if activity.ended || state.closing {
         return Layout::Full;
     }
     if activity.is_website() {
         return if state.website.is_some() {
-            Layout::Bar
+            Layout::Behind
         } else {
             Layout::Full
         };
@@ -91,7 +91,7 @@ fn kiosk_layout(state: &Shared, expanded: bool, opening: bool) -> Layout {
         Some(w)
             if !w.submitted && !w.waiting && (state.file_state == FileState::Open || opening) =>
         {
-            Layout::Bar
+            Layout::Behind
         }
         _ => Layout::Full,
     }
@@ -120,21 +120,16 @@ struct ClientApp {
     keep_visible: bool,
     on_top: bool,
     layout: Layout,
-    /// Locked mode: the student asked for the whole screen while working.
-    expanded: bool,
-    /// Locked mode: the layout and screen size last applied to the window.
-    applied: Option<(Layout, Vec2)>,
-    /// Locked mode: the work area was set below the bar.
-    reserved: bool,
-    /// Locked mode: what did not work when setting up the screen (shown under the content).
-    kiosk_problem: String,
+    /// The screen size the full-screen layout was last made for.
+    applied: Option<Vec2>,
+    /// The keyboard hook could not be set (shown under the content in a locked practical).
+    hook_problem: String,
 }
 
 impl ClientApp {
     fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
         theme::install(&cc.egui_ctx);
         let shared = SharedState::default();
-        let kiosk = args.kiosk_window;
         let hwnd = match WindowHandle::of(cc) {
             Ok(h) => Some(h),
             Err(e) => {
@@ -145,29 +140,24 @@ impl ClientApp {
                 None
             }
         };
-        let mut kiosk_problem = String::new();
-        let tray = if kiosk {
-            // No Explorer, so no notification area: the window is always there instead.
-            if let Err(e) = win::block_shortcuts() {
-                kiosk_problem = format!("Shortcuts are not blocked: {e}");
-            }
-            None
-        } else {
-            let tray = hwnd.and_then(|h| match tray::Tray::new(h, cc.egui_ctx.clone(), &shared) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    eprintln!("Lab Client: {e}");
-                    None
-                }
-            });
-            if let Some(h) = hwnd {
-                if let Err(e) = lab_manager::tray::show_on_second_start(APP, h, cc.egui_ctx.clone())
-                {
-                    eprintln!("Lab Client: {e}");
-                }
-            }
-            tray
+        // The hook stays off until a locked practical runs (win::set_blocking).
+        let hook_problem = match win::block_shortcuts() {
+            Ok(()) => String::new(),
+            Err(e) => format!("Shortcuts are not blocked: {e}"),
         };
+        let tray = hwnd.and_then(|h| match tray::Tray::new(h, cc.egui_ctx.clone(), &shared) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                eprintln!("Lab Client: {e}");
+                None
+            }
+        });
+        if let Some(h) = hwnd {
+            if let Err(e) = lab_manager::tray::show_on_second_start(APP, h, cc.egui_ctx.clone()) {
+                eprintln!("Lab Client: {e}");
+            }
+        }
+        spawn_lock_keeper(shared.clone());
         let ctx = cc.egui_ctx.clone();
         spawn_reporter(args.clone(), shared.clone(), move |show| {
             if show {
@@ -189,11 +179,9 @@ impl ClientApp {
             frames: 0,
             keep_visible: false,
             on_top: false,
-            layout: if kiosk { Layout::Full } else { Layout::Window },
-            expanded: false,
+            layout: Layout::Window,
             applied: None,
-            reserved: false,
-            kiosk_problem,
+            hook_problem,
         }
     }
 
@@ -205,17 +193,29 @@ impl ClientApp {
     }
 
     /// Hides instead of closing, hides after the first frames, and keeps the window on top
-    /// while it waits for the student (check-in, or time is up).
+    /// while it waits for the student (check-in, or time is up). A locked practical takes the
+    /// whole screen instead.
     fn handle_window(&mut self, ctx: &egui::Context) {
-        if self.args.kiosk_window {
-            self.handle_kiosk_window(ctx);
-            return;
-        }
-        let (asked, needs_student) = {
+        let (asked, needs_student, locked, layout) = {
             let mut state = lock(&self.shared);
             let asked = std::mem::take(&mut state.show);
-            (asked, needs_student(&state))
+            let locked = practical_locked(&state);
+            let layout = locked_layout(&state, is_opening(self.form.opening_since));
+            (asked, needs_student(&state), locked, layout)
         };
+        if locked {
+            self.handle_locked_window(ctx, layout);
+            return;
+        }
+        if self.layout != Layout::Window {
+            // The locked practical ended: back to the small window, out of sight.
+            self.layout = Layout::Window;
+            self.applied = None;
+            self.on_top = false;
+            self.leave_full_screen(ctx);
+            self.hide();
+            return;
+        }
         if asked {
             self.keep_visible = true;
             self.form.error.clear();
@@ -238,83 +238,72 @@ impl ClientApp {
         }
     }
 
-    /// Locked mode: never closes, always on top, the whole screen or the bar.
-    fn handle_kiosk_window(&mut self, ctx: &egui::Context) {
+    /// A locked practical: never closes; the whole screen on top, or out of the way while the
+    /// student works.
+    fn handle_locked_window(&mut self, ctx: &egui::Context, layout: Layout) {
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        if !self.reserved {
-            self.reserved = true;
-            let height = (kit::CLIENT_BAR_HEIGHT * ctx.pixels_per_point()).round() as i32;
-            if let Err(e) = win::reserve_top(height) {
-                let note = format!("Programs may cover the bar: {e}");
-                self.kiosk_problem = if self.kiosk_problem.is_empty() {
-                    note
-                } else {
-                    format!("{}; {note}", self.kiosk_problem)
-                };
-            }
-        }
-        let layout = {
-            let mut state = lock(&self.shared);
-            state.show = false;
-            if state.activity().is_none_or(|a| a.ended) {
-                self.expanded = false;
-            }
-            kiosk_layout(&state, self.expanded, is_opening(self.form.opening_since))
-        };
+        let previous = self.layout;
         self.layout = layout;
+        if layout == Layout::Behind {
+            if previous != Layout::Behind {
+                self.set_visible(ctx, false);
+            }
+            return;
+        }
         let Some(screen) = ctx.input(|i| i.viewport().monitor_size) else {
             // Not known on the very first frame: ask again soon.
             ctx.request_repaint_after(Duration::from_millis(100));
             return;
         };
-        if self.applied == Some((layout, screen)) {
-            return;
-        }
-        if self.applied.is_none() {
+        if previous != Layout::Full {
+            self.set_visible(ctx, true);
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                 egui::WindowLevel::AlwaysOnTop,
             ));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.applied = None;
         }
-        self.applied = Some((layout, screen));
-        let size = match layout {
-            Layout::Bar => Vec2::new(screen.x, kit::CLIENT_BAR_HEIGHT),
-            _ => screen,
-        };
-        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::Pos2::ZERO));
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        if self.applied != Some(screen) {
+            self.applied = Some(screen);
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::Pos2::ZERO));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(screen));
+        }
     }
 
-    /// Starts the student's program; in locked mode the window then becomes the bar.
+    /// Back to the small window in the middle of the screen, not on top.
+    fn leave_full_screen(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+            egui::WindowLevel::Normal,
+        ));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(WINDOW_SIZE.into()));
+        if let Some(screen) = ctx.input(|i| i.viewport().monitor_size) {
+            let corner = (screen - Vec2::from(WINDOW_SIZE)) / 2.0;
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                corner.max(Vec2::ZERO).to_pos2(),
+            ));
+        }
+    }
+
+    /// Shows or hides the window (its handle on Windows; minimised elsewhere).
+    fn set_visible(&mut self, ctx: &egui::Context, visible: bool) {
+        match self.hwnd {
+            Some(h) if visible => h.show(),
+            Some(h) => h.hide(),
+            None => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(!visible)),
+        }
+    }
+
+    /// Starts the student's program (in a locked practical Lab Client then steps aside).
     fn open_file(&mut self, work: &LocalWork) {
         self.form.error = match open_work(&self.args, work) {
             Ok(()) => {
                 self.form.opening_since = Some(Instant::now());
-                self.expanded = false;
                 String::new()
             }
             Err(e) => e,
         };
-    }
-
-    /// Locked mode: back to the bar, with the student's program in front.
-    fn back_to_work(&mut self) {
-        self.expanded = false;
-        let state = lock(&self.shared);
-        let title = match (&state.work, state.activity()) {
-            (_, Some(a)) if a.is_website() => None,
-            (Some(w), _) => std::path::Path::new(&w.file)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned()),
-            _ => None,
-        };
-        drop(state);
-        if let Some(title) = title {
-            if let Err(e) = win::focus_window(&title) {
-                self.form.error = format!("Cannot bring your file to the front: {e}");
-            }
-        }
     }
 }
 
@@ -401,8 +390,7 @@ impl eframe::App for ClientApp {
         }
         match self.layout {
             Layout::Window => self.window_ui(ui, &view),
-            Layout::Full => self.full_ui(ui, &view),
-            Layout::Bar => self.bar_ui(ui, &view),
+            Layout::Full | Layout::Behind => self.full_ui(ui, &view),
         }
     }
 }
@@ -558,7 +546,7 @@ impl ClientApp {
                     .fill(kit::CLIENT_BAR)
                     .inner_margin(egui::Margin::symmetric(20, 0)),
             )
-            .show(ui, |ui| self.kiosk_bar(ui, view, false));
+            .show(ui, |ui| kiosk_bar(ui, view));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::PAPER))
             .show(ui, |ui| {
@@ -581,118 +569,73 @@ impl ClientApp {
                                         ui.set_width(ui.available_width());
                                         self.main_page(ui, view);
                                     });
-                                if !self.kiosk_problem.is_empty() {
+                                if !self.hook_problem.is_empty() {
                                     ui.add_space(space::S);
-                                    theme::hint(ui, &self.kiosk_problem);
+                                    theme::hint(ui, &self.hook_problem);
                                 }
                             });
                         });
                     });
             });
     }
+}
 
-    /// Locked mode while the student works: only the bar.
-    fn bar_ui(&mut self, ui: &mut Ui, view: &View) {
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(kit::CLIENT_BAR)
-                    .inner_margin(egui::Margin::symmetric(20, 0)),
-            )
-            .show(ui, |ui| self.kiosk_bar(ui, view, true));
-    }
-
-    /// The dark bar: logo, practical, who, time left; over the work also the file's state,
-    /// "Lab Client" (the whole screen) and Submit.
-    fn kiosk_bar(&mut self, ui: &mut Ui, view: &View, over_work: bool) {
-        ui.horizontal_centered(|ui| {
-            kit::client_logo(ui, 28.0);
+/// The dark bar of the full screen: logo, practical, who, connection, time left.
+fn kiosk_bar(ui: &mut Ui, view: &View) {
+    ui.horizontal_centered(|ui| {
+        kit::client_logo(ui, 28.0);
+        ui.add_space(space::S);
+        let title = view
+            .activity
+            .as_ref()
+            .map(|a| a.title.clone())
+            .unwrap_or_else(|| "Lab Client".into());
+        ui.label(
+            RichText::new(title)
+                .font(theme::semibold(text::SECTION))
+                .color(egui::Color32::WHITE),
+        );
+        let who = match &view.work {
+            Some(w) => w.check_in.label(),
+            None => String::new(),
+        };
+        let line = [who.as_str(), view.pc.as_str()]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        if !line.is_empty() {
             ui.add_space(space::S);
-            let title = view
-                .activity
-                .as_ref()
-                .map(|a| a.title.clone())
-                .unwrap_or_else(|| "Lab Client".into());
             ui.label(
-                RichText::new(title)
-                    .font(theme::semibold(text::SECTION))
-                    .color(egui::Color32::WHITE),
+                RichText::new(line)
+                    .size(text::BODY)
+                    .color(theme::CONSOLE_TEXT),
             );
-            let who = match &view.work {
-                Some(w) => w.check_in.label(),
-                None => String::new(),
-            };
-            let line = [who.as_str(), view.pc.as_str()]
-                .iter()
-                .filter(|s| !s.is_empty())
-                .copied()
-                .collect::<Vec<_>>()
-                .join("  ·  ");
-            if !line.is_empty() {
-                ui.add_space(space::S);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            kit::connection_chip(ui, view.connected, connection_word(view), true);
+            ui.add_space(space::M);
+            if let Some(left) = view.time_left() {
+                let color = if left <= 300 {
+                    theme::CONSOLE_WARNING
+                } else {
+                    egui::Color32::WHITE
+                };
+                // Right to left: "1:24:37 left".
                 ui.label(
-                    RichText::new(line)
-                        .size(text::BODY)
+                    RichText::new("left")
+                        .size(text::SMALL)
                         .color(theme::CONSOLE_TEXT),
                 );
+                ui.label(
+                    RichText::new(kit::countdown(left))
+                        .font(theme::semibold(text::HEADING))
+                        .color(color),
+                );
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if over_work {
-                    let website = view.activity.as_ref().is_some_and(Activity::is_website);
-                    if !website {
-                        let ready = view.file_state != FileState::None;
-                        if kit::client_bar_button(ui, ready && !view.closing, "Submit", true) {
-                            self.expanded = true;
-                            self.form.confirm_submit = true;
-                        }
-                        ui.add_space(space::S);
-                    }
-                    if kit::client_bar_button(ui, true, "Lab Client", false) {
-                        self.expanded = true;
-                    }
-                    ui.add_space(space::M);
-                    if !website {
-                        let label = match view.shown_state() {
-                            FileState::Saved if !view.saved_at.is_empty() => {
-                                format!("Saved {}", view.saved_at)
-                            }
-                            FileState::Open => "Open".into(),
-                            FileState::Saved => "Saved".into(),
-                            FileState::Submitted => "Submitted".into(),
-                            FileState::None => "Starting...".into(),
-                        };
-                        ui.label(
-                            RichText::new(label)
-                                .size(text::SMALL)
-                                .color(theme::CONSOLE_TEXT),
-                        );
-                        ui.add_space(space::M);
-                    }
-                } else {
-                    kit::connection_chip(ui, view.connected, connection_word(view), true);
-                    ui.add_space(space::M);
-                }
-                if let Some(left) = view.time_left() {
-                    let color = if left <= 300 {
-                        theme::CONSOLE_WARNING
-                    } else {
-                        egui::Color32::WHITE
-                    };
-                    // Right to left: "1:24:37 left".
-                    ui.label(
-                        RichText::new("left")
-                            .size(text::SMALL)
-                            .color(theme::CONSOLE_TEXT),
-                    );
-                    ui.label(
-                        RichText::new(kit::countdown(left))
-                            .font(theme::semibold(text::HEADING))
-                            .color(color),
-                    );
-                }
-            });
         });
-    }
+    });
 }
 
 /// "connected", "connecting..." or "not reachable".
@@ -756,14 +699,11 @@ impl ClientApp {
         }
         let Some(activity) = view.activity.clone() else {
             heading(ui, "Nothing to do now");
-            let text_ = if self.args.kiosk_window {
-                "No practical or exam is running for this computer. Your teacher restarts it \
-                 to end locked mode."
-            } else {
+            body(
+                ui,
                 "No practical or exam is running for this computer. This window opens by itself \
-                 when your teacher starts one."
-            };
-            body(ui, text_);
+                 when your teacher starts one.",
+            );
             return;
         };
         if activity.is_website() {
@@ -804,15 +744,9 @@ impl ClientApp {
         ui.add_space(space::M);
         if view.website_open {
             theme::hint(ui, "The website is open.");
-            if self.args.kiosk_window && kit::client_button(ui, true, "Back to the website") {
-                self.back_to_work();
-            }
         } else if kit::client_button(ui, true, "Open the website") {
             self.form.error = match reopen_website(&self.shared) {
-                Ok(()) => {
-                    self.expanded = false;
-                    String::new()
-                }
+                Ok(()) => String::new(),
                 Err(e) => e,
             };
         }
@@ -1032,14 +966,10 @@ impl ClientApp {
         }
         let open = file_state == FileState::Open;
         let may_open = can_open(file_state, self.form.opening_since);
-        if open && self.args.kiosk_window && !activity.ended {
-            if kit::client_button(ui, true, "Back to my file") {
-                self.back_to_work();
-            }
-        } else if kit::client_button(ui, may_open, "Open my file") {
+        if kit::client_button(ui, may_open, "Open my file") {
             self.open_file(&work);
         }
-        if open && !self.args.kiosk_window {
+        if open {
             theme::hint(ui, "Your file is open. Find it on the taskbar.");
         } else if !open && !may_open {
             theme::hint(ui, "Your file is opening. Please wait.");
@@ -1065,9 +995,6 @@ impl ClientApp {
                 }
                 if theme::button(ui, true, "Not yet") {
                     self.form.confirm_submit = false;
-                    if self.args.kiosk_window && open {
-                        self.back_to_work();
-                    }
                 }
             });
         } else if theme::button_with_tip(
@@ -1263,16 +1190,8 @@ pub fn run(args: Args) -> Result<(), String> {
         .with_close_button(false)
         .with_minimize_button(false)
         .with_maximize_button(false)
-        .with_taskbar(false);
-    let builder = if args.kiosk_window {
-        // Sized to the screen on the first frames, once the screen's size is known.
-        builder
-            .with_position([0.0, 0.0])
-            .with_inner_size([1280.0, 800.0])
-            .with_always_on_top()
-    } else {
-        builder.with_inner_size(WINDOW_SIZE)
-    };
+        .with_taskbar(false)
+        .with_inner_size(WINDOW_SIZE);
     let options = eframe::NativeOptions {
         viewport: builder,
         renderer: eframe::Renderer::Wgpu,
@@ -1463,13 +1382,9 @@ mod tests {
     }
 
     #[test]
-    fn locked_mode_shows_the_bar_only_while_the_student_works() {
+    fn a_locked_practical_steps_aside_only_while_the_student_works() {
         let mut state = Shared::default();
-        assert_eq!(
-            kiosk_layout(&state, false, false),
-            Layout::Full,
-            "nothing running"
-        );
+        assert!(!practical_locked(&state), "nothing running");
         state.reply = Some(Reply {
             activity: Some(Activity {
                 id: "p".into(),
@@ -1478,7 +1393,8 @@ mod tests {
             }),
             ..Reply::default()
         });
-        assert_eq!(kiosk_layout(&state, false, false), Layout::Full, "check-in");
+        assert!(practical_locked(&state));
+        assert_eq!(locked_layout(&state, false), Layout::Full, "check-in");
         state.work = Some(LocalWork {
             kind: ActivityKind::Practical,
             check_in: CheckIn {
@@ -1494,26 +1410,17 @@ mod tests {
             waiting: false,
         });
         state.file_state = FileState::Saved;
+        assert_eq!(locked_layout(&state, false), Layout::Full, "file closed");
         assert_eq!(
-            kiosk_layout(&state, false, false),
-            Layout::Full,
-            "file closed"
-        );
-        assert_eq!(
-            kiosk_layout(&state, false, true),
-            Layout::Bar,
+            locked_layout(&state, true),
+            Layout::Behind,
             "program starting"
         );
         state.file_state = FileState::Open;
-        assert_eq!(kiosk_layout(&state, false, false), Layout::Bar, "working");
-        assert_eq!(
-            kiosk_layout(&state, true, false),
-            Layout::Full,
-            "asked for the screen"
-        );
+        assert_eq!(locked_layout(&state, false), Layout::Behind, "working");
         state.closing = true;
         assert_eq!(
-            kiosk_layout(&state, false, false),
+            locked_layout(&state, false),
             Layout::Full,
             "saving at the end"
         );
@@ -1521,21 +1428,24 @@ mod tests {
         if let Some(a) = state.reply.as_mut().and_then(|r| r.activity.as_mut()) {
             a.ended = true;
         }
-        assert_eq!(
-            kiosk_layout(&state, false, false),
-            Layout::Full,
-            "time is up"
+        assert_eq!(locked_layout(&state, false), Layout::Full, "time is up");
+        assert!(
+            practical_locked(&state),
+            "locked until the file is submitted"
+        );
+        if let Some(w) = state.work.as_mut() {
+            w.submitted = true;
+        }
+        assert!(
+            !practical_locked(&state),
+            "released after the end once submitted"
         );
         if let Some(a) = state.reply.as_mut().and_then(|r| r.activity.as_mut()) {
             a.ended = false;
             a.url = "https://example.org".into();
         }
         state.work = None;
-        assert_eq!(
-            kiosk_layout(&state, false, false),
-            Layout::Full,
-            "website closed"
-        );
+        assert_eq!(locked_layout(&state, false), Layout::Full, "website closed");
         assert!(!needs_student(&state), "a website needs no check-in");
     }
 }
