@@ -16,6 +16,7 @@
   "FilterSubnets": ["192.168.10.96/27", "192.168.10.128/28"],
   "AdminUser": "labadmin",
   "StudentUser": "student",
+  "ExamUser": "exam",
   "StudentGroup": "Lab Students",
   "StudentFiles": "C:\\StudentFiles",
   "SoftwareRoot": "D:\\Software",

@@ -28,6 +28,10 @@ const CONFIG_EVERY: Duration = Duration::from_secs(60);
 const RETRY_MINUTES: i64 = 2;
 /// During an exam every checked-in seat is copied to the server this often (safety copies).
 const SAFETY_MINUTES: i64 = 10;
+/// How long after the end the final collection waits for the PCs: Lab Client saves, closes
+/// and submits each open file first (up to about 40 s, plus a report). Not waited for once
+/// every checked-in student has submitted.
+const END_GRACE_SECONDS: i64 = 90;
 /// The prefix of the collection script's result lines.
 const COLLECT_PREFIX: &str = "LABCOLLECT:";
 /// The prefix of the copy-back script's result lines.
@@ -86,6 +90,8 @@ pub struct Hub {
     history: Option<History>,
     /// PCs to copy a student's earlier work to (later classes of a practical).
     returns: BTreeMap<String, ReturnJob>,
+    /// When the running practical was first seen over (for [`END_GRACE_SECONDS`]).
+    over_since: Option<NaiveDateTime>,
     /// When a copy-back to each PC last failed.
     return_failed: BTreeMap<String, NaiveDateTime>,
 }
@@ -105,6 +111,7 @@ impl Hub {
             last_safety: None,
             history: None,
             returns: BTreeMap::new(),
+            over_since: None,
             return_failed: BTreeMap::new(),
         };
         hub.map_addresses();
@@ -399,7 +406,19 @@ impl Hub {
         let Some(def) = self.def.clone() else {
             return;
         };
-        if def.id != self.status.id || !def.is_over(now) || self.status.end_collected {
+        if def.id != self.status.id || self.status.end_collected {
+            return;
+        }
+        if !def.is_over(now) {
+            self.over_since = None;
+            return;
+        }
+        let over_since = *self.over_since.get_or_insert(now);
+        if !def.is_website()
+            && (now - over_since).num_seconds() < END_GRACE_SECONDS
+            && !self.all_checked_in_submitted(&def)
+        {
+            // Give Lab Client time to save, close and submit the open files.
             return;
         }
         if def.is_website() {
@@ -430,6 +449,16 @@ impl Hub {
             capital(def.kind.noun()),
             def.title
         ));
+    }
+
+    /// Every taking-part PC with a check-in has submitted.
+    fn all_checked_in_submitted(&self, def: &PracticalDef) -> bool {
+        self.taking_part(def).iter().all(|pc| {
+            self.status
+                .seats
+                .get(pc)
+                .is_none_or(|s| s.check_in.is_none() || s.submitted_at.is_some())
+        })
     }
 
     /// During an exam, every seat with a check-in is copied every [`SAFETY_MINUTES`], so a PC
@@ -961,7 +990,10 @@ mod tests {
         let mode = hub.mode(ip(101)).unwrap();
         assert!(mode.locked);
         assert_eq!(mode.title, "Spreadsheet 3");
-        assert!(!hub.mode(ip(103)).unwrap().locked, "LAB-03 does not take part");
+        assert!(
+            !hub.mode(ip(103)).unwrap().locked,
+            "LAB-03 does not take part"
+        );
         // Still locked after the end time, until the teacher closes it.
         hub.queue_end_collection(at(11, 31));
         assert!(hub.mode(ip(101)).unwrap().locked);
@@ -1019,6 +1051,29 @@ mod tests {
             .report(ip(101), &report("ASHA VERMA", true), at(10, 52))
             .unwrap();
         assert!(reply.activity.unwrap().collected);
+    }
+
+    #[test]
+    fn the_end_waits_for_lab_client_to_save_open_files() {
+        let mut hub = hub();
+        hub.report(ip(101), &report("ASHA VERMA", false), at(10, 45));
+        hub.queue_end_collection(at(11, 30));
+        assert!(hub.pending.is_empty(), "LAB-01 has not submitted yet");
+        hub.queue_end_collection(at(11, 31));
+        assert!(hub.pending.is_empty(), "still within the grace time");
+        hub.queue_end_collection(at(11, 32));
+        assert_eq!(hub.pending.len(), 2, "collected after the grace time");
+
+        // Everyone who checked in submitted before the end: nothing to wait for.
+        let mut hub = super::tests::hub();
+        hub.report(ip(101), &report("ASHA VERMA", true), at(10, 50));
+        hub.pending.clear();
+        hub.queue_end_collection(at(11, 30));
+        assert_eq!(
+            hub.pending.len(),
+            2,
+            "at once: both PCs, LAB-01 not collected yet"
+        );
     }
 
     #[test]

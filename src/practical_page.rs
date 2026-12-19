@@ -518,25 +518,25 @@ fn draft(
         Source::Blank => (String::new(), page.extension.clone(), String::new()),
         Source::Website => (String::new(), String::new(), page.url.trim().to_string()),
         Source::StartFile => {
-        let path = Path::new(page.start_path.trim());
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        if page.start_path.trim().is_empty() {
-            return Err("Choose the starting file.".into());
-        }
-        if !client_link::is_extension(&ext) {
-            return Err(format!(
-                "The starting file must be one of: {}.",
-                EXTENSIONS.map(|e| format!(".{e}")).join(", ")
-            ));
-        }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        (name, ext, String::new())
+            let path = Path::new(page.start_path.trim());
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if page.start_path.trim().is_empty() {
+                return Err("Choose the starting file.".into());
+            }
+            if !client_link::is_extension(&ext) {
+                return Err(format!(
+                    "The starting file must be one of: {}.",
+                    EXTENSIONS.map(|e| format!(".{e}")).join(", ")
+                ));
+            }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (name, ext, String::new())
         }
     };
     let exam = page.kind == ActivityKind::Exam;
@@ -707,7 +707,13 @@ fn ask_restart(app: &mut LabApp, pcs: &[String], kind: ActivityKind, into_locked
                 .to_string(),
         )
     };
-    app.ask(&title, &format!("Restart {} PCs", pcs.len()), &body, None, task);
+    app.ask(
+        &title,
+        &format!("Restart {} PCs", pcs.len()),
+        &body,
+        None,
+        task,
+    );
 }
 
 fn restart_task(app: &LabApp, pcs: &[String]) -> crate::PendingTask {
@@ -899,7 +905,10 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
         if website {
             theme::hint(
                 ui,
-                &format!("Website: {}. Nothing is collected; the website keeps the answers.", def.url),
+                &format!(
+                    "Website: {}. Nothing is collected; the website keeps the answers.",
+                    def.url
+                ),
             );
         } else if !status.folder.is_empty() {
             theme::hint(ui, &format!("Collected into {}", status.folder));

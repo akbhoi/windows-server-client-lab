@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- New: **locked mode** for practicals and exams ("Full screen" when starting one). After
+  "Restart PCs into locked mode" the PCs sign in as a separate account (`LAB\exam`, made in
+  step 4) whose whole screen is Lab Client: full screen for the check-in, a bar at the top with
+  the time left and Submit while the student works. Ctrl+Alt+Del, the Windows key, Alt+Tab and
+  similar keys are blocked by Keyboard Filter on Windows IoT Enterprise, Enterprise and
+  Education (switched on by the startup script; one extra restart). Closing the practical
+  restarts the PCs back to the normal student account. Needs step 4 and step 8 again.
+- New: **website practicals.** "Students get: a website" opens the address in Edge's kiosk mode
+  (no tabs, no address bar) on every taking-part PC, with no check-in. The site must be allowed
+  on the Websites page.
+- New: at the end time Lab Client **saves, closes and submits** the student's file itself. The
+  server waits up to 90 seconds for this before its final collection. Submit also saves and
+  closes a file that is still open.
+- New: **Export as zips**: one zip of everything plus one zip per class and section, each with
+  that section's rows of Students.csv.
+- Changed: Lab Client looks like a desktop app: title strip, page list on the left, status bar,
+  big buttons for the class and roll number instead of drop-down lists.
+
 ## 2.2.0 — 2026-12-18
 
 - New: **a practical over several classes.** Each past practical has **Resume**, and an ended
