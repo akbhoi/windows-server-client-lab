@@ -118,13 +118,19 @@ pub fn focus_window(title_part: &str) -> Result<bool, String> {
 /// Locked mode: sets the keyboard hook that swallows the Windows key, Alt+Tab, Alt+Esc and
 /// Ctrl+Esc while [`set_shortcuts_blocked`] is on. Ctrl+Alt+Del never reaches a hook:
 /// Keyboard Filter blocks it for students all the time (Invoke-LabStartup.ps1).
+// Used only by the guard's Windows half (guard.rs).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn block_shortcuts() -> Result<(), String> {
     imp::block_shortcuts()
 }
 
 /// Whether the hook swallows the shortcuts now.
+// Used only by the guard's Windows half (guard.rs).
+#[cfg_attr(not(windows), allow(dead_code))]
 static BLOCKED: AtomicBool = AtomicBool::new(false);
 
+// Used only by the guard's Windows half (guard.rs).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn set_shortcuts_blocked(on: bool) {
     BLOCKED.store(on, Ordering::SeqCst);
 }
@@ -361,6 +367,7 @@ mod imp {
     pub fn end_process(_pid: u32) -> Result<(), String> {
         Err(ONLY.into())
     }
+    #[allow(dead_code)] // called only through the Windows guard
     pub fn block_shortcuts() -> Result<(), String> {
         Err(ONLY.into())
     }
