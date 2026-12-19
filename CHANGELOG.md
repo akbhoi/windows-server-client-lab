@@ -15,6 +15,8 @@
 - Removed: the exam account (`LAB\exam`), its setting and policy, and the buttons that restarted
   the PCs for it. Practicals and exams both run in the student account. Run step 4 (it switches
   the old account off) and step 8 (it removes the old policy) again.
+- Fixed: a practical with a blank Excel file opens. Lab Client gave the student an empty .xlsx,
+  which Excel refuses ("the file format or extension is not valid"); it now gets a blank workbook.
 
 ## 2.3.0 — 2026-12-19
 

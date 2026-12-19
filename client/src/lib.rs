@@ -845,14 +845,18 @@ pub fn check_in(
 const BLANK_ACCDB: &[u8] = include_bytes!("../assets/blank.accdb");
 /// An empty LibreOffice Base database (embedded Firebird), saved by LibreOffice 24.2.
 const BLANK_ODB: &[u8] = include_bytes!("../assets/blank.odb");
+/// An empty Excel workbook with one sheet, made with openpyxl.
+const BLANK_XLSX: &[u8] = include_bytes!("../assets/blank.xlsx");
 
-/// The contents of a new blank file. Documents, sheets and slides start as an empty file, which
-/// Office and LibreOffice open as a new document of their kind; a database cannot, so Access
-/// and Base get an empty database.
+/// The contents of a new blank file. Documents, slides and LibreOffice sheets start as an empty
+/// file, which Office and LibreOffice open as a new document of their kind. Excel refuses an
+/// empty .xlsx ("the file format or extension is not valid"), and a database cannot be empty,
+/// so Excel, Access and Base get a real blank file.
 pub fn blank_file(extension: &str) -> &'static [u8] {
     match extension {
         "accdb" => BLANK_ACCDB,
         "odb" => BLANK_ODB,
+        "xlsx" => BLANK_XLSX,
         _ => b"",
     }
 }
@@ -1044,6 +1048,7 @@ mod tests {
         for (ext, magic) in [
             ("accdb", &b"\0\x01\0\0Standard ACE DB"[..]),
             ("odb", &b"PK\x03\x04"[..]),
+            ("xlsx", &b"PK\x03\x04"[..]),
             ("docx", &b""[..]),
         ] {
             let mut a = activity(&format!("2026-12-16_090000_Data-{ext}"));
@@ -1068,12 +1073,14 @@ mod tests {
         assert!(odb.contains("application/vnd.oasis.opendocument.base"));
         // The embedded database's folder: without it the first open fails ("No storage").
         assert!(odb.contains("database/"));
+        let xlsx = String::from_utf8_lossy(blank_file("xlsx"));
+        assert!(xlsx.contains("xl/workbook.xml") && xlsx.contains("xl/worksheets/sheet1.xml"));
         assert_eq!(program_for("docx"), Some("WINWORD.EXE"));
         assert_eq!(program_for("accdb"), Some("MSACCESS.EXE"));
         assert_eq!(program_for("odb"), Some("soffice.exe"));
         assert_eq!(program_for("py"), None);
         for ext in client_link::EXTENSIONS {
-            assert!(blank_file(ext).is_empty() == !matches!(ext, "accdb" | "odb"));
+            assert!(blank_file(ext).is_empty() == !matches!(ext, "accdb" | "odb" | "xlsx"));
         }
         fs::remove_dir_all(&files).unwrap();
     }
