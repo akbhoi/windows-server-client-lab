@@ -141,7 +141,7 @@ pub struct Activity {
     /// address bar) instead of a file, without a check-in. Empty for a file practical.
     pub url: String,
     /// Full screen: Lab Client and the student's program cover the whole screen until the
-    /// teacher closes the practical. A PC started while it runs signs in as the exam account.
+    /// practical has ended and the work is collected. A PC started while it runs signs in as the exam account.
     pub locked: bool,
 }
 

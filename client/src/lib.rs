@@ -258,10 +258,19 @@ impl Shared {
             .is_some_and(|t| t.elapsed() < Duration::from_secs(OPENING_SECONDS))
     }
 
-    /// Locked from the start of a locked practical until the teacher closes it. `always`: the
-    /// exam account's session, which has no desktop to go back to.
+    /// Nothing is left to do at this PC: the practical has ended and the server has the work
+    /// (or there is none to collect: a website, or nobody checked in).
+    fn finished(&self, activity: &Activity) -> bool {
+        activity.ended
+            && !self.closing
+            && (activity.collected || activity.is_website() || self.work.is_none())
+    }
+
+    /// Locked from the start of a locked practical until it has ended and the work is
+    /// collected. `always`: the exam account's session, which has no desktop to go back to.
     pub fn phase(&self, always: bool) -> Phase {
-        let Some(activity) = self.activity().filter(|a| a.locked || always) else {
+        let locked = |a: &&Activity| always || (a.locked && !self.finished(a));
+        let Some(activity) = self.activity().filter(locked) else {
             return if always { Phase::Attend } else { Phase::Off };
         };
         let working = if activity.ended || self.closing {

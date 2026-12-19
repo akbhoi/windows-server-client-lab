@@ -109,8 +109,9 @@ requireAdministrator, hence the separate package). It uses the main crate as a l
   (`Work`) the guard, every 300 ms, maximises the program over the hidden taskbar, removes its
   Minimise and Maximise buttons, and keeps Lab Client underneath, so closing the program shows
   it; dialogs are left alone. Programs open at the start are minimised, not closed. A low-level
-  keyboard hook blocks the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc. It all ends when the
-  teacher closes the practical. Lab Client must never run as administrator: every program it
+  keyboard hook blocks the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc. It all ends by
+  itself when the practical has ended and the server has the work (`Shared::finished`), or when
+  the teacher closes it; a PC whose work could not be collected stays locked until then. Lab Client must never run as administrator: every program it
   starts would be one too.
 - **Exam account** (optional, adds blocking Ctrl+Alt+Del): the startup script asks
   `GET /lab-client/mode` (answered by the PC's address) and, while a locked practical runs, sets

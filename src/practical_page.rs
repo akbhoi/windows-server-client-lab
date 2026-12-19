@@ -401,7 +401,8 @@ fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
                 ui,
                 "Starts by itself on every PC, without a restart. The taskbar is hidden and \
                  the student's program fills the screen with only its Close button; closing \
-                 it shows Lab Client again. It ends when you close this.",
+                 it shows Lab Client again. Students cannot close Lab Client; it goes away by \
+                 itself when the practical or exam ends and the work is collected.",
             );
         }
         ui.horizontal_wrapped(|ui| {
@@ -911,7 +912,8 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
         if def.locked {
             theme::hint(
                 ui,
-                "Full screen: the PCs show only Lab Client and the student's work until you close this.",
+                "Full screen: each PC goes back to the normal desktop by itself once this has ended \
+                 and its work is collected.",
             );
         }
     });

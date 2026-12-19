@@ -220,7 +220,7 @@ impl ClientApp {
         }
     }
 
-    /// The teacher closed the locked practical: the small window again, hidden next to the
+    /// The locked practical is over: the small window again, hidden next to the
     /// clock.
     fn leave_screen(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
@@ -262,7 +262,7 @@ impl ClientApp {
 }
 
 /// True while a practical waits for this student: not checked in yet, or time is up and the
-/// work was not submitted.
+/// work was neither submitted nor collected.
 fn needs_student(state: &Shared) -> bool {
     let Some(activity) = state.activity() else {
         return false;
@@ -272,7 +272,7 @@ fn needs_student(state: &Shared) -> bool {
     }
     match &state.work {
         None => !activity.ended,
-        Some(work) => activity.ended && !work.submitted,
+        Some(work) => activity.ended && !work.submitted && !activity.collected,
     }
 }
 
@@ -1402,12 +1402,23 @@ mod tests {
         }
         assert_eq!(state.phase(false), Phase::Attend, "time is up");
         if let Some(a) = state.reply.as_mut().and_then(|r| r.activity.as_mut()) {
+            a.collected = true;
+        }
+        assert_eq!(state.phase(false), Phase::Off, "ended and collected");
+        assert!(!needs_student(&state), "nothing left to do");
+        assert_eq!(state.phase(true), Phase::Attend, "the exam account stays");
+        if let Some(a) = state.reply.as_mut().and_then(|r| r.activity.as_mut()) {
             a.ended = false;
+            a.collected = false;
             a.url = "https://example.org".into();
         }
         state.work = None;
         assert_eq!(state.phase(false), Phase::Attend, "website closed");
         assert!(!needs_student(&state), "a website needs no check-in");
+        if let Some(a) = state.reply.as_mut().and_then(|r| r.activity.as_mut()) {
+            a.ended = true;
+        }
+        assert_eq!(state.phase(false), Phase::Off, "the website ended");
         state.reply = Some(Reply::default());
         assert_eq!(state.phase(false), Phase::Off, "closed by the teacher");
     }

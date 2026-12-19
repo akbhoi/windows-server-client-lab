@@ -6,7 +6,8 @@
   covers the whole screen on every PC taking part, the taskbar included, in the student's
   normal sign-in. The student's program fills the screen too, without Minimise and Resize (only
   Close), and the bar over the work is gone: closing the program shows Lab Client with the time
-  left and Submit. It ends on every PC when the teacher closes the practical. "Full screen" is
+  left and Submit. Students cannot close Lab Client; each PC goes back to the
+  normal desktop by itself when the practical has ended and its work is collected. "Full screen" is
   now ticked by default.
 - Changed: restarting the PCs is optional. It adds blocking Ctrl+Alt+Del (exam account and
   Keyboard Filter), and only PCs in the exam account restart when the practical is closed.
