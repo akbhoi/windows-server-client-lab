@@ -38,11 +38,6 @@ pub struct LabConfig {
     pub filter_subnets: Vec<String>,
     pub admin_user: String,
     pub student_user: String,
-    /// The locked-mode account (`LAB\exam`): its whole desktop is Lab Client. The startup
-    /// script signs the PC in with it while a locked practical or exam runs. Missing in
-    /// lab.json files from before 2.3.0.
-    #[serde(default = "default_exam_user")]
-    pub exam_user: String,
     pub student_group: String,
     pub student_files: String,
     pub software_root: String,
@@ -61,10 +56,6 @@ pub struct LabConfig {
     /// A section missing here offers 1 to `client_link::MAX_ROLL`.
     #[serde(default)]
     pub class_sizes: BTreeMap<String, u8>,
-}
-
-fn default_exam_user() -> String {
-    "exam".into()
 }
 
 fn yes() -> bool {
@@ -1125,31 +1116,12 @@ mod tests {
             "\"ResetStudentProfile\"",
             "\"PcAddresses\"",
             "\"ServerIsStudentSeat\"",
-            "\"ExamUser\"",
         ] {
             assert!(lab.contains(key), "missing {key}");
         }
-        // Locked mode: the setup and startup scripts read the exam account's name.
-        let setup = SCRIPTS
-            .iter()
-            .find(|(n, _)| *n == "Invoke-LabSetup.ps1")
-            .unwrap()
-            .1;
-        let common = SCRIPTS
-            .iter()
-            .find(|(n, _)| *n == "LabCommon.ps1")
-            .unwrap()
-            .1;
-        assert!(
-            common.contains("Properties['ExamUser']"),
-            "LabCommon.ps1: ExamUser"
-        );
-        assert!(setup.contains("Get-LabExamUser"), "Invoke-LabSetup.ps1");
-        assert!(startup.contains("Get-LabExamUser"), "Invoke-LabStartup.ps1");
-        // An older lab.json without it gets the default account.
-        let old = DEFAULT_LAB_JSON.replacen("\"ExamUser\": \"exam\",", "", 1);
-        let cfg: LabConfig = serde_json::from_str(&old).unwrap();
-        assert_eq!(cfg.exam_user, "exam");
+        // 2.3.0 kept the name of an exam account, which is no longer used: such a file still loads.
+        let old = DEFAULT_LAB_JSON.replacen('{', "{\"ExamUser\": \"exam\",", 1);
+        assert!(serde_json::from_str::<LabConfig>(&old).is_ok());
     }
 
     #[test]

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Changed: a **full-screen** practical or exam needs no restart. When it starts, Lab Client
+  covers the whole screen on every PC taking part, the taskbar included, in the student's
+  normal sign-in. The student's program fills the screen too, without Minimise and Resize (only
+  Close), and the bar over the work is gone: closing the program shows Lab Client with the time
+  left and Submit. Students cannot close Lab Client; each PC goes back to the
+  normal desktop by itself when the practical has ended and its work is collected. "Full screen" is
+  now ticked by default.
+- Changed: **Ctrl+Alt+Del is always blocked** for students (Keyboard Filter; Windows IoT
+  Enterprise, Enterprise and Education, not Pro). Administrators can still use it. Pressing
+  Scroll Lock five times shows the sign-in screen, for the teacher.
+- Removed: the exam account (`LAB\exam`), its setting and policy, and the buttons that restarted
+  the PCs for it. Practicals and exams both run in the student account. Run step 4 (it switches
+  the old account off) and step 8 (it removes the old policy) again.
+
 ## 2.3.0 — 2026-12-19
 
 - New: **locked mode** for practicals and exams ("Full screen" when starting one). After

@@ -14,9 +14,6 @@ use std::collections::BTreeMap;
 pub const PORT: u16 = 8471;
 /// The one path Lab Client posts to.
 pub const REPORT_PATH: &str = "/lab-client/report";
-/// Asked by each PC's startup script before anyone signs in (`GET`): whether a locked
-/// practical or exam is running for it, so the PC signs in as the locked exam account.
-pub const MODE_PATH: &str = "/lab-client/mode";
 /// Largest request body the service reads.
 pub const MAX_BODY: usize = 16 * 1024;
 /// Seconds between two reports of a PC.
@@ -137,7 +134,8 @@ pub struct Activity {
     /// A website practical: Lab Client opens this address in Edge's kiosk mode (one tab, no
     /// address bar) instead of a file, without a check-in. Empty for a file practical.
     pub url: String,
-    /// Locked mode: the PC signs in as the exam account, whose whole screen is Lab Client.
+    /// Full screen: Lab Client and the student's program cover the whole screen until the
+    /// practical has ended and the work is collected.
     pub locked: bool,
 }
 
@@ -145,16 +143,6 @@ impl Activity {
     pub fn is_website(&self) -> bool {
         !self.url.is_empty()
     }
-}
-
-/// The answer to [`MODE_PATH`].
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct ModeReply {
-    /// Sign in as the locked exam account.
-    pub locked: bool,
-    /// The running practical or exam, for the PC's log.
-    pub title: String,
 }
 
 /// Where a student's file comes from in a later class of a practical ([`Activity::round`] > 0).

@@ -3,9 +3,7 @@
 //! submits and when the practical ends. In a later class of a practical (Resume) it copies each
 //! student's last collected file back to the PC they check in at.
 
-use crate::client_link::{
-    self, FileState, ModeReply, Reply, Report, Restore, MAX_BODY, MODE_PATH, PORT, REPORT_PATH,
-};
+use crate::client_link::{self, FileState, Reply, Report, Restore, MAX_BODY, PORT, REPORT_PATH};
 use crate::config::LabConfig;
 use crate::history::History;
 use crate::practical::{self, PracticalDef, PracticalStatus};
@@ -318,21 +316,6 @@ impl Hub {
         self.dirty = true;
         reply.activity = Some(def.activity(now, collected, restore));
         Some(reply)
-    }
-
-    /// The startup script's question for the PC at `from`: sign in as the locked exam
-    /// account? Yes while a locked practical or exam that this PC takes part in is running,
-    /// also after its end, until the teacher closes it. `None`: not a lab PC address.
-    pub fn mode(&self, from: IpAddr) -> Option<ModeReply> {
-        let pc = self.addresses.get(&from)?;
-        let running = self
-            .def
-            .as_ref()
-            .filter(|d| d.locked && d.id == self.status.id && d.takes_part(pc));
-        Some(ModeReply {
-            locked: running.is_some(),
-            title: running.map(|d| d.title.clone()).unwrap_or_default(),
-        })
     }
 
     /// For a check-in in a later class: copy the student's last collected file to the PC, or
@@ -721,16 +704,6 @@ fn answer(mut request: tiny_http::Request, hub: &Arc<Mutex<Hub>>) {
     let Some(from) = request.remote_addr().map(|a| a.ip()) else {
         return respond(request, 400, String::new());
     };
-    if request.method() == &tiny_http::Method::Get && request.url() == MODE_PATH {
-        // None: not a lab PC address.
-        let Some(mode) = lock(hub).mode(from) else {
-            return respond(request, 403, String::new());
-        };
-        return match serde_json::to_string(&mode) {
-            Ok(json) => respond(request, 200, json),
-            Err(e) => respond(request, 500, format!("reply not serialised: {e}")),
-        };
-    }
     if request.method() != &tiny_http::Method::Post || request.url() != REPORT_PATH {
         return respond(request, 404, String::new());
     }
@@ -977,28 +950,6 @@ mod tests {
             .unwrap()
             .activity
             .is_none());
-    }
-
-    #[test]
-    fn locked_mode_is_asked_by_address_until_the_practical_is_closed() {
-        let mut hub = hub();
-        assert!(hub.mode(ip(5)).is_none(), "not a lab PC");
-        assert!(!hub.mode(ip(101)).unwrap().locked, "not a locked practical");
-        let mut def = hub.def.clone().unwrap();
-        def.locked = true;
-        hub.set_def(Some(def), at(10, 41));
-        let mode = hub.mode(ip(101)).unwrap();
-        assert!(mode.locked);
-        assert_eq!(mode.title, "Spreadsheet 3");
-        assert!(
-            !hub.mode(ip(103)).unwrap().locked,
-            "LAB-03 does not take part"
-        );
-        // Still locked after the end time, until the teacher closes it.
-        hub.queue_end_collection(at(11, 31));
-        assert!(hub.mode(ip(101)).unwrap().locked);
-        hub.set_def(None, at(11, 40));
-        assert!(!hub.mode(ip(101)).unwrap().locked);
     }
 
     #[test]

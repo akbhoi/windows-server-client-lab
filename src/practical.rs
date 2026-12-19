@@ -44,8 +44,8 @@ pub struct PracticalDef {
     /// A website practical: the address Lab Client opens in Edge's kiosk mode. No check-in,
     /// no file and nothing to collect. Empty for a file practical.
     pub url: String,
-    /// Locked mode (full screen): PCs taking part sign in as the exam account, whose whole
-    /// screen is Lab Client, until the practical is closed and the PCs restart.
+    /// Full screen: Lab Client and the student's program cover the whole screen on the PCs
+    /// taking part until it has ended and the work is collected.
     pub locked: bool,
 }
 

@@ -1,11 +1,12 @@
 //! What Lab Client does to other windows on the PC, as the signed-in student (no administrator
 //! rights needed): save and close the student's file at time up, bring the work program to the
-//! front, keep the shortcuts that leave the screen away in locked mode, and keep maximised
-//! programs below the locked-mode bar. Windows only; elsewhere every call says so.
+//! front, and keep the shortcuts that leave the screen away in locked mode (the rest of the
+//! lock is in guard.rs). Windows only; elsewhere every call says so.
 //!
-//! None of this has run on a lab PC yet (see docs/KNOWN-ISSUES.md, "Locked mode").
+//! None of this has run on a lab PC yet (see docs/KNOWN-ISSUES.md, "Full screen").
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long to wait for Ctrl+S to change the file before closing the program anyway.
@@ -114,23 +115,30 @@ pub fn focus_window(title_part: &str) -> Result<bool, String> {
     }
 }
 
-/// Locked mode: maximised programs fill the screen below the top `height` pixels (the bar).
-/// Without Explorer nobody else sets the work area.
-pub fn reserve_top(height: i32) -> Result<(), String> {
-    imp::reserve_top(height)
-}
-
-/// Locked mode: swallows the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc for as long as the
-/// program runs. A backup only: Windows drops a hook that is slow to answer, and Ctrl+Alt+Del
-/// never reaches it (Keyboard Filter covers both, see Invoke-LabStartup.ps1).
+/// Locked mode: sets the keyboard hook that swallows the Windows key, Alt+Tab, Alt+Esc and
+/// Ctrl+Esc while [`set_shortcuts_blocked`] is on. Ctrl+Alt+Del never reaches a hook:
+/// Keyboard Filter blocks it for students all the time (Invoke-LabStartup.ps1).
 pub fn block_shortcuts() -> Result<(), String> {
     imp::block_shortcuts()
 }
 
+/// Whether the hook swallows the shortcuts now.
+static BLOCKED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_shortcuts_blocked(on: bool) {
+    BLOCKED.store(on, Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+pub fn title_contains(hwnd: windows_sys::Win32::Foundation::HWND, part: &str) -> bool {
+    imp::title_of(hwnd)
+        .to_lowercase()
+        .contains(&part.to_lowercase())
+}
+
 #[cfg(windows)]
 mod imp {
-    use std::ffi::c_void;
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -139,11 +147,10 @@ mod imp {
     };
     pub use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_RETURN};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, EnumWindows, GetMessageW, GetSystemMetrics, GetWindowTextLengthW,
-        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-        SetForegroundWindow, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, HC_ACTION,
-        KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
-        SPI_SETWORKAREA, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN,
+        CallNextHookEx, EnumWindows, GetMessageW, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow,
+        SetWindowsHookExW, ShowWindow, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SW_RESTORE,
+        WH_KEYBOARD_LL, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN,
     };
 
     pub struct Found {
@@ -154,7 +161,7 @@ mod imp {
     // SAFETY (whole module): every call gets handles that Windows handed out moments before,
     // or null where the API allows it; buffers are sized as the API asks.
 
-    fn title_of(hwnd: HWND) -> String {
+    pub fn title_of(hwnd: HWND) -> String {
         let len = unsafe { GetWindowTextLengthW(hwnd) };
         if len <= 0 {
             return String::new();
@@ -281,32 +288,6 @@ mod imp {
         Ok(())
     }
 
-    pub fn reserve_top(height: i32) -> Result<(), String> {
-        let (width, screen_height) =
-            unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-        let mut area = RECT {
-            left: 0,
-            top: height,
-            right: width,
-            bottom: screen_height,
-        };
-        let ok = unsafe {
-            SystemParametersInfoW(
-                SPI_SETWORKAREA,
-                0,
-                &mut area as *mut RECT as *mut c_void,
-                SPIF_SENDCHANGE,
-            )
-        };
-        if ok == 0 {
-            return Err(format!(
-                "cannot set the work area: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        Ok(())
-    }
-
     fn down(vk: u16) -> bool {
         // The high bit is set while the key is down.
         unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
@@ -314,6 +295,7 @@ mod imp {
 
     unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32
+            && super::BLOCKED.load(super::Ordering::SeqCst)
             && (wparam == WM_KEYDOWN as WPARAM || wparam == WM_SYSKEYDOWN as WPARAM)
         {
             let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
@@ -377,9 +359,6 @@ mod imp {
         Err(ONLY.into())
     }
     pub fn end_process(_pid: u32) -> Result<(), String> {
-        Err(ONLY.into())
-    }
-    pub fn reserve_top(_height: i32) -> Result<(), String> {
         Err(ONLY.into())
     }
     pub fn block_shortcuts() -> Result<(), String> {

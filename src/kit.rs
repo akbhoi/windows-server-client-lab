@@ -655,25 +655,7 @@ pub fn client_button_width(ui: &mut Ui, enabled: bool, label: &str, width: f32) 
     )
 }
 
-/// A button on Lab Client's dark bar, 36 px tall and as wide as its label: green for Submit
-/// (`primary`), dark grey otherwise.
-pub fn client_bar_button(ui: &mut Ui, enabled: bool, label: &str, primary: bool) -> bool {
-    let colors = if primary {
-        (GREEN, Color32::from_rgb(0x16, 0x65, 0x34))
-    } else {
-        (theme::CONSOLE_RAISED, theme::CONSOLE_RAISED_HOVER)
-    };
-    filled_button(
-        ui,
-        enabled,
-        RichText::new(label).font(semibold(text::BODY)),
-        colors,
-        36.0,
-        0.0,
-    )
-}
-
-/// The dark app bar of Lab Client's locked mode (full screen and the bar over the work).
+/// The dark bar at the top of Lab Client's full screen.
 pub const CLIENT_BAR: Color32 = theme::CONSOLE;
 /// Height of that bar, in points.
 pub const CLIENT_BAR_HEIGHT: f32 = 56.0;

@@ -229,6 +229,11 @@ mod imp {
             Ok(WindowHandle(win32.hwnd.get()))
         }
 
+        /// The handle as a number, for other Win32 calls.
+        pub fn raw(self) -> isize {
+            self.0
+        }
+
         pub fn show(self) {
             let hwnd = self.0 as *mut core::ffi::c_void;
             // SAFETY: the handle belongs to this process's main window, which lives as long
