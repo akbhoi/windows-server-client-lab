@@ -228,21 +228,73 @@ pub fn switched(app: &mut LabApp, on: bool) {
     state(app, ActivityKind::Exam).refresh_soon();
 }
 
-/// One zip of a practical's or exam's collected folder, next to it.
-pub fn export_task(folder: &str, kind: crate::client_link::ActivityKind) -> PendingTask {
-    let zip = format!("{}.zip", folder.trim_end_matches('\\'));
+/// Zips a practical's or exam's collected folder: one zip of everything next to it, and one
+/// zip per section in `<folder> - by section`. A student's folder is `<section>-<roll> <name>
+/// (<PC>)` (`Get-LabPracticalWork.ps1`), so it belongs to the section its name starts with,
+/// followed by `-` and the roll number. Each section zip also gets that section's rows of
+/// `Students.csv` when the list is in the folder; folders of no listed section (nobody
+/// checked in, earlier files) go to `Other.zip`.
+pub fn export_task(
+    folder: &str,
+    kind: crate::client_link::ActivityKind,
+    sections: &[String],
+) -> PendingTask {
+    let folder = folder.trim_end_matches('\\');
+    let zip = format!("{folder}.zip");
+    let by_section = format!("{folder} - by section");
+    // Longest first, so "10 A" is tried before a section that is its prefix.
+    let mut sections: Vec<&String> = sections.iter().collect();
+    sections.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let list = sections
+        .iter()
+        .map(|s| ps_quote(s))
+        .collect::<Vec<_>>()
+        .join(", ");
     PendingTask {
         kind: crate::runner::TaskKind::Generic,
         title: format!("Export the {}", kind.noun()),
         body: format!(
             "$source = {source}\n\
              $zip = {zip}\n\
+             $bySection = {by_section}\n\
+             $sections = @({list})\n\
              if (-not (Test-Path -LiteralPath $source)) {{ throw ('Nothing collected yet: {{0}} does not exist.' -f $source) }}\n\
              if (Test-Path -LiteralPath $zip) {{ Remove-Item -LiteralPath $zip -Force }}\n\
              Compress-Archive -Path (Join-Path $source '*') -DestinationPath $zip\n\
-             Write-Output ('Exported to {{0}}' -f $zip)",
+             Write-Output ('Everything: {{0}}' -f $zip)\n\
+             if (Test-Path -LiteralPath $bySection) {{ Remove-Item -LiteralPath $bySection -Recurse -Force }}\n\
+             $null = New-Item -ItemType Directory -Path $bySection\n\
+             $rows = @()\n\
+             $list = Join-Path $source 'Students.csv'\n\
+             if (Test-Path -LiteralPath $list) {{ $rows = @(Import-Csv -LiteralPath $list) }}\n\
+             $left = New-Object System.Collections.ArrayList\n\
+             foreach ($f in @(Get-ChildItem -LiteralPath $source -Directory)) {{ [void]$left.Add($f) }}\n\
+             $groups = New-Object System.Collections.ArrayList\n\
+             foreach ($section in $sections) {{\n\
+             \x20   $prefix = $section + '-'\n\
+             \x20   $mine = @($left | Where-Object {{ $_.Name.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and $_.Name.Substring($prefix.Length) -match '^[0-9]+ ' }})\n\
+             \x20   foreach ($f in $mine) {{ $left.Remove($f) }}\n\
+             \x20   if ($mine.Count -gt 0) {{ [void]$groups.Add(@{{ Name = $section; Folders = $mine; Section = $section }}) }}\n\
+             }}\n\
+             if ($left.Count -gt 0) {{ [void]$groups.Add(@{{ Name = 'Other'; Folders = @($left); Section = '' }}) }}\n\
+             foreach ($g in $groups) {{\n\
+             \x20   $csv = $null\n\
+             \x20   $target = Join-Path $bySection ('{{0}}.zip' -f $g.Name)\n\
+             \x20   $paths = @($g.Folders | ForEach-Object {{ $_.FullName }})\n\
+             \x20   $mineRows = @($rows | Where-Object {{ $_.Section -eq $g.Section }})\n\
+             \x20   if ($g.Section -and $mineRows.Count -gt 0) {{\n\
+             \x20       $csv = Join-Path $bySection ('{{0}} students.csv' -f $g.Name)\n\
+             \x20       $mineRows | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8\n\
+             \x20       $paths += $csv\n\
+             \x20   }}\n\
+             \x20   Compress-Archive -LiteralPath $paths -DestinationPath $target\n\
+             \x20   if ($csv -and (Test-Path -LiteralPath $csv)) {{ Remove-Item -LiteralPath $csv -Force }}\n\
+             \x20   Write-Output ('{{0}}: {{1}} student folder(s) in {{2}}' -f $g.Name, $g.Folders.Count, $target)\n\
+             }}\n\
+             if ($groups.Count -eq 0) {{ Write-Output 'No student folders to export by section.' }}",
             source = ps_quote(folder),
             zip = ps_quote(&zip),
+            by_section = ps_quote(&by_section),
         ),
         env: Vec::new(),
         after: None,
@@ -261,11 +313,18 @@ mod tests {
         let task = export_task(
             r"D:\Exams\2026-27\Practical Exam",
             crate::client_link::ActivityKind::Exam,
+            &["9 A".to_string(), "10 A".to_string(), "1".to_string()],
         );
         assert_eq!(task.title, "Export the exam");
         assert!(task
             .body
             .contains(r"$zip = 'D:\Exams\2026-27\Practical Exam.zip'"));
         assert!(task.body.contains("Compress-Archive"));
+        assert!(task
+            .body
+            .contains(r"$bySection = 'D:\Exams\2026-27\Practical Exam - by section'"));
+        // Longest section first, so a short section never takes a longer one's folders.
+        assert!(task.body.contains("$sections = @('10 A', '9 A', '1')"));
+        assert!(task.body.is_ascii());
     }
 }

@@ -14,6 +14,9 @@ use std::collections::BTreeMap;
 pub const PORT: u16 = 8471;
 /// The one path Lab Client posts to.
 pub const REPORT_PATH: &str = "/lab-client/report";
+/// Asked by each PC's startup script before anyone signs in (`GET`): whether a locked
+/// practical or exam is running for it, so the PC signs in as the locked exam account.
+pub const MODE_PATH: &str = "/lab-client/mode";
 /// Largest request body the service reads.
 pub const MAX_BODY: usize = 16 * 1024;
 /// Seconds between two reports of a PC.
@@ -131,6 +134,27 @@ pub struct Activity {
     /// For this PC's check-in in a later class: whether the student's work from an earlier
     /// class is being copied back to the PC.
     pub restore: Restore,
+    /// A website practical: Lab Client opens this address in Edge's kiosk mode (one tab, no
+    /// address bar) instead of a file, without a check-in. Empty for a file practical.
+    pub url: String,
+    /// Locked mode: the PC signs in as the exam account, whose whole screen is Lab Client.
+    pub locked: bool,
+}
+
+impl Activity {
+    pub fn is_website(&self) -> bool {
+        !self.url.is_empty()
+    }
+}
+
+/// The answer to [`MODE_PATH`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ModeReply {
+    /// Sign in as the locked exam account.
+    pub locked: bool,
+    /// The running practical or exam, for the PC's log.
+    pub title: String,
 }
 
 /// Where a student's file comes from in a later class of a practical ([`Activity::round`] > 0).
@@ -210,6 +234,44 @@ pub fn is_extension(text: &str) -> bool {
     EXTENSIONS.contains(&text)
 }
 
+/// Longest web address a website practical may have.
+pub const MAX_URL: usize = 2000;
+
+/// A web address for a website practical: `http://` or `https://`, a host name, and only
+/// printable ASCII without spaces, quotes or angle brackets (it goes on Edge's command line).
+pub fn is_web_address(text: &str) -> bool {
+    let rest = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    // No user name before the host ("user@host"): only a host name or address and a port.
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    text.len() <= MAX_URL
+        && !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+        && host.chars().any(|c| c.is_ascii_alphabetic() || c == '.')
+        && text
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`'))
+}
+
+/// The host name of a web address (no port), lower case: `www.example.org`.
+pub fn web_host(url: &str) -> Option<String> {
+    if !is_web_address(url) {
+        return None;
+    }
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let name = host.split(':').next()?;
+    Some(name.to_ascii_lowercase())
+}
+
 /// The student's file name: "Spreadsheet 3_9 A_23_ASHA VERMA.ods". Only characters that are
 /// valid in Windows file names: the title is tidied the same way as a name.
 pub fn work_file_name(activity: &Activity, check_in: &CheckIn) -> String {
@@ -256,6 +318,24 @@ mod tests {
         // Names in other scripts are kept (they have no capitals).
         assert_eq!(tidy_name("राम  कुमार"), Some("राम कुमार".into()));
         assert_eq!(tidy_name("x/../y"), None);
+    }
+
+    #[test]
+    fn web_addresses_are_checked() {
+        assert!(is_web_address("https://forms.example.org/quiz?id=7#top"));
+        assert!(is_web_address("http://192.168.10.10:8080/test"));
+        assert!(!is_web_address("ftp://example.org"));
+        assert!(!is_web_address("https://"));
+        assert!(!is_web_address("https://exa mple.org"));
+        assert!(!is_web_address("https://example.org/\"x"));
+        assert!(!is_web_address("https://user@example.org/"));
+        assert!(!is_web_address("https://example.org/ --kiosk"));
+        assert!(!is_web_address("example.org"));
+        assert_eq!(
+            web_host("https://Forms.Example.org:443/q").as_deref(),
+            Some("forms.example.org")
+        );
+        assert_eq!(web_host("nothing"), None);
     }
 
     #[test]
