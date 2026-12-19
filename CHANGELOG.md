@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.4.0 — 2026-12-19
 
 - Changed: a **full-screen** practical or exam needs no restart. When it starts, Lab Client
   covers the whole screen on every PC taking part, the taskbar included, in the student's
