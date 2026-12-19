@@ -13,10 +13,6 @@
 //!
 //! A locked practical fills the screen in the student's normal session, without a restart
 //! (guard.rs).
-//!
-//! Locked mode (`--kiosk`): the exam account's whole desktop. Lab Client then fills the screen,
-//! shrinks to a bar at the top while the student works, and is started again by a small
-//! watchdog process if it ever closes.
 
 mod guard;
 mod ui;
@@ -40,24 +36,18 @@ const LOCAL_FILE: &str = "checkin.json";
 /// Where files left from an earlier class go at a new check-in (the server collects them).
 const EARLIER_DIR: &str = "Earlier";
 
-/// Command line: `lab-client.exe --server SERVER01 --files C:\StudentFiles [--port 8471]
-/// [--kiosk]`.
+/// Command line: `lab-client.exe --server SERVER01 --files C:\StudentFiles [--port 8471]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Args {
     pub server: String,
     pub files: PathBuf,
     pub port: u16,
-    /// Locked mode: Lab Client is the exam account's desktop (its shell).
-    pub kiosk: bool,
-    /// Set by the watchdog for the process that shows the window (`--kiosk-window`).
-    pub kiosk_window: bool,
 }
 
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut server = None;
     let mut files = None;
     let mut port = PORT;
-    let (mut kiosk, mut kiosk_window) = (false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -69,8 +59,6 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Strin
                     .parse()
                     .map_err(|_| "--port needs a number".to_string())?;
             }
-            "--kiosk" => kiosk = true,
-            "--kiosk-window" => (kiosk, kiosk_window) = (true, true),
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -86,8 +74,6 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Strin
         server,
         files: files.unwrap_or_else(|| PathBuf::from(r"C:\StudentFiles")),
         port,
-        kiosk,
-        kiosk_window,
     })
 }
 
@@ -267,11 +253,11 @@ impl Shared {
     }
 
     /// Locked from the start of a locked practical until it has ended and the work is
-    /// collected. `always`: the exam account's session, which has no desktop to go back to.
-    pub fn phase(&self, always: bool) -> Phase {
-        let locked = |a: &&Activity| always || (a.locked && !self.finished(a));
+    /// collected.
+    pub fn phase(&self) -> Phase {
+        let locked = |a: &&Activity| a.locked && !self.finished(a);
         let Some(activity) = self.activity().filter(locked) else {
-            return if always { Phase::Attend } else { Phase::Off };
+            return Phase::Off;
         };
         let working = if activity.ended || self.closing {
             false
@@ -394,7 +380,6 @@ fn build_report(shared: &mut Shared, files: &Path) -> Report {
         saved_at,
         submitted,
         round: shared.work.as_ref().map_or(0, |w| w.round),
-        exam_account: false,
     }
 }
 
@@ -493,8 +478,7 @@ fn finish_waiting(args: &Args, activity: &Activity, work: &mut LocalWork) -> Res
 
 /// Sends one report and takes the answer.
 fn report_once(agent: &ureq::Agent, args: &Args, shared: &SharedState) -> Result<(), String> {
-    let mut report = build_report(&mut lock(shared), &args.files);
-    report.exam_account = args.kiosk_window;
+    let report = build_report(&mut lock(shared), &args.files);
     let body = serde_json::to_string(&report).map_err(|e| e.to_string())?;
     let url = format!("http://{}:{}{REPORT_PATH}", args.server, args.port);
     let mut response = agent
@@ -970,44 +954,9 @@ fn open_with(program: &str, _path: &Path) -> Result<(), String> {
     Err(format!("{program}: only on Windows"))
 }
 
-/// Locked mode: Lab Client is the account's desktop, so if its window ever closed the student
-/// would face a black screen. This process only starts the window process (`--kiosk-window`)
-/// and starts it again when it exits.
-fn watchdog() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find myself: {e}"))?;
-    let mut child_args: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|a| a != "--kiosk")
-        .collect();
-    child_args.push("--kiosk-window".into());
-    let mut quick_exits = 0u32;
-    loop {
-        let started = std::time::Instant::now();
-        let status = std::process::Command::new(&exe)
-            .args(&child_args)
-            .status()
-            .map_err(|e| format!("cannot start the window: {e}"));
-        if let Err(e) = &status {
-            eprintln!("Lab Client watchdog: {e}");
-        }
-        // A window that keeps closing at once (another copy is running, a broken install):
-        // wait longer between tries instead of spinning.
-        if started.elapsed() < Duration::from_secs(10) {
-            quick_exits += 1;
-        } else {
-            quick_exits = 0;
-        }
-        let pause = if quick_exits >= 3 { 30 } else { 1 };
-        std::thread::sleep(Duration::from_secs(pause));
-    }
-}
-
 /// Starts Lab Client: one per signed-in user, window hidden until it is needed.
 pub fn run() -> Result<(), String> {
     let args = parse_args(std::env::args().skip(1))?;
-    if args.kiosk && !args.kiosk_window {
-        return watchdog();
-    }
     let _instance = match lab_manager::tray::claim(APP) {
         Ok(Some(instance)) => Some(instance),
         Ok(None) => return Ok(()),
@@ -1057,8 +1006,6 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
-            kiosk: false,
-            kiosk_window: false,
         };
         let a = activity("2026-12-15_104000_Sheet-3");
         assert!(check_in(&args, &a, "9 A", 23, "d'souza").is_err());
@@ -1093,8 +1040,6 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
-            kiosk: false,
-            kiosk_window: false,
         };
         for (ext, magic) in [
             ("accdb", &b"\0\x01\0\0Standard ACE DB"[..]),
@@ -1140,8 +1085,6 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
-            kiosk: false,
-            kiosk_window: false,
         };
         let mut a = activity("2026-12-15_090000_Practical-Exam");
         a.kind = ActivityKind::Exam;
@@ -1170,8 +1113,6 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
-            kiosk: false,
-            kiosk_window: false,
         };
         let mut shared = Shared::default();
         let a = activity("2026-12-15_104000_Sheet-3");
@@ -1206,8 +1147,6 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
-            kiosk: false,
-            kiosk_window: false,
         };
         let first = activity("2026-12-15_104000_Sheet-3");
         let day1 = check_in(&args, &first, "9 A", 23, "asha verma").unwrap();
@@ -1274,8 +1213,6 @@ mod tests {
             server: "SERVER01".into(),
             files: PathBuf::from("x"),
             port: PORT,
-            kiosk: false,
-            kiosk_window: false,
         };
         let mut a = activity("p");
         a.start_file = r"..\secret".into();

@@ -199,26 +199,32 @@ function Invoke-Accounts {
     Set-LabTeacherGroup -UsersOu $usersOu
 
     $studentPw = ConvertTo-SecureString (Get-RequiredSecret 'LAB_STUDENT_PASSWORD') -AsPlainText -Force
-    # The student account and the locked-mode account (ExamUser, whose desktop is only Lab
-    # Client) share the student password, so automatic sign-in works with either.
-    foreach ($student in @([string]$Lab.StudentUser, (Get-LabExamUser -Lab $Lab))) {
-        # The account joins the group before the password is set, so the group's relaxed password
-        # policy (Set-LabStudentPasswordPolicy) already applies to it: a new account is made
-        # disabled and without a password, then gets both.
-        $isNew = (@(Get-ADUser -Filter ('SamAccountName -eq "{0}"' -f $student)).Count -eq 0)
-        if ($isNew) {
-            New-ADUser -Name $student -SamAccountName $student -UserPrincipalName ('{0}@{1}' -f $student, $upnSuffix) -Path $usersOu `
-                -Enabled $false -PasswordNeverExpires $true -CannotChangePassword $true
-        }
-        Add-ADGroupMember -Identity $group -Members $student
-        Set-ADAccountPassword -Identity $student -NewPassword $studentPw -Reset
-        if ($isNew) {
-            Enable-ADAccount -Identity $student
-            Write-Host ('Account {0} created.' -f $student)
-        }
-        else {
-            Write-Host ('Account {0} exists - password updated (run the Group Policy step again so automatic sign-in uses it).' -f $student)
-        }
+    $student = [string]$Lab.StudentUser
+    # The account joins the group before the password is set, so the group's relaxed password
+    # policy (Set-LabStudentPasswordPolicy) already applies to it: a new account is made
+    # disabled and without a password, then gets both.
+    $isNew = (@(Get-ADUser -Filter ('SamAccountName -eq "{0}"' -f $student)).Count -eq 0)
+    if ($isNew) {
+        New-ADUser -Name $student -SamAccountName $student -UserPrincipalName ('{0}@{1}' -f $student, $upnSuffix) -Path $usersOu `
+            -Enabled $false -PasswordNeverExpires $true -CannotChangePassword $true
+    }
+    Add-ADGroupMember -Identity $group -Members $student
+    Set-ADAccountPassword -Identity $student -NewPassword $studentPw -Reset
+    if ($isNew) {
+        Enable-ADAccount -Identity $student
+        Write-Host ('Account {0} created.' -f $student)
+    }
+    else {
+        Write-Host ('Account {0} exists - password updated (run the Group Policy step again so automatic sign-in uses it).' -f $student)
+    }
+    # Lab Manager 2.3.0 made a separate exam account with the student password. Full screen works in
+    # the student account now, so the old one is switched off (not deleted).
+    $oldExam = 'exam'
+    if ($Lab.PSObject.Properties['ExamUser'] -and [string]$Lab.ExamUser) { $oldExam = [string]$Lab.ExamUser }
+    $old = @(Get-ADUser -Filter ('SamAccountName -eq "{0}"' -f $oldExam) -SearchBase $usersOu | Where-Object Enabled)
+    if ($oldExam -ne $student -and $oldExam -ne $admin -and $old.Count -eq 1) {
+        Disable-ADAccount -Identity $old[0]
+        Write-Host ('Account {0} switched off: it is no longer used. You can delete it.' -f $oldExam)
     }
     Write-Host ('Accounts ready. From now on sign in to the server as {0}\{1}.' -f $netbiosName, $admin)
 }
@@ -795,6 +801,13 @@ function Invoke-GroupPolicy {
     Set-LabPolicy $r $system 'DisableChangePassword' DWord 1
     # No Task Manager: students cannot end Lab Client (or the exam tools) that way.
     Set-LabPolicy $r $system 'DisableTaskMgr' DWord 1
+    # Shift five times, Num Lock held, Shift held: no accessibility pop-ups over a practical or exam.
+    # These are the user's own settings, so they go in as Preferences.
+    $access = 'HKCU\Control Panel\Accessibility'
+    Set-LabPreference $r User "$access\StickyKeys" 'Flags' String '506'
+    Set-LabPreference $r User "$access\ToggleKeys" 'Flags' String '58'
+    Set-LabPreference $r User "$access\Keyboard Response" 'Flags' String '122'
+    Set-LabPreference $r User "$access\HighContrast" 'Flags' String '4218'
     Set-LabPolicy $r 'HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop' 'ScreenSaverIsSecure' String '0'
     Set-LabPolicy $r $explorer 'HideSCANetwork' DWord 1   # no network icon: students cannot pick a Wi-Fi network
     Set-LabPolicy $r 'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop' 'NoChangingWallPaper' DWord 1
@@ -878,29 +891,11 @@ function Invoke-GroupPolicy {
     $null = Set-GPPermission -Guid $r.Id -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel GpoRead -Replace
     Write-Host 'Lab - Student Restrictions: done (applies to the student group only).'
 
-    # --- Lab - Locked Mode ------------------------------------------------------------
-    # Applies only to the locked-mode account (ExamUser). The startup script signs a PC in with
-    # it while a locked practical or exam runs (it asks the Lab Manager service). Its desktop is
-    # Lab Client alone (Custom User Interface), and as a member of the student group it also gets
-    # Lab - Student Restrictions and AppLocker. Keyboard Filter (startup script) blocks the keys.
-    $examUser = Get-LabExamUser -Lab $Lab
-    $k = Get-LabGpo -Name 'Lab - Locked Mode' -LinkTargets @($labOu)
-    $files = ([string]$Lab.StudentFiles).TrimEnd('\')
-    $shell = '"C:\Program Files\Lab Client\lab-client.exe" --kiosk --server {0} --files "{1}"' -f $Lab.ServerName, $files
-    Set-LabPolicy $k $system 'Shell' String $shell
-    Set-LabPolicy $k $explorer 'NoLogoff' DWord 1
-    Set-LabPolicy $k $explorer 'NoClose' DWord 1
-    # Shift five times, Num Lock held, Shift held: no accessibility pop-ups that
-    # could open Settings. These are the user's own settings, so they go in as Preferences.
-    $access = 'HKCU\Control Panel\Accessibility'
-    Set-LabPreference $k User "$access\StickyKeys" 'Flags' String '506'
-    Set-LabPreference $k User "$access\ToggleKeys" 'Flags' String '58'
-    Set-LabPreference $k User "$access\Keyboard Response" 'Flags' String '122'
-    Set-LabPreference $k User "$access\HighContrast" 'Flags' String '4218'
-    $null = Set-GPPermission -Guid $k.Id -TargetName $examUser -TargetType User -PermissionLevel GpoApply
-    $null = Set-GPPermission -Guid $k.Id -TargetName 'Domain Computers' -TargetType Group -PermissionLevel GpoRead
-    $null = Set-GPPermission -Guid $k.Id -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel GpoRead -Replace
-    Write-Host ('Lab - Locked Mode: done (applies to {0} only).' -f $examUser)
+    # Lab Manager 2.3.0 made a policy for a separate exam account, which is no longer used.
+    foreach ($old in @(Get-GPO -All | Where-Object DisplayName -eq 'Lab - Locked Mode')) {
+        Remove-GPO -Guid $old.Id
+        Write-Host 'Lab - Locked Mode: removed (no longer used).'
+    }
 
     # --- Lab - AppLocker -------------------------------------------------------------
     $a = Get-LabGpo -Name 'Lab - AppLocker' -LinkTargets @($labOu)

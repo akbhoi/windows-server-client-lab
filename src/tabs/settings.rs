@@ -175,7 +175,6 @@ fn settings_pcs_card(app: &mut LabApp, ui: &mut Ui) {
             settings_row(ui, "Filtered PC address ranges", &mut t.filter_subnets);
             settings_row(ui, "Admin account", &mut c.admin_user);
             settings_row(ui, "Student account", &mut c.student_user);
-            settings_row(ui, "Locked-mode account", &mut c.exam_user);
             settings_row(ui, "Student group", &mut c.student_group);
             ui.label("");
             ui.checkbox(
@@ -632,16 +631,10 @@ fn check_network_and_names(c: &LabConfig, problems: &mut Vec<String>) {
     for (label, name) in [
         ("Admin account", &c.admin_user),
         ("Student account", &c.student_user),
-        ("Locked-mode account", &c.exam_user),
     ] {
         if !validate::is_simple_name(name, 20) {
             problems.push(format!("{label}: letters, digits and hyphens only"));
         }
-    }
-    if c.exam_user.eq_ignore_ascii_case(&c.student_user)
-        || c.exam_user.eq_ignore_ascii_case(&c.admin_user)
-    {
-        problems.push("Locked-mode account must differ from the admin and student accounts".into());
     }
     if c.adguard_ip == c.server_ip || c.adguard_ip == c.gateway {
         problems.push("AdGuard address must differ from the server and router addresses".into());

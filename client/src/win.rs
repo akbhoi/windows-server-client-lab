@@ -3,7 +3,7 @@
 //! front, and keep the shortcuts that leave the screen away in locked mode (the rest of the
 //! lock is in guard.rs). Windows only; elsewhere every call says so.
 //!
-//! None of this has run on a lab PC yet (see docs/KNOWN-ISSUES.md, "Locked mode").
+//! None of this has run on a lab PC yet (see docs/KNOWN-ISSUES.md, "Full screen").
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -116,8 +116,8 @@ pub fn focus_window(title_part: &str) -> Result<bool, String> {
 }
 
 /// Locked mode: sets the keyboard hook that swallows the Windows key, Alt+Tab, Alt+Esc and
-/// Ctrl+Esc while [`set_shortcuts_blocked`] is on. Ctrl+Alt+Del never reaches a hook; only
-/// Keyboard Filter blocks it (PCs restarted into the exam account, Invoke-LabStartup.ps1).
+/// Ctrl+Esc while [`set_shortcuts_blocked`] is on. Ctrl+Alt+Del never reaches a hook:
+/// Keyboard Filter blocks it for students all the time (Invoke-LabStartup.ps1).
 pub fn block_shortcuts() -> Result<(), String> {
     imp::block_shortcuts()
 }

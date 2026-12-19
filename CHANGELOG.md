@@ -9,10 +9,12 @@
   left and Submit. Students cannot close Lab Client; each PC goes back to the
   normal desktop by itself when the practical has ended and its work is collected. "Full screen" is
   now ticked by default.
-- Changed: restarting the PCs is optional. It adds blocking Ctrl+Alt+Del (exam account and
-  Keyboard Filter), and only PCs in the exam account restart when the practical is closed.
-- Fixed: a PC started during a locked practical stays with the student account when the exam
-  account does not exist yet (step 4 not run again), instead of stopping at the sign-in screen.
+- Changed: **Ctrl+Alt+Del is always blocked** for students (Keyboard Filter; Windows IoT
+  Enterprise, Enterprise and Education, not Pro). Administrators can still use it. Pressing
+  Scroll Lock five times shows the sign-in screen, for the teacher.
+- Removed: the exam account (`LAB\exam`), its setting and policy, and the buttons that restarted
+  the PCs for it. Practicals and exams both run in the student account. Run step 4 (it switches
+  the old account off) and step 8 (it removes the old policy) again.
 
 ## 2.3.0 — 2026-12-19
 

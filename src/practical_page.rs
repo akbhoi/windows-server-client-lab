@@ -41,7 +41,7 @@ pub struct PracticalPage {
     extension: String,
     /// The website's address, for [`Source::Website`].
     url: String,
-    /// Locked mode (full screen).
+    /// Full screen ([`PracticalDef::locked`]).
     locked: bool,
     start_path: String,
     /// "Only these" PCs is chosen (otherwise all lab PCs).
@@ -685,37 +685,6 @@ fn website_seat_view(seat: Option<&Seat>, now: NaiveDateTime) -> (PcState, Strin
     }
 }
 
-/// Asks to restart the PCs taking part into the exam account, where Keyboard Filter also
-/// blocks Ctrl+Alt+Del.
-fn ask_restart(app: &mut LabApp, pcs: &[String], kind: ActivityKind) {
-    let task = restart_task(app, pcs);
-    let body = format!(
-        "Every PC taking part restarts now and signs in as the exam account, where \
-         Ctrl+Alt+Del is blocked too. Programs are closed without asking, so unsaved work is \
-         lost. The full screen itself does not need this. These PCs restart once more when you \
-         close the {}.",
-        kind.noun()
-    );
-    app.ask(
-        "Restart the PCs to block Ctrl+Alt+Del too?",
-        &format!("Restart {} PCs", pcs.len()),
-        &body,
-        None,
-        task,
-    );
-}
-
-/// The PCs signed in as the exam account: only a restart brings their normal desktop back.
-fn in_exam_account(status: &PracticalStatus) -> Vec<String> {
-    let seats = status.seats.iter().filter(|(_, seat)| seat.exam_account);
-    seats.map(|(pc, _)| pc.clone()).collect()
-}
-
-fn restart_task(app: &LabApp, pcs: &[String]) -> crate::PendingTask {
-    let args = format!("-Action Restart {}", crate::tabs::names_arg(pcs));
-    app.script_task("Restart PCs", "Invoke-LabPcAction.ps1", args.trim_end())
-}
-
 fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
     let kind = def.kind;
     let noun = kind.noun();
@@ -828,19 +797,6 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
         ui.horizontal_wrapped(|ui| {
             if !over && theme::danger_button(ui, true, &format!("End the {noun} now")) {
                 state(app, kind).confirm = Some(Confirm::End);
-            }
-            if def.locked
-                && !over
-                && theme::button_with_tip(
-                    ui,
-                    true,
-                    "Restart PCs to block Ctrl+Alt+Del too",
-                    "Not needed for the full screen. Restarted PCs sign in as the exam \
-                     account, where Windows can also block Ctrl+Alt+Del (not on Windows 11 \
-                     Pro). Unsaved work on them is lost.",
-                )
-            {
-                ask_restart(app, &pcs, def.kind);
             }
             if over && !website && theme::button(ui, true, "Collect again") {
                 let mut def = def.clone();
@@ -1101,11 +1057,6 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         state(app, kind).confirm = None;
         return;
     };
-    let restarting = if state(app, kind).status.id == def.id {
-        in_exam_account(&state(app, kind).status)
-    } else {
-        Vec::new()
-    };
     let (title, action, body) = match confirm {
         Confirm::End if def.is_website() => (
             format!("End the {noun} now?"),
@@ -1124,28 +1075,15 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         ),
         Confirm::Close => (
             format!("Close this {noun}?"),
-            if !restarting.is_empty() {
-                format!("Close and restart {} PCs", restarting.len())
-            } else {
-                format!("Close the {noun}")
-            },
+            format!("Close the {noun}"),
             format!(
                 "The collected work stays on the server. Lab Client deletes the {noun} folder on \
-                 the PCs, also on PCs whose work was not collected yet.{}{}",
+                 the PCs, also on PCs whose work was not collected yet.{}",
                 if kind == ActivityKind::Practical {
                     " You can resume it later from Past practicals."
                 } else {
                     ""
                 },
-                if restarting.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " These PCs were started during the {noun} and restart now to get the \
-                         normal desktop back; programs still open are closed without asking: {}.",
-                        restarting.join(", ")
-                    )
-                }
             ),
         ),
     };
@@ -1161,8 +1099,6 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     match result {
         Some(kit::DialogResult::Confirm) => {
             state(app, kind).confirm = None;
-            let unlock =
-                (confirm == Confirm::Close && !restarting.is_empty()).then(|| restarting.clone());
             let outcome = match confirm {
                 Confirm::End => {
                     let mut def = def;
@@ -1177,11 +1113,6 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
                 Ok(new_def) => {
                     state(app, kind).running = new_def;
                     state(app, kind).refreshed = None;
-                    if let Some(pcs) = unlock {
-                        // The dialog was the confirmation: no second question.
-                        let task = restart_task(app, &pcs);
-                        app.start(task);
-                    }
                 }
                 Err(e) => state(app, kind).error = Some(e),
             }

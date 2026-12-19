@@ -52,13 +52,11 @@ impl Closing {
     }
 }
 
-/// Starts the guard. `always`: the exam account's session, locked also when nothing runs.
-/// `changed` is called when the window must be drawn again.
+/// Starts the guard. `changed` is called when the window must be drawn again.
 pub fn spawn(
     shared: SharedState,
     files: std::path::PathBuf,
     ours: WindowHandle,
-    always: bool,
     changed: impl Fn() + Send + 'static,
 ) {
     std::thread::spawn(move || {
@@ -68,7 +66,7 @@ pub fn spawn(
         loop {
             let (phase, keep) = {
                 let state = lock(&shared);
-                (state.phase(always), state.keep())
+                (state.phase(), state.keep())
             };
             if phase != was {
                 closing = Closing::default();

@@ -32,15 +32,6 @@ function Get-LabPcIp {
     return [string]$Lab.NetworkPrefix + ([int]$Lab.PcIpOffset + $Number)
 }
 
-function Get-LabExamUser {
-    # The locked-mode account (ExamUser): its whole desktop is Lab Client. lab.json files from
-    # before Lab Manager 2.3.0 do not have the setting: the app's default is used.
-    param([Parameter(Mandatory)]$Lab)
-    $setting = $Lab.PSObject.Properties['ExamUser']
-    if ($setting -and ([string]$setting.Value).Trim()) { return ([string]$setting.Value).Trim() }
-    return 'exam'
-}
-
 function Test-LabServerSeat {
     # True when students may also use the server as a seat (ServerIsStudentSeat). lab.json files
     # from before Lab Manager 1.5.0 do not have the setting: the server was always a seat then.

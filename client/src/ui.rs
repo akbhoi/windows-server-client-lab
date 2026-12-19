@@ -8,8 +8,7 @@
 //!
 //! A locked practical: the window covers the whole screen, the taskbar included, for as long as
 //! it runs. The student's program opens over it, full screen (guard.rs); closing the program
-//! shows Lab Client again. No restart is needed. In the exam account's session
-//! (`--kiosk-window`) it is like this all the time, and there is no icon (no Explorer).
+//! shows Lab Client again. No restart is needed.
 
 use crate::{
     check_in, guard, lock, open_work, reopen_website, spawn_reporter, submit_now, win, Args,
@@ -79,7 +78,6 @@ impl ClientApp {
     fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
         theme::install(&cc.egui_ctx);
         let shared = SharedState::default();
-        let kiosk = args.kiosk_window;
         let hwnd = match WindowHandle::of(cc) {
             Ok(h) => Some(h),
             Err(e) => {
@@ -90,28 +88,21 @@ impl ClientApp {
                 None
             }
         };
-        let tray = if kiosk {
-            // No Explorer, so no notification area: the window is always there instead.
-            None
-        } else {
-            let tray = hwnd.and_then(|h| match tray::Tray::new(h, cc.egui_ctx.clone(), &shared) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    eprintln!("Lab Client: {e}");
-                    None
-                }
-            });
-            if let Some(h) = hwnd {
-                if let Err(e) = lab_manager::tray::show_on_second_start(APP, h, cc.egui_ctx.clone())
-                {
-                    eprintln!("Lab Client: {e}");
-                }
+        let tray = hwnd.and_then(|h| match tray::Tray::new(h, cc.egui_ctx.clone(), &shared) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                eprintln!("Lab Client: {e}");
+                None
             }
-            tray
-        };
+        });
+        if let Some(h) = hwnd {
+            if let Err(e) = lab_manager::tray::show_on_second_start(APP, h, cc.egui_ctx.clone()) {
+                eprintln!("Lab Client: {e}");
+            }
+        }
         if let Some(h) = hwnd {
             let ctx = cc.egui_ctx.clone();
-            guard::spawn(shared.clone(), args.files.clone(), h, kiosk, move || {
+            guard::spawn(shared.clone(), args.files.clone(), h, move || {
                 ctx.request_repaint()
             });
         }
@@ -136,7 +127,7 @@ impl ClientApp {
             frames: 0,
             keep_visible: false,
             on_top: false,
-            phase: if kiosk { Phase::Attend } else { Phase::Off },
+            phase: Phase::Off,
             applied: None,
         }
     }
@@ -151,7 +142,7 @@ impl ClientApp {
     /// Hides instead of closing, hides after the first frames, and keeps the window on top
     /// while it waits for the student (check-in, or time is up).
     fn handle_window(&mut self, ctx: &egui::Context) {
-        let phase = lock(&self.shared).phase(self.args.kiosk_window);
+        let phase = lock(&self.shared).phase();
         self.phase = phase;
         if phase != Phase::Off {
             self.cover_screen(ctx, phase);
@@ -497,7 +488,7 @@ impl ClientApp {
 
     /// Locked, the whole screen: the dark bar and the page in the middle.
     fn full_ui(&mut self, ui: &mut Ui, view: &View) {
-        egui::Panel::top("kiosk-bar")
+        egui::Panel::top("client-bar")
             .exact_size(kit::CLIENT_BAR_HEIGHT)
             .resizable(false)
             .frame(
@@ -505,7 +496,7 @@ impl ClientApp {
                     .fill(kit::CLIENT_BAR)
                     .inner_margin(egui::Margin::symmetric(20, 0)),
             )
-            .show(ui, |ui| kiosk_bar(ui, view));
+            .show(ui, |ui| client_bar(ui, view));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::PAPER))
             .show(ui, |ui| {
@@ -540,7 +531,7 @@ impl ClientApp {
 }
 
 /// The dark bar: logo, practical, who, the connection and the time left.
-fn kiosk_bar(ui: &mut Ui, view: &View) {
+fn client_bar(ui: &mut Ui, view: &View) {
     ui.horizontal_centered(|ui| {
         kit::client_logo(ui, 28.0);
         ui.add_space(space::S);
@@ -658,14 +649,11 @@ impl ClientApp {
         }
         let Some(activity) = view.activity.clone() else {
             heading(ui, "Nothing to do now");
-            let text_ = if self.args.kiosk_window {
-                "No practical or exam is running for this computer. Your teacher restarts it \
-                 to bring the normal desktop back."
-            } else {
+            body(
+                ui,
                 "No practical or exam is running for this computer. This window opens by itself \
-                 when your teacher starts one."
-            };
-            body(ui, text_);
+                 when your teacher starts one.",
+            );
             return;
         };
         if activity.is_website() {
@@ -1155,16 +1143,8 @@ pub fn run(args: Args) -> Result<(), String> {
         .with_close_button(false)
         .with_minimize_button(false)
         .with_maximize_button(false)
-        .with_taskbar(false);
-    let builder = if args.kiosk_window {
-        // Sized to the screen on the first frames, once the screen's size is known.
-        builder
-            .with_position([0.0, 0.0])
-            .with_inner_size([1280.0, 800.0])
-            .with_always_on_top()
-    } else {
-        builder.with_inner_size(WINDOW_SIZE)
-    };
+        .with_taskbar(false)
+        .with_inner_size(WINDOW_SIZE);
     let options = eframe::NativeOptions {
         viewport: builder,
         renderer: eframe::Renderer::Wgpu,
@@ -1359,8 +1339,7 @@ mod tests {
     #[test]
     fn a_locked_practical_covers_the_screen_without_a_restart() {
         let mut state = Shared::default();
-        assert_eq!(state.phase(false), Phase::Off, "nothing running");
-        assert_eq!(state.phase(true), Phase::Attend, "the exam account");
+        assert_eq!(state.phase(), Phase::Off, "nothing running");
         let reply = |locked| Reply {
             activity: Some(Activity {
                 id: "p".into(),
@@ -1370,9 +1349,9 @@ mod tests {
             ..Reply::default()
         };
         state.reply = Some(reply(false));
-        assert_eq!(state.phase(false), Phase::Off, "not a full-screen one");
+        assert_eq!(state.phase(), Phase::Off, "not a full-screen one");
         state.reply = Some(reply(true));
-        assert_eq!(state.phase(false), Phase::Attend, "check-in");
+        assert_eq!(state.phase(), Phase::Attend, "check-in");
         state.work = Some(LocalWork {
             kind: ActivityKind::Practical,
             check_in: CheckIn {
@@ -1388,38 +1367,37 @@ mod tests {
             waiting: false,
         });
         state.file_state = FileState::Saved;
-        assert_eq!(state.phase(false), Phase::Attend, "file closed");
+        assert_eq!(state.phase(), Phase::Attend, "file closed");
         state.opening_since = Some(Instant::now());
-        assert_eq!(state.phase(false), Phase::Work, "program starting");
+        assert_eq!(state.phase(), Phase::Work, "program starting");
         state.opening_since = None;
         state.file_state = FileState::Open;
-        assert_eq!(state.phase(false), Phase::Work, "working");
+        assert_eq!(state.phase(), Phase::Work, "working");
         state.closing = true;
-        assert_eq!(state.phase(false), Phase::Attend, "saving at the end");
+        assert_eq!(state.phase(), Phase::Attend, "saving at the end");
         state.closing = false;
         if let Some(a) = state.reply.as_mut().and_then(|r| r.activity.as_mut()) {
             a.ended = true;
         }
-        assert_eq!(state.phase(false), Phase::Attend, "time is up");
+        assert_eq!(state.phase(), Phase::Attend, "time is up");
         if let Some(a) = state.reply.as_mut().and_then(|r| r.activity.as_mut()) {
             a.collected = true;
         }
-        assert_eq!(state.phase(false), Phase::Off, "ended and collected");
+        assert_eq!(state.phase(), Phase::Off, "ended and collected");
         assert!(!needs_student(&state), "nothing left to do");
-        assert_eq!(state.phase(true), Phase::Attend, "the exam account stays");
         if let Some(a) = state.reply.as_mut().and_then(|r| r.activity.as_mut()) {
             a.ended = false;
             a.collected = false;
             a.url = "https://example.org".into();
         }
         state.work = None;
-        assert_eq!(state.phase(false), Phase::Attend, "website closed");
+        assert_eq!(state.phase(), Phase::Attend, "website closed");
         assert!(!needs_student(&state), "a website needs no check-in");
         if let Some(a) = state.reply.as_mut().and_then(|r| r.activity.as_mut()) {
             a.ended = true;
         }
-        assert_eq!(state.phase(false), Phase::Off, "the website ended");
+        assert_eq!(state.phase(), Phase::Off, "the website ended");
         state.reply = Some(Reply::default());
-        assert_eq!(state.phase(false), Phase::Off, "closed by the teacher");
+        assert_eq!(state.phase(), Phase::Off, "closed by the teacher");
     }
 }
