@@ -87,9 +87,14 @@ pub fn save_and_close(path: &Path, is_open: impl Fn() -> bool) -> Result<Closed,
             });
         }
     }
+    // Several windows of one program share a process: end each process once, or the second
+    // try fails on a process that is already gone.
+    let mut pids: Vec<u32> = windows.iter().map(|w| w.pid).collect();
+    pids.sort_unstable();
+    pids.dedup();
     let mut problems = Vec::new();
-    for w in &windows {
-        if let Err(e) = imp::end_process(w.pid) {
+    for pid in pids {
+        if let Err(e) = imp::end_process(pid) {
             problems.push(e);
         }
     }
