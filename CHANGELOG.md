@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.0 — 2026-12-19
 
 - New: **locked mode** for practicals and exams ("Full screen" when starting one). After
   "Restart PCs into locked mode" the PCs sign in as a separate account (`LAB\exam`, made in
