@@ -677,6 +677,10 @@ pub fn client_logo(ui: &mut Ui, size: f32) {
 /// One choice of a grid of big buttons (a class, a roll number). Returns true when clicked.
 pub fn client_choice(ui: &mut Ui, selected: bool, enabled: bool, label: &str, size: Vec2) -> bool {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    // Painted by hand: without this a screen reader hears a button without a name.
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, selected, label)
+    });
     let hovered = enabled && resp.hovered();
     let (fill, stroke, fg) = if !enabled {
         (SUBTLE, Stroke::new(1.0, LINE), theme::SIDE_MUTED)
@@ -711,6 +715,7 @@ pub fn client_choice(ui: &mut Ui, selected: bool, enabled: bool, label: &str, si
 pub fn client_nav_item(ui: &mut Ui, selected: bool, item_icon: &str, label: &str) -> bool {
     let size = Vec2::new(ui.available_width(), 40.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
     let radius = CornerRadius::same(6);
     if selected {
         ui.painter().rect_filled(rect, radius, CARD);

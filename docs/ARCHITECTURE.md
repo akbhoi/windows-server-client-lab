@@ -77,7 +77,8 @@ requireAdministrator, hence the separate package). It uses the main crate as a l
   `checkin.json` next to it so a restart resumes; a check-in from another class of the same
   practical (`Round`) is not taken, and at a check-in for a later class leftover files move to
   `Earlier` and Lab Client waits for the server's copy or `Fresh`), Submit, file state (LibreOffice `.~lock.<name>#`,
-  Office `~$` owner file, Access `<name>.laccdb`, or a file opened without sharing), clean-up of old
+  Office `~$` owner file, Access `<name>.laccdb`, a file opened without sharing, or a window with the file's
+  name in its title: LibreOffice locks a blank file only at its first save, Notepad never), clean-up of old
   practical folders the server names. Open runs the program for the kind of file through App
   Paths (`ShellExecuteW` with `WINWORD.EXE`, `EXCEL.EXE`, `POWERPNT.EXE`, `MSACCESS.EXE` or
   `soffice.exe`), so Windows does not ask which program; if that fails, the file's usual program.
@@ -97,7 +98,7 @@ requireAdministrator, hence the separate package). It uses the main crate as a l
   `%LOCALAPPDATA%\Lab Client\Edge`) once per class and closes Edge at the end. Nothing is
   collected.
 - **Time up**: once per class Lab Client saves and closes the student's open file itself
-  (`client/src/win.rs`: brings each window whose title holds the file name to the front, Enter
+  (`client/src/win.rs`: cancels open dialogs with Esc, brings each window whose title holds the file name to the front, Enter
   in a spreadsheet, Ctrl+S, waits up to 15 s for the file to change, WM_CLOSE, ends the process
   after 20 s), then submits. Submit by the student does the same when the file is still open.
   The service waits up to `END_GRACE_SECONDS` (90 s) after the end before the final collection,
@@ -109,7 +110,8 @@ requireAdministrator, hence the separate package). It uses the main crate as a l
   (`Work`) the guard, every 300 ms, maximises the program over the hidden taskbar, removes its
   Minimise and Maximise buttons, and keeps Lab Client underneath, so closing the program shows
   it; dialogs are left alone. Programs open at the start are minimised, not closed. A low-level
-  keyboard hook blocks the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc. It all ends by
+  keyboard hook blocks the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc; Lab Client first gives up
+  winit's raw keyboard input, or Windows would skip the hook while Lab Client itself is in front. It all ends by
   itself when the practical has ended and the server has the work (`Shared::finished`), or when
   the teacher closes it; a PC whose work could not be collected stays locked until then. Lab Client must never run as administrator: every program it
   starts would be one too.

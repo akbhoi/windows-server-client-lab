@@ -11,8 +11,8 @@
 //! shows Lab Client again. No restart is needed.
 
 use crate::{
-    check_in, guard, lock, open_work, reopen_website, spawn_reporter, submit_now, win, Args,
-    LocalWork, Page, Phase, Shared, SharedState, APP,
+    check_in, class_key, guard, lock, open_work, reopen_website, spawn_reporter, submit_now, win,
+    Args, LocalWork, Page, Phase, Shared, SharedState, APP,
 };
 use chrono::{Local, NaiveTime, Timelike};
 use eframe::egui::{self, RichText, Ui, Vec2};
@@ -33,6 +33,22 @@ struct Form {
     confirm_submit: bool,
     /// Open the file as soon as the server has copied it back (a later class).
     open_when_ready: bool,
+    /// The class of the practical the form is for ([`class_key`]).
+    class: String,
+}
+
+impl Form {
+    /// Empties the form when another practical or class starts: someone else may sit here now.
+    fn start(&mut self, activity: &Activity) {
+        let class = class_key(activity);
+        if self.class != class {
+            *self = Form {
+                roll: 1,
+                class,
+                ..Form::default()
+            };
+        }
+    }
 }
 
 /// The normal window's size, in points.
@@ -203,10 +219,16 @@ impl ClientApp {
         } else {
             egui::WindowLevel::Normal
         };
-        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::Pos2::ZERO));
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(screen));
+        // The window library keeps the top pixel row for the window's shadow, and the desktop
+        // shows through it: that row goes above the screen.
+        let row = 1.0 / ctx.pixels_per_point();
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(0.0, -row)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+            screen + Vec2::new(0.0, row),
+        ));
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-        if phase == Phase::Attend {
+        // Not while the student's file is saved: the keys for it would land here instead.
+        if phase == Phase::Attend && !lock(&self.shared).closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
@@ -656,6 +678,7 @@ impl ClientApp {
             );
             return;
         };
+        self.form.start(&activity);
         if activity.is_website() {
             self.website_page(ui, &activity, view);
         } else {
@@ -1282,6 +1305,29 @@ mod tests {
             state.opening_since = Some(long_ago);
             assert!(!state.is_opening());
         }
+    }
+
+    #[test]
+    fn the_form_is_empty_for_the_next_class() {
+        let mut activity = Activity {
+            id: "p".into(),
+            ..Activity::default()
+        };
+        let mut form = Form::default();
+        form.start(&activity);
+        assert_eq!(form.roll, 1);
+        form.name = "asha verma".into();
+        form.section = "9 A".into();
+        form.roll = 4;
+        form.start(&activity);
+        assert_eq!(
+            form.name, "asha verma",
+            "kept while the student fills it in"
+        );
+        activity.round = 1;
+        form.start(&activity);
+        assert!(form.name.is_empty() && form.section.is_empty());
+        assert_eq!(form.roll, 1);
     }
 
     #[test]

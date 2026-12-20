@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: **unsaved work in a blank LibreOffice file is no longer lost** at Submit and at time up.
+  Lab Client took the open file for a closed one until its first save, so it neither saved nor
+  closed it. Files in Notepad (.txt, .java, .py) had the same problem. In a full-screen practical
+  Lab Client also no longer covers such a file after a minute.
+- Fixed: in a full-screen practical the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc are blocked on
+  Lab Client's own screen too (check-in, file closed, time up), not only over the student's program.
+- Fixed: the check-in form is empty for each new practical and class. It kept the last student's
+  section, roll number and name.
+- Fixed: a practical that starts right after another one is shown at once, without the last
+  student's file and messages for a few seconds.
+- Fixed: in a full-screen practical the save at time up could miss the student's program, because
+  Lab Client came to the front at the same moment; the work since the last save was then lost. Lab
+  Client now checks that the program is in front before it presses Ctrl+S, and tries again.
+- Fixed: at time up, a question left open in the program ("Save changes?") is cancelled first, so
+  the file is saved instead of the program being ended.
+- Fixed: the desktop no longer shows at the rounded corners and the top edge of the full-screen
+  Lab Client.
+- Changed: screen readers read the names of the class and roll number buttons and of the pages.
+
 ## 2.4.0 — 2026-12-19
 
 - Changed: a **full-screen** practical or exam needs no restart. When it starts, Lab Client

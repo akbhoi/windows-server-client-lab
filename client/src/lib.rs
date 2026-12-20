@@ -312,6 +312,11 @@ pub fn lock(shared: &SharedState) -> MutexGuard<'_, Shared> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Names one class of one practical.
+pub fn class_key(activity: &Activity) -> String {
+    format!("{}#{}", activity.id, activity.round)
+}
+
 /// The state of the student's file: open in its program, saved, or not there yet.
 fn file_state(dir: &Path, name: &str) -> (FileState, String) {
     let path = dir.join(name);
@@ -324,7 +329,13 @@ fn file_state(dir: &Path, name: &str) -> (FileState, String) {
         .map(|t| DateTime::<Local>::from(t).format("%H:%M").to_string())
         .unwrap_or_default();
     // LibreOffice keeps a lock file next to an open document; Office keeps an owner file.
-    let open = lock_files(dir, name).iter().any(|f| f.exists()) || is_locked(&path);
+    // Neither is there for a blank LibreOffice file before its first save, nor for Notepad:
+    // there the program's window, with the file's name in its title, tells.
+    let open = lock_files(dir, name).iter().any(|f| f.exists())
+        || is_locked(&path)
+        || path
+            .file_stem()
+            .is_some_and(|stem| win::has_window(&stem.to_string_lossy()));
     let state = if open {
         FileState::Open
     } else {
@@ -392,10 +403,14 @@ fn take_reply(shared: &mut Shared, args: &Args, reply: Reply) -> Vec<String> {
         if shared
             .work
             .as_ref()
-            .is_some_and(|w| w.check_in.activity == activity.id && w.round != activity.round)
+            .is_some_and(|w| w.check_in.activity != activity.id || w.round != activity.round)
         {
-            // A new class of the same practical: the earlier check-in is over.
+            // Another practical, or a new class of the same one: the earlier check-in is over.
             shared.work = None;
+        }
+        if shared.activity().map(class_key) != Some(class_key(activity)) {
+            // What happened at the end of the last one is not for this student.
+            shared.time_up_note.clear();
         }
         if shared.work.is_none() && client_link::is_activity_id(&activity.id) {
             shared.work = load_local(files, activity);
@@ -407,7 +422,7 @@ fn take_reply(shared: &mut Shared, args: &Args, reply: Reply) -> Vec<String> {
         }
         let checked_in = shared.work.is_some();
         // Each class of a practical pops up once.
-        let class = format!("{}#{}", activity.id, activity.round);
+        let class = class_key(activity);
         if !activity.ended && !checked_in && shared.shown_for.as_deref() != Some(&class) {
             shared.shown_for = Some(class.clone());
             shared.page = Page::Main;
@@ -694,7 +709,7 @@ fn finish_at_time_up(args: &Args, shared: &SharedState, wake: &impl Fn(bool)) ->
 /// The student pressed Submit: saves and closes the file first if it is open (in a thread of
 /// its own, as it can take half a minute). The outcome lands in `time_up_note`.
 pub fn submit_now(args: &Args, shared: &SharedState) -> Result<(), String> {
-    let (work, class, open) = {
+    let (work, class) = {
         let mut state = lock(shared);
         if state.closing {
             return Err("Lab Client is already closing your file. Please wait.".into());
@@ -706,9 +721,10 @@ pub fn submit_now(args: &Args, shared: &SharedState) -> Result<(), String> {
             .ok_or("There is nothing to submit.")?;
         state.closing = true;
         let class = format!("{}#{}", work.check_in.activity, work.round);
-        let open = state.file_state == FileState::Open;
-        (work, class, open)
+        (work, class)
     };
+    // Looked at now: the last report can be a few seconds old.
+    let open = file_state(&work.dir(&args.files), &work.file).0 == FileState::Open;
     let (args, shared) = (args.clone(), shared.clone());
     std::thread::spawn(move || {
         let note = close_and_submit(&args, &shared, work, &class, open, false);
@@ -1144,6 +1160,18 @@ mod tests {
         }
         take_reply(&mut shared, &args, next);
         assert!(shared.show, "shown again for the next class");
+        // Another practical starts while this one's work is still shown: it pops up at once.
+        shared.show = false;
+        shared.work = Some(check_in(&args, &a, "9 A", 1, "ravi").unwrap());
+        shared.time_up_note = "Time is up".into();
+        let other = Reply {
+            activity: Some(activity("2026-12-15_120000_Sheet-4")),
+            ..Reply::default()
+        };
+        take_reply(&mut shared, &args, other);
+        assert!(shared.show, "the next practical");
+        assert!(shared.work.is_none());
+        assert!(shared.time_up_note.is_empty());
         fs::remove_dir_all(&files).unwrap();
     }
 
