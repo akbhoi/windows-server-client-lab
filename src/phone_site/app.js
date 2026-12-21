@@ -376,7 +376,7 @@ $("pcs-all").addEventListener("click", () => { state.AllPcs.forEach((n) => selec
 $("pcs-none").addEventListener("click", () => { selected.clear(); renderPcs(); });
 
 const pcWords = {
-  PowerOn: ["Power on", "PCs that were seen once switch on (Wake-on-LAN)."],
+  PowerOn: ["Power on", "PCs that were seen once switch on (Wake-on-LAN) and restart once for a fresh student account."],
   Lock: ["Lock", "The screens lock; students sign in again with the student password."],
   SignOut: ["Sign out", "Students are signed out; unsaved work is lost."],
   Restart: ["Restart", "The PCs restart at once, closing open programs; unsaved work is lost."],

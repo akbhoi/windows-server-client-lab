@@ -74,7 +74,9 @@ const PC_ACTIONS: [PcActionSpec; 4] = [
         icon: theme::icon::POWER,
         question: "Power off the selected PCs now?",
         warning: "The PCs shut down at once, without a warning to the students. Open programs are \
-                  closed and anything not saved is lost. Power on switches them on again.",
+                  closed and anything not saved is lost. Power on switches them on again and \
+                  restarts them once for a fresh student account. Keep them plugged in: after a \
+                  power cut, switch them on by hand.",
     },
 ];
 
