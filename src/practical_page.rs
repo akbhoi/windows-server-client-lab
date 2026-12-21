@@ -24,6 +24,9 @@ const REFRESH: Duration = Duration::from_secs(2);
 const QUIET_SECONDS: i64 = 20;
 /// Past practicals listed before "Show all".
 const PAST_SHOWN: usize = 10;
+/// After "End and shut down", how long the page waits for the work of every checked-in seat
+/// before shutting down the PCs whose work is in; the others stay on.
+const SHUTDOWN_WAIT_SECONDS: i64 = 180;
 /// The widest a past practical's name is shown, so its buttons fit next to it.
 const NAME_WIDTH: f32 = 200.0;
 /// The most past practicals the page reads.
@@ -65,6 +68,19 @@ pub struct PracticalPage {
     pub(crate) confirm_exam_mode: bool,
     /// Exam mode as last read.
     pub(crate) exam_mode: Option<crate::exam::ExamMode>,
+    /// "End and shut down" is waiting for the work to be collected.
+    shutdown: Option<ShutdownPlan>,
+}
+
+/// The PCs taking part shut down once their work is collected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShutdownPlan {
+    /// The practical or exam it belongs to.
+    id: String,
+    /// When the teacher asked: work collected after this counts as the final work.
+    asked: NaiveDateTime,
+    /// When the service was first seen collecting after the end.
+    collecting_since: Option<NaiveDateTime>,
 }
 
 /// What students work on.
@@ -78,6 +94,8 @@ enum Source {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
     End,
+    /// End (unless already over), collect, then shut down the PCs taking part.
+    EndAndShutDown,
     Close,
 }
 
@@ -107,6 +125,7 @@ impl Default for PracticalPage {
             confirm: None,
             confirm_exam_mode: false,
             exam_mode: None,
+            shutdown: None,
         }
     }
 }
@@ -781,6 +800,15 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
             if !over && theme::danger_button(ui, true, &format!("End the {noun} now")) {
                 state(app).confirm = Some(Confirm::End);
             }
+            let waiting = state(app).shutdown.is_some();
+            let shutdown_label = if over {
+                format!("{}  Shut down the PCs", theme::icon::POWER)
+            } else {
+                format!("{}  End and shut down", theme::icon::POWER)
+            };
+            if !waiting && theme::danger_button(ui, true, &shutdown_label) {
+                state(app).confirm = Some(Confirm::EndAndShutDown);
+            }
             if over && !website && theme::button(ui, true, "Collect again") {
                 let mut def = def.clone();
                 def.collect_again = def.collect_again.wrapping_add(1);
@@ -830,6 +858,22 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
                 state(app).confirm = Some(Confirm::Close);
             }
         });
+        if state(app).shutdown.is_some() {
+            ui.add_space(theme::space::XS);
+            let mut cancel = false;
+            ui.horizontal_wrapped(|ui| {
+                theme::callout(
+                    ui,
+                    Tone::Warning,
+                    "The PCs shut down as soon as the work is collected. Keep Lab Manager \
+                     open until then.",
+                );
+                cancel = theme::button(ui, true, "Do not shut down");
+            });
+            if cancel {
+                state(app).shutdown = None;
+            }
+        }
         if def.round > 0 {
             theme::hint(
                 ui,
@@ -1035,6 +1079,98 @@ fn past_card(app: &mut LabApp, ui: &mut Ui) {
     }
 }
 
+/// True when a seat's work is in after "End and shut down" was asked: nobody checked in, or
+/// the file was collected after it was submitted or after the teacher asked.
+fn seat_settled(seat: Option<&Seat>, asked: NaiveDateTime) -> bool {
+    let Some(seat) = seat.filter(|s| s.check_in.is_some()) else {
+        return true;
+    };
+    seat.collected_at
+        .is_some_and(|at| at >= asked || seat.submitted_at.is_some_and(|sub| at >= sub))
+}
+
+/// The PCs to shut down now, and the ones left on because their work is not in, or `None`
+/// while still waiting. The service must have started the collection after the end first.
+fn shutdown_targets(
+    def: &PracticalDef,
+    status: &PracticalStatus,
+    pcs: &[String],
+    plan: &ShutdownPlan,
+    now: NaiveDateTime,
+) -> Option<(Vec<String>, Vec<String>)> {
+    if status.id != def.id || !status.end_collected {
+        return None;
+    }
+    let since = plan.collecting_since.unwrap_or(now);
+    let (done, left): (Vec<String>, Vec<String>) = pcs
+        .iter()
+        .filter(|pc| def.takes_part(pc))
+        .cloned()
+        .partition(|pc| seat_settled(status.seats.get(pc), plan.asked));
+    if !left.is_empty() && (now - since).num_seconds() < SHUTDOWN_WAIT_SECONDS {
+        return None;
+    }
+    Some((done, left))
+}
+
+/// Runs every frame, on any page: after "End and shut down", shuts the PCs down once their
+/// work is collected.
+pub fn shutdown_check(app: &mut LabApp) {
+    if app.practical.shutdown.is_none() {
+        return;
+    }
+    app.practical.refresh();
+    let now = Local::now().naive_local();
+    let pcs = app.cfg.pc_names();
+    let page = &mut app.practical;
+    let Some(plan) = page.shutdown.as_mut() else {
+        return;
+    };
+    let Some(def) = page.running.as_ref().filter(|d| d.id == plan.id) else {
+        // Closed, or another practical started: nothing to shut down for.
+        page.shutdown = None;
+        return;
+    };
+    if page.status.id == def.id && page.status.end_collected && plan.collecting_since.is_none() {
+        plan.collecting_since = Some(now);
+    }
+    let Some((targets, left)) = shutdown_targets(def, &page.status, &pcs, plan, now) else {
+        return;
+    };
+    if app.runner.is_busy() {
+        // Another task is running: try again on a later frame.
+        return;
+    }
+    let title = def.title.clone();
+    app.practical.shutdown = None;
+    if !left.is_empty() {
+        app.practical.error = Some(format!(
+            "Not shut down, because their work is not collected yet: {}. Use Collect again, \
+             then shut them down on the PCs page.",
+            left.join(", ")
+        ));
+    }
+    if targets.is_empty() {
+        return;
+    }
+    let args = format!("-Action PowerOff {}", crate::tabs::names_arg(&targets));
+    let task = app.script_task("Shut down PCs", "Invoke-LabPcAction.ps1", &args);
+    app.start(task);
+    app.push_flash(
+        Tone::Success,
+        format!(
+            "The work is collected. Shutting down {} PC(s).",
+            targets.len()
+        ),
+    );
+    if let Err(e) = service::log_activity(&format!(
+        "\"{title}\": {} PC(s) shut down after the work was collected.",
+        targets.len()
+    )) {
+        app.practical.error = Some(e);
+    }
+}
+
 fn confirm_dialog(app: &mut LabApp, ui: &mut Ui) {
     let Some(confirm) = state(app).confirm else {
         return;
@@ -1060,6 +1196,31 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui) {
              collects each PC's last saved file; a file that could not be closed is marked \
              \"was open\"."
                 .to_string(),
+        ),
+        Confirm::EndAndShutDown => (
+            if def.is_over(Local::now().naive_local()) {
+                "Shut down the PCs?".to_string()
+            } else {
+                format!("End the {noun} and shut down the PCs?")
+            },
+            if def.is_website() {
+                "End and shut down".to_string()
+            } else {
+                "Collect and shut down".to_string()
+            },
+            if def.is_website() {
+                "Lab Client closes the website, then the PCs taking part shut down. Answers the \
+                 students did not send on the website itself are lost."
+                    .to_string()
+            } else {
+                format!(
+                    "Lab Client saves, closes and submits every student's file, and the server \
+                     collects the work. Then the PCs taking part shut down. A PC whose work is \
+                     not collected within {} minutes stays on, so nothing is lost. Keep Lab \
+                     Manager open until the PCs have shut down.",
+                    SHUTDOWN_WAIT_SECONDS / 60
+                )
+            },
         ),
         Confirm::Close => (
             format!("Close this {noun}?"),
@@ -1092,6 +1253,21 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui) {
                     let mut def = def;
                     def.ended = true;
                     def.save().map(|()| Some(def))
+                }
+                Confirm::EndAndShutDown => {
+                    let mut def = def;
+                    let now = Local::now().naive_local();
+                    state(app).shutdown = Some(ShutdownPlan {
+                        id: def.id.clone(),
+                        asked: now,
+                        collecting_since: None,
+                    });
+                    if def.ended {
+                        Ok(Some(def))
+                    } else {
+                        def.ended = true;
+                        def.save().map(|()| Some(def))
+                    }
                 }
                 Confirm::Close => std::fs::remove_file(practical::def_path())
                     .map(|()| None)
@@ -1217,6 +1393,81 @@ mod tests {
         // All lab PCs: the ticks made before do not count.
         page.only = false;
         assert!(draft(&page, &[], &[], &none).unwrap().computers.is_empty());
+    }
+
+    #[test]
+    fn end_and_shut_down_waits_for_the_work() {
+        let asked = at(11, 0, 0);
+        let def = PracticalDef {
+            id: "p".into(),
+            ended: true,
+            ..PracticalDef::default()
+        };
+        let pcs: Vec<String> = ["LAB-01", "LAB-02", "LAB-03"].map(String::from).to_vec();
+        let checked_in = Seat {
+            check_in: Some(CheckIn {
+                section: "9 A".into(),
+                roll: 1,
+                name: "ASHA".into(),
+                activity: "p".into(),
+            }),
+            ..Seat::default()
+        };
+        let mut status = PracticalStatus {
+            id: "p".into(),
+            ..PracticalStatus::default()
+        };
+        // LAB-01: submitted and collected before the end. LAB-02: a safety copy from before
+        // the end only. LAB-03: nobody checked in.
+        status.seats.insert(
+            "LAB-01".into(),
+            Seat {
+                submitted_at: Some(at(10, 50, 0)),
+                collected_at: Some(at(10, 50, 30)),
+                ..checked_in.clone()
+            },
+        );
+        status.seats.insert(
+            "LAB-02".into(),
+            Seat {
+                collected_at: Some(at(10, 55, 0)),
+                ..checked_in.clone()
+            },
+        );
+        let mut plan = ShutdownPlan {
+            id: "p".into(),
+            asked,
+            collecting_since: None,
+        };
+        // The service has not started the collection after the end yet.
+        assert_eq!(shutdown_targets(&def, &status, &pcs, &plan, asked), None);
+        status.end_collected = true;
+        plan.collecting_since = Some(at(11, 0, 10));
+        // LAB-02's final work is not in yet: wait.
+        assert_eq!(
+            shutdown_targets(&def, &status, &pcs, &plan, at(11, 1, 0)),
+            None
+        );
+        // It never comes: after the wait, LAB-02 stays on and the others shut down.
+        assert_eq!(
+            shutdown_targets(&def, &status, &pcs, &plan, at(11, 3, 10)),
+            Some((
+                vec!["LAB-01".to_string(), "LAB-03".to_string()],
+                vec!["LAB-02".to_string()]
+            ))
+        );
+        // It comes: everything shuts down at once.
+        status.seats.get_mut("LAB-02").unwrap().collected_at = Some(at(11, 0, 40));
+        let (targets, left) = shutdown_targets(&def, &status, &pcs, &plan, at(11, 0, 45)).unwrap();
+        assert_eq!(targets.len(), 3);
+        assert!(left.is_empty());
+        // Only the PCs taking part.
+        let only = PracticalDef {
+            computers: vec!["LAB-03".into()],
+            ..def.clone()
+        };
+        let (targets, _) = shutdown_targets(&only, &status, &pcs, &plan, at(11, 0, 45)).unwrap();
+        assert_eq!(targets, ["LAB-03"]);
     }
 
     #[test]

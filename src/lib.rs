@@ -1865,6 +1865,8 @@ impl LabApp {
                                 } else {
                                     self.page(ui);
                                 }
+                                // After the page, so a running task started there goes first.
+                                practical_page::shutdown_check(self);
                             });
                     });
             })
