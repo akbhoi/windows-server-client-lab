@@ -11,6 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// How long to wait for Ctrl+S to change the file before closing the program anyway.
 const SAVE_WAIT: Duration = Duration::from_secs(15);
+/// How long after Ctrl+S it is pressed again when the file did not change.
+const SAVE_AGAIN: Duration = Duration::from_secs(5);
 /// How long a program may take to close before it is ended.
 const CLOSE_WAIT: Duration = Duration::from_secs(20);
 
@@ -30,6 +32,19 @@ pub enum Closed {
 /// The file's last-modified time, if it can be read.
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Brings the program to the front and presses Ctrl+S in it.
+fn press_save(window: &imp::Found, spreadsheet: bool) -> Result<(), String> {
+    imp::hold_front(window)?;
+    if spreadsheet {
+        // A cell being typed in blocks saving: Enter finishes it (and only moves the cursor when
+        // no cell is being edited). Never in a document, where it adds a line.
+        imp::press(&[imp::VK_RETURN])?;
+        std::thread::sleep(Duration::from_millis(200));
+        imp::hold_front(window)?;
+    }
+    imp::press(&[imp::VK_CONTROL, u16::from(b'S')])
 }
 
 /// Saves and closes the program that has `path` open: brings each window whose title holds the
@@ -53,17 +68,17 @@ pub fn save_and_close(path: &Path, is_open: impl Fn() -> bool) -> Result<Closed,
         .is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("ods"));
     let before = modified(path);
     for w in &windows {
-        imp::bring_to_front(w.hwnd)?;
-        std::thread::sleep(Duration::from_millis(300));
-        if spreadsheet {
-            // A cell being typed in blocks saving: Enter finishes it (and only moves the
-            // cursor when no cell is being edited). Never in a document, where it adds a line.
-            imp::press(&[imp::VK_RETURN])?;
-            std::thread::sleep(Duration::from_millis(200));
+        // A question left open ("Save changes?") would swallow Ctrl+S: Esc cancels it.
+        if let Err(e) = imp::cancel_dialogs(w.hwnd) {
+            eprintln!("cancelling a dialog before saving: {e}");
         }
-        imp::press(&[imp::VK_CONTROL, u16::from(b'S')])?;
+        // Not the end: it is tried again below, and the file tells whether it was saved.
+        if let Err(e) = press_save(w, spreadsheet) {
+            eprintln!("saving: {e}");
+        }
     }
     let started = Instant::now();
+    let mut pressed = Instant::now();
     let mut saved = false;
     while started.elapsed() < SAVE_WAIT {
         std::thread::sleep(Duration::from_millis(500));
@@ -73,9 +88,26 @@ pub fn save_and_close(path: &Path, is_open: impl Fn() -> bool) -> Result<Closed,
             std::thread::sleep(Duration::from_secs(1));
             break;
         }
+        if !is_open() {
+            break;
+        }
+        if pressed.elapsed() >= SAVE_AGAIN {
+            // The keys may have been lost (a busy program). With nothing to save this does nothing.
+            for w in &windows {
+                if let Err(e) = press_save(w, spreadsheet) {
+                    eprintln!("saving once more: {e}");
+                }
+            }
+            pressed = Instant::now();
+        }
     }
     for w in &windows {
-        imp::ask_to_close(w.hwnd)?;
+        if let Err(e) = imp::ask_to_close(w.hwnd) {
+            // A window that closed by itself after saving is gone, which is what was wanted.
+            if is_open() {
+                return Err(e);
+            }
+        }
     }
     let started = Instant::now();
     while started.elapsed() < CLOSE_WAIT {
@@ -104,6 +136,12 @@ pub fn save_and_close(path: &Path, is_open: impl Fn() -> bool) -> Result<Closed,
     } else {
         Err(problems.join("; "))
     }
+}
+
+/// Whether a program shows a window whose title holds `title_part`.
+pub fn has_window(title_part: &str) -> bool {
+    // Only Windows can list the windows; elsewhere, and if that fails, the lock files decide.
+    !title_part.is_empty() && imp::windows_with_title(title_part).is_ok_and(|w| !w.is_empty())
 }
 
 /// Brings the window whose title holds `title_part` to the front. True when one was found.
@@ -152,11 +190,13 @@ mod imp {
         VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_TAB,
     };
     pub use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_RETURN};
+    use windows_sys::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, EnumWindows, GetMessageW, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow,
-        SetWindowsHookExW, ShowWindow, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SW_RESTORE,
-        WH_KEYBOARD_LL, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN,
+        CallNextHookEx, EnumWindows, GetForegroundWindow, GetLastActivePopup, GetMessageW,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+        IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowsHookExW, ShowWindow,
+        HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE,
+        WM_KEYDOWN, WM_SYSKEYDOWN,
     };
 
     pub struct Found {
@@ -184,14 +224,15 @@ mod imp {
 
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
         let search = unsafe { &mut *(lparam as *mut Search) };
-        if unsafe { IsWindowVisible(hwnd) } != 0
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        // Lab Client's own window first: reading its title waits for the window's thread, which
+        // may be waiting for the shared state the caller holds, and then both stand still.
+        if pid != std::process::id()
+            && unsafe { IsWindowVisible(hwnd) } != 0
             && title_of(hwnd).to_lowercase().contains(&search.part)
         {
-            let mut pid = 0u32;
-            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-            if pid != std::process::id() {
-                search.found.push(Found { hwnd, pid });
-            }
+            search.found.push(Found { hwnd, pid });
         }
         1
     }
@@ -258,6 +299,11 @@ mod imp {
                 ShowWindow(hwnd, SW_RESTORE);
             }
         }
+        // In front already: the Alt press below would open its menu, and the menu would swallow
+        // the next key.
+        if unsafe { GetForegroundWindow() } == hwnd {
+            return Ok(());
+        }
         // Windows lets a program bring another window forward only after it sent input
         // itself: a lone Alt press is the usual way, and does nothing else.
         send(&[key(VK_MENU, false), key(VK_MENU, true)])?;
@@ -267,7 +313,46 @@ mod imp {
         Ok(())
     }
 
+    /// Brings the program's window to the front and makes sure it stays there for a moment, so
+    /// keys pressed next reach it and no other window.
+    pub fn hold_front(window: &Found) -> Result<(), String> {
+        let mut problem = String::new();
+        for _ in 0..5 {
+            problem = bring_to_front(window.hwnd).err().unwrap_or_default();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if unsafe { GetForegroundWindow() } == window.hwnd {
+                return Ok(());
+            }
+        }
+        // A dialog of the same program that does not go away: the keys do no harm there.
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+        if pid == window.pid {
+            return Ok(());
+        }
+        Err(format!("the program did not stay in front {problem}"))
+    }
+
+    /// Presses Esc in the dialogs `hwnd` has open, the front one first.
+    pub fn cancel_dialogs(hwnd: HWND) -> Result<(), String> {
+        for _ in 0..3 {
+            let dialog = unsafe { GetLastActivePopup(hwnd) };
+            if dialog.is_null() || dialog == hwnd || unsafe { IsWindowVisible(dialog) } == 0 {
+                break;
+            }
+            bring_to_front(dialog)?;
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            press(&[VK_ESCAPE])?;
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        Ok(())
+    }
+
     pub fn ask_to_close(hwnd: HWND) -> Result<(), String> {
+        // Gone already, for example closed by the program itself after saving.
+        if unsafe { IsWindow(hwnd) } == 0 {
+            return Ok(());
+        }
         if unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } == 0 {
             return Err(format!(
                 "cannot close the window: {}",
@@ -318,7 +403,30 @@ mod imp {
         unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
     }
 
+    /// Windows does not call a program's own keyboard hook while that program is in front and
+    /// takes raw keyboard input, which the window library (winit) asks for at its start. Nothing
+    /// here uses it, so it is given up: the shortcuts are then blocked on Lab Client's own
+    /// screen too.
+    fn give_up_raw_keyboard() -> Result<(), String> {
+        let keyboard = RAWINPUTDEVICE {
+            // The generic desktop page (1) and its keyboard (6).
+            usUsagePage: 1,
+            usUsage: 6,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: std::ptr::null_mut(),
+        };
+        if unsafe { RegisterRawInputDevices(&keyboard, 1, size_of::<RAWINPUTDEVICE>() as u32) } == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(())
+    }
+
     pub fn block_shortcuts() -> Result<(), String> {
+        if let Err(e) = give_up_raw_keyboard() {
+            // The hook still works while the student's program is in front.
+            eprintln!("shortcuts may work on Lab Client's own screen: {e}");
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let module = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -359,6 +467,12 @@ mod imp {
         Err(ONLY.into())
     }
     pub fn bring_to_front(_hwnd: usize) -> Result<(), String> {
+        Err(ONLY.into())
+    }
+    pub fn hold_front(_window: &Found) -> Result<(), String> {
+        Err(ONLY.into())
+    }
+    pub fn cancel_dialogs(_hwnd: usize) -> Result<(), String> {
         Err(ONLY.into())
     }
     pub fn ask_to_close(_hwnd: usize) -> Result<(), String> {

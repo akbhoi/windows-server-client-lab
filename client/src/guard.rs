@@ -116,7 +116,11 @@ mod imp {
     use lab_manager::tray::WindowHandle;
     use std::collections::HashMap;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
-    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
+        DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT,
+        DWMWCP_DONOTROUND,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
         GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
@@ -261,6 +265,30 @@ mod imp {
         found
     }
 
+    /// Windows 11 rounds the corners of Lab Client's window and draws a thin border, so the
+    /// desktop shows at the edges of a full-screen one: both off while the screen is held.
+    fn square_edges(hwnd: HWND, on: bool) {
+        let (corner, border) = if on {
+            (DWMWCP_DONOTROUND as u32, DWMWA_COLOR_NONE)
+        } else {
+            (DWMWCP_DEFAULT as u32, DWMWA_COLOR_DEFAULT)
+        };
+        for (attribute, value) in [
+            (DWMWA_WINDOW_CORNER_PREFERENCE, corner),
+            (DWMWA_BORDER_COLOR, border),
+        ] {
+            // Only looks: Windows 10 has neither and refuses, which is fine.
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    attribute as u32,
+                    (&value as *const u32).cast(),
+                    size_of::<u32>() as u32,
+                )
+            };
+        }
+    }
+
     impl Screen {
         pub fn new(ours: WindowHandle) -> Self {
             Screen {
@@ -297,6 +325,7 @@ mod imp {
                 }
             }
             if first {
+                square_edges(self.ours, true);
                 for hwnd in self.look()?.programs {
                     if unsafe { IsIconic(hwnd) } == 0 && !kept(hwnd, keep) {
                         unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE) };
@@ -432,6 +461,7 @@ mod imp {
                 return;
             }
             self.holding = false;
+            square_edges(self.ours, false);
             for (hwnd, pinned) in self.pinned.drain() {
                 let hwnd = hwnd as HWND;
                 if unsafe { IsWindow(hwnd) } == 0 {
