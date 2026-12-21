@@ -23,7 +23,7 @@
 .EXAMPLE
     .\New-LabAppLockerPolicy.ps1 -Mode Enforce     # really block
 .EXAMPLE
-    # exam mode (Exam page): only these folders instead of the allowed-programs list
+    # exam mode (Practical & exam page): only these folders instead of the allowed-programs list
     .\New-LabAppLockerPolicy.ps1 -Mode Enforce -ExamFolders '%PROGRAMFILES%\Lab Client\*','%PROGRAMFILES%\LibreOffice\*'
 #>
 [CmdletBinding()]

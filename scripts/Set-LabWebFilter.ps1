@@ -10,7 +10,7 @@
       BlockList - lab PCs can reach everything EXCEPT the sites in BlockedSites.txt.
       Exam      - exam mode: lab PCs reach nothing outside the lab, only the lab domain and the
                   Microsoft Defender, SmartScreen and update sites ($RequiredSites). Set by the
-                  Exam page; it puts the earlier mode back when exam mode ends.
+                  Practical & exam page; it puts the earlier mode back when exam mode ends.
       Off       - no filtering (use during the maintenance window for Windows Update).
       Show      - shows the current filter, then one line starting with LABFILTER: with the
                   mode (AllowList, BlockList, Off or Unknown) and the domain count as JSON

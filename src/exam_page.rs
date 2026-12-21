@@ -1,7 +1,6 @@
-//! The Exam tab's own parts: the seat plan field, the exam-mode card (on/off, with the
-//! programs the exam allows) and Export. The rest of the tab is the shared practical page.
+//! The exam parts of the Practical & exam page: the seat plan field, the exam-mode card
+//! (on/off, with the programs the exam allows) and Export. The rest is the practical page.
 
-use crate::client_link::ActivityKind;
 use crate::exam::{self, ExamMode};
 use crate::practical_page::{state, PracticalPage};
 use crate::runner::ps_quote;
@@ -39,7 +38,7 @@ pub fn exam_fields(ui: &mut Ui, page: &mut PracticalPage) {
 /// Exam mode: what it does, whether it is on, and the switch.
 pub fn mode_card(app: &mut LabApp, ui: &mut Ui) {
     let choices = program_choices(app);
-    let mode = state(app, ActivityKind::Exam).exam_mode.clone();
+    let mode = state(app).exam_mode.clone();
     let explanation = "Closes the internet (Edge blocks every site), lets students start only \
                        the exam's programs, closes the Student Work share and restarts every lab \
                        PC. Turning it off puts the web filter and the allowed programs back as \
@@ -80,7 +79,7 @@ pub fn mode_card(app: &mut LabApp, ui: &mut Ui) {
             });
         }
         None => {
-            let page = state(app, ActivityKind::Exam);
+            let page = state(app);
             let chosen = page.programs.get_or_insert_with(|| choices.clone());
             crate::tabs::field_label(ui, "Programs the exam allows");
             if choices.is_empty() {
@@ -129,14 +128,14 @@ pub(crate) fn folder_label(rule: &str) -> String {
 }
 
 fn confirm_on(app: &mut LabApp, programs: Vec<String>) {
-    let page = state(app, ActivityKind::Exam);
+    let page = state(app);
     page.programs = Some(programs);
     page.confirm_exam_mode = true;
 }
 
 /// The confirmation for "Turn exam mode on": it restarts every lab PC.
 fn on_dialog(app: &mut LabApp, ui: &mut Ui) {
-    if !state(app, ActivityKind::Exam).confirm_exam_mode {
+    if !state(app).confirm_exam_mode {
         return;
     }
     let result = kit::Dialog::new(
@@ -160,17 +159,14 @@ fn on_dialog(app: &mut LabApp, ui: &mut Ui) {
     });
     match result {
         Some(kit::DialogResult::Confirm) => {
-            state(app, ActivityKind::Exam).confirm_exam_mode = false;
-            let programs = state(app, ActivityKind::Exam)
-                .programs
-                .clone()
-                .unwrap_or_default();
+            state(app).confirm_exam_mode = false;
+            let programs = state(app).programs.clone().unwrap_or_default();
             if let Err(e) = turn_on(app, programs) {
-                state(app, ActivityKind::Exam).error = Some(e);
+                state(app).error = Some(e);
             }
         }
         Some(kit::DialogResult::Cancel) => {
-            state(app, ActivityKind::Exam).confirm_exam_mode = false;
+            state(app).confirm_exam_mode = false;
         }
         None => {}
     }
@@ -196,7 +192,7 @@ fn turn_on(app: &mut LabApp, programs: Vec<String>) -> Result<(), String> {
         programs,
         Local::now().naive_local(),
     )?;
-    state(app, ActivityKind::Exam).refresh_soon();
+    state(app).refresh_soon();
     app.start(task);
     Ok(())
 }
@@ -223,9 +219,9 @@ fn turn_off(app: &mut LabApp, mode: &ExamMode) {
 /// After the switch ran without an error.
 pub fn switched(app: &mut LabApp, on: bool) {
     if let Err(e) = exam::finish_switch(on) {
-        state(app, ActivityKind::Exam).error = Some(e);
+        state(app).error = Some(e);
     }
-    state(app, ActivityKind::Exam).refresh_soon();
+    state(app).refresh_soon();
 }
 
 /// Zips a practical's or exam's collected folder: one zip of everything next to it, and one

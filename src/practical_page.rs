@@ -1,6 +1,6 @@
-//! Practical and Exam tabs: hand out a file to the lab PCs, watch each seat, and collect the
-//! work. The two tabs share this code; the Exam tab adds the session, the seat plan and exam
-//! mode (`exam_page`).
+//! The Practical & exam page: hand out a file to the lab PCs, watch each seat, and collect the
+//! work. A dropdown chooses a practical or an exam; an exam adds the session, the seat plan
+//! and exam mode (`exam_page`).
 //!
 //! The window only writes the practical or exam (`practical.json`); the Lab Manager service
 //! talks to Lab Client on the PCs, keeps the seats (`practical-status.json`) and collects the
@@ -24,11 +24,17 @@ const REFRESH: Duration = Duration::from_secs(2);
 const QUIET_SECONDS: i64 = 20;
 /// Past practicals listed before "Show all".
 const PAST_SHOWN: usize = 10;
+/// After "End and shut down", how long the page waits for the work of every checked-in seat
+/// before shutting down the PCs whose work is in; the others stay on.
+const SHUTDOWN_WAIT_SECONDS: i64 = 180;
+/// The widest a past practical's name is shown, so its buttons fit next to it.
+const NAME_WIDTH: f32 = 200.0;
 /// The most past practicals the page reads.
 const PAST_MAX: usize = 500;
 
 /// What the page remembers.
 pub struct PracticalPage {
+    /// Practical or exam, as chosen in the start form's Type dropdown.
     kind: ActivityKind,
     title: String,
     /// Exams: the academic session ("2026-27").
@@ -58,10 +64,23 @@ pub struct PracticalPage {
     refreshed: Option<Instant>,
     pub(crate) error: Option<String>,
     confirm: Option<Confirm>,
-    /// "Turn exam mode on" is waiting for its confirmation (Exam tab).
+    /// "Turn exam mode on" is waiting for its confirmation.
     pub(crate) confirm_exam_mode: bool,
-    /// Exam mode as last read (Exam tab).
+    /// Exam mode as last read.
     pub(crate) exam_mode: Option<crate::exam::ExamMode>,
+    /// "End and shut down" is waiting for the work to be collected.
+    shutdown: Option<ShutdownPlan>,
+}
+
+/// The PCs taking part shut down once their work is collected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShutdownPlan {
+    /// The practical or exam it belongs to.
+    id: String,
+    /// When the teacher asked: work collected after this counts as the final work.
+    asked: NaiveDateTime,
+    /// When the service was first seen collecting after the end.
+    collecting_since: Option<NaiveDateTime>,
 }
 
 /// What students work on.
@@ -75,6 +94,8 @@ enum Source {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
     End,
+    /// End (unless already over), collect, then shut down the PCs taking part.
+    EndAndShutDown,
     Close,
 }
 
@@ -104,19 +125,12 @@ impl Default for PracticalPage {
             confirm: None,
             confirm_exam_mode: false,
             exam_mode: None,
+            shutdown: None,
         }
     }
 }
 
 impl PracticalPage {
-    /// The Exam tab's page.
-    pub fn exam() -> Self {
-        PracticalPage {
-            kind: ActivityKind::Exam,
-            ..PracticalPage::default()
-        }
-    }
-
     fn refresh(&mut self) {
         if self.refreshed.is_some_and(|at| at.elapsed() < REFRESH) {
             return;
@@ -141,17 +155,17 @@ impl PracticalPage {
                 }
             }
             if let Some(h) = &self.history {
-                match h.past(self.kind, PAST_MAX) {
+                match h.past(None, PAST_MAX) {
                     Ok(past) => self.past = past,
                     Err(e) => self.error = Some(e),
                 }
             }
         }
-        if self.kind == ActivityKind::Exam {
-            match crate::exam::ExamMode::load() {
-                Ok(mode) => self.exam_mode = mode,
-                Err(e) => self.error = Some(e),
-            }
+        // Read whatever is chosen: exam mode that is on must always be shown, so it can be
+        // turned off.
+        match crate::exam::ExamMode::load() {
+            Ok(mode) => self.exam_mode = mode,
+            Err(e) => self.error = Some(e),
         }
     }
 
@@ -165,34 +179,26 @@ impl PracticalPage {
     }
 }
 
-/// The page state of a tab.
-pub(crate) fn state(app: &mut LabApp, kind: ActivityKind) -> &mut PracticalPage {
-    match kind {
-        ActivityKind::Practical => &mut app.practical,
-        ActivityKind::Exam => &mut app.exam,
-    }
+/// The page's state.
+pub(crate) fn state(app: &mut LabApp) -> &mut PracticalPage {
+    &mut app.practical
 }
 
 /// Writes the practical's student list (one row per student, over all its classes) as
 /// `Students.csv` in its collected-work folder and opens it (Excel, or the CSV program).
-fn export_students(app: &mut LabApp, kind: ActivityKind, id: &str, folder: &str) {
-    match write_students(app, kind, id, folder) {
+fn export_students(app: &mut LabApp, id: &str, folder: &str) {
+    match write_students(app, id, folder) {
         Ok(path) => crate::tabs::open_path(app, &path),
-        Err(e) => state(app, kind).error = Some(e),
+        Err(e) => state(app).error = Some(e),
     }
 }
 
 /// Writes `Students.csv` into the collected-work folder and returns its path.
-fn write_students(
-    app: &mut LabApp,
-    kind: ActivityKind,
-    id: &str,
-    folder: &str,
-) -> Result<PathBuf, String> {
+fn write_students(app: &mut LabApp, id: &str, folder: &str) -> Result<PathBuf, String> {
     if folder.is_empty() || !Path::new(folder).is_dir() {
         return Err("Nothing was collected yet, so there is no folder for the list.".into());
     }
-    let page = state(app, kind);
+    let page = state(app);
     if page.history.is_none() {
         page.history = Some(History::open_default()?);
     }
@@ -216,8 +222,8 @@ fn write_students(
 /// is written first so each section's zip carries its own rows; if it cannot be written the
 /// zips are still made, without it, and the reason is shown.
 fn export_zips(app: &mut LabApp, kind: ActivityKind, id: &str, folder: &str) {
-    if let Err(e) = write_students(app, kind, id, folder) {
-        state(app, kind).error = Some(format!("The zips are made without the student list: {e}"));
+    if let Err(e) = write_students(app, id, folder) {
+        state(app).error = Some(format!("The zips are made without the student list: {e}"));
     }
     let task = crate::exam_page::export_task(folder, kind, &app.cfg.sections);
     app.start(task);
@@ -225,35 +231,31 @@ fn export_zips(app: &mut LabApp, kind: ActivityKind, id: &str, folder: &str) {
 
 /// Runs a practical again as its next class: same files, same folder, and each student's
 /// last collected work is copied back to the PC they check in at.
-fn resume(app: &mut LabApp, kind: ActivityKind, def: &PracticalDef) {
+fn resume(app: &mut LabApp, def: &PracticalDef) {
     let next = def.resumed(Local::now().naive_local());
     match next.save() {
         Ok(()) => {
-            let page = state(app, kind);
+            let page = state(app);
             page.running = Some(next);
             page.error = None;
             page.refreshed = None;
         }
-        Err(e) => state(app, kind).error = Some(e),
+        Err(e) => state(app).error = Some(e),
     }
 }
 
-pub fn page(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
-    match kind {
-        ActivityKind::Practical => theme::page_header(
-            ui,
-            "Practical",
-            "Hand out a file to the lab PCs. Each student checks in with Lab Client, works, and \
-             submits; the work is collected on the server.",
-        ),
-        ActivityKind::Exam => theme::page_header(
-            ui,
-            "Exam",
-            "The annual practical exam: the question file for every seat, check-in against the \
-             seat plan, safety copies every 10 minutes, and exam mode, which locks the lab down.",
-        ),
-    }
-    state(app, kind).refresh();
+pub fn page(app: &mut LabApp, ui: &mut Ui) {
+    theme::page_header(
+        ui,
+        "Practical & exam",
+        "Hand out a file to the lab PCs. Each student checks in with Lab Client, works, and \
+         submits; the work is collected on the server. An exam adds check-in against the seat \
+         plan, safety copies every 10 minutes, and exam mode, which locks the lab down.",
+    );
+    state(app).refresh();
+    let running_def = state(app).running.clone();
+    // A running practical or exam decides the kind; otherwise the Type dropdown does.
+    let kind = running_def.as_ref().map_or(state(app).kind, |def| def.kind);
     if !app.updates.service_running() {
         theme::callout(
             ui,
@@ -266,46 +268,36 @@ pub fn page(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         );
         ui.add_space(theme::space::S);
     }
-    if let Some(error) = state(app, kind).error.clone() {
+    if let Some(error) = state(app).error.clone() {
         theme::callout(ui, Tone::Error, &error);
         ui.add_space(theme::space::S);
     }
-    if kind == ActivityKind::Exam {
-        crate::exam_page::mode_card(app, ui);
-    }
-    match state(app, kind).running.clone() {
-        Some(def) if def.kind == kind => running(app, ui, &def),
+    let mode_card = kind == ActivityKind::Exam || state(app).exam_mode.is_some();
+    match running_def {
         Some(def) => {
-            let other = def.kind.noun();
-            theme::callout(
-                ui,
-                Tone::Info,
-                &format!(
-                    "The {other} \"{}\" is running. End and close it on the {} page before \
-                     starting a{} {}.",
-                    def.title,
-                    if def.kind == ActivityKind::Exam {
-                        "Exam"
-                    } else {
-                        "Practical"
-                    },
-                    if kind == ActivityKind::Exam { "n" } else { "" },
-                    kind.noun()
-                ),
-            );
+            if mode_card {
+                crate::exam_page::mode_card(app, ui);
+            }
+            running(app, ui, &def);
         }
-        None => start_form(app, ui, kind),
+        None => {
+            // Below the form, so choosing Exam does not move the Type dropdown.
+            start_form(app, ui);
+            if mode_card {
+                crate::exam_page::mode_card(app, ui);
+            }
+        }
     }
-    past_card(app, ui, kind);
-    confirm_dialog(app, ui, kind);
+    past_card(app, ui);
+    confirm_dialog(app, ui);
 }
 
-fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
+fn start_form(app: &mut LabApp, ui: &mut Ui) {
     let pc_names = app.cfg.pc_names();
     let sections = app.cfg.sections.clone();
     let sizes = app.cfg.class_sizes.clone();
-    let exam = kind == ActivityKind::Exam;
-    let page = state(app, kind);
+    let page = state(app);
+    let exam = page.kind == ActivityKind::Exam;
     let mut start = false;
     let heading = if exam {
         "Prepare the exam"
@@ -313,6 +305,16 @@ fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         "Start a practical"
     };
     theme::card(ui, None, heading, "", |ui| {
+        ui.horizontal(|ui| {
+            super_label(ui, "Type");
+            egui::ComboBox::from_id_salt("practical-kind")
+                .selected_text(page.kind.folder())
+                .show_ui(ui, |ui| {
+                    for choice in [ActivityKind::Practical, ActivityKind::Exam] {
+                        ui.selectable_value(&mut page.kind, choice, choice.folder());
+                    }
+                });
+        });
         ui.horizontal(|ui| {
             super_label(ui, "Name");
             let hint = if exam {
@@ -344,7 +346,7 @@ fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
             Source::Blank => {
                 ui.horizontal(|ui| {
                     super_label(ui, "Kind of file");
-                    egui::ComboBox::from_id_salt(("practical-ext", kind.noun()))
+                    egui::ComboBox::from_id_salt("practical-ext")
                         .selected_text(kind_label(&page.extension))
                         .show_ui(ui, |ui| {
                             for ext in EXTENSIONS {
@@ -476,8 +478,8 @@ fn start_form(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
         );
     });
     if start {
-        if let Err(e) = start_practical(app, kind) {
-            state(app, kind).error = Some(e);
+        if let Err(e) = start_practical(app) {
+            state(app).error = Some(e);
         }
     }
 }
@@ -568,10 +570,10 @@ fn draft(
     })
 }
 
-fn start_practical(app: &mut LabApp, kind: ActivityKind) -> Result<(), String> {
+fn start_practical(app: &mut LabApp) -> Result<(), String> {
     let (pcs, sections) = (app.cfg.pc_names(), app.cfg.sections.clone());
     let sizes = app.cfg.class_sizes.clone();
-    let mut def = draft(state(app, kind), &pcs, &sections, &sizes)?;
+    let mut def = draft(state(app), &pcs, &sections, &sizes)?;
     if let Some(problem) = def.problem() {
         return Err(problem.to_string());
     }
@@ -579,7 +581,7 @@ fn start_practical(app: &mut LabApp, kind: ActivityKind) -> Result<(), String> {
     def.id = practical::new_id(&def.title, now);
     def.started = Some(now);
     if !def.start_file.is_empty() {
-        let source = PathBuf::from(state(app, kind).start_path.trim());
+        let source = PathBuf::from(state(app).start_path.trim());
         let dir = practical::share_dir(&app.cfg).join(&def.id);
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -599,12 +601,12 @@ fn start_practical(app: &mut LabApp, kind: ActivityKind) -> Result<(), String> {
         if def.is_exam() { "Exam" } else { "Practical" },
         def.title
     ))?;
-    let page = state(app, kind);
+    let page = state(app);
     page.running = Some(def);
     page.status = PracticalStatus::default();
     page.refreshed = None;
     page.error = None;
-    let noun = kind.folder();
+    let noun = page.kind.folder();
     let text = if website {
         format!("{noun} started. The website opens on the PCs within a few seconds.")
     } else {
@@ -697,8 +699,8 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
         .into_iter()
         .filter(|pc| def.takes_part(pc))
         .collect();
-    let status = if state(app, kind).status.id == def.id {
-        state(app, kind).status.clone()
+    let status = if state(app).status.id == def.id {
+        state(app).status.clone()
     } else {
         PracticalStatus::default()
     };
@@ -796,14 +798,23 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
         ui.add_space(theme::space::S);
         ui.horizontal_wrapped(|ui| {
             if !over && theme::danger_button(ui, true, &format!("End the {noun} now")) {
-                state(app, kind).confirm = Some(Confirm::End);
+                state(app).confirm = Some(Confirm::End);
+            }
+            let waiting = state(app).shutdown.is_some();
+            let shutdown_label = if over {
+                format!("{}  Shut down the PCs", theme::icon::POWER)
+            } else {
+                format!("{}  End and shut down", theme::icon::POWER)
+            };
+            if !waiting && theme::danger_button(ui, true, &shutdown_label) {
+                state(app).confirm = Some(Confirm::EndAndShutDown);
             }
             if over && !website && theme::button(ui, true, "Collect again") {
                 let mut def = def.clone();
                 def.collect_again = def.collect_again.wrapping_add(1);
                 match def.save() {
-                    Ok(()) => state(app, kind).running = Some(def),
-                    Err(e) => state(app, kind).error = Some(e),
+                    Ok(()) => state(app).running = Some(def),
+                    Err(e) => state(app).error = Some(e),
                 }
             }
             if !website
@@ -829,7 +840,7 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
                 export_zips(app, kind, &def.id, &status.folder);
             }
             if !website && theme::button(ui, true, "Student list (CSV)") {
-                export_students(app, kind, &def.id, &status.folder);
+                export_students(app, &def.id, &status.folder);
             }
             if over
                 && kind == ActivityKind::Practical
@@ -841,12 +852,28 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
                      last collected work on the PC they check in at.",
                 )
             {
-                resume(app, kind, def);
+                resume(app, def);
             }
             if over && theme::button(ui, true, &format!("Close this {noun}")) {
-                state(app, kind).confirm = Some(Confirm::Close);
+                state(app).confirm = Some(Confirm::Close);
             }
         });
+        if state(app).shutdown.is_some() {
+            ui.add_space(theme::space::XS);
+            let mut cancel = false;
+            ui.horizontal_wrapped(|ui| {
+                theme::callout(
+                    ui,
+                    Tone::Warning,
+                    "The PCs shut down as soon as the work is collected. Keep Lab Manager \
+                     open until then.",
+                );
+                cancel = theme::button(ui, true, "Do not shut down");
+            });
+            if cancel {
+                state(app).shutdown = None;
+            }
+        }
         if def.round > 0 {
             theme::hint(
                 ui,
@@ -911,19 +938,9 @@ fn running(app: &mut LabApp, ui: &mut Ui, def: &PracticalDef) {
     });
 }
 
-/// The closed practicals (or exams): open the collected work or export it as one zip.
-fn past_card(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
-    let (title, empty) = match kind {
-        ActivityKind::Practical => (
-            "Past practicals",
-            "Practicals you close are listed here, with their collected work.",
-        ),
-        ActivityKind::Exam => (
-            "Past exams",
-            "Exams you close are listed here, with their collected work.",
-        ),
-    };
-    let page = state(app, kind);
+/// The closed practicals and exams: open the collected work or export it as zips.
+fn past_card(app: &mut LabApp, ui: &mut Ui) {
+    let page = state(app);
     let total = page.past.len();
     let shown: Vec<PastPractical> = if page.show_all_past {
         page.past.clone()
@@ -936,39 +953,54 @@ fn past_card(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     let mut resume_id = None;
     let mut show_all = false;
     let nothing_running = page.running.is_none();
-    theme::card(ui, None, title, "Newest first.", |ui| {
-        if shown.is_empty() {
-            theme::hint(ui, empty);
-            return;
-        }
-        egui::Grid::new(("past", kind.noun()))
-            .num_columns(4)
-            .striped(true)
-            .spacing([16.0, 6.0])
-            .show(ui, |ui| {
-                ui.label(RichText::new("Date").strong());
-                ui.label(RichText::new("Name").strong());
-                ui.label(RichText::new("Students").strong());
-                ui.label("");
-                ui.end_row();
-                for p in &shown {
-                    let date = p
-                        .started
-                        .map(|t| t.format("%d %b %Y, %H:%M").to_string())
-                        .unwrap_or_default();
-                    ui.label(date);
-                    let name = if p.session.is_empty() {
-                        p.title.clone()
-                    } else {
-                        format!("{} ({})", p.title, p.session)
-                    };
-                    ui.label(name);
-                    ui.label(format!(
-                        "{} checked in, {} collected",
-                        p.checked_in, p.collected
-                    ))
-                    .on_hover_text(format!("{} submitted", p.submitted));
-                    ui.horizontal(|ui| {
+    theme::card(
+        ui,
+        None,
+        "Past practicals and exams",
+        "Newest first.",
+        |ui| {
+            if shown.is_empty() {
+                theme::hint(
+                    ui,
+                    "Practicals and exams you close are listed here, with their collected work.",
+                );
+                return;
+            }
+            egui::Grid::new("past")
+                .num_columns(5)
+                .striped(true)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Date").strong());
+                    ui.label(RichText::new("Type").strong());
+                    ui.label(RichText::new("Name").strong());
+                    ui.label(RichText::new("Students").strong());
+                    ui.label("");
+                    ui.end_row();
+                    for p in &shown {
+                        let date = p
+                            .started
+                            .map(|t| t.format("%d %b %Y, %H:%M").to_string())
+                            .unwrap_or_default();
+                        ui.label(date);
+                        ui.label(p.kind.folder());
+                        let name = if p.session.is_empty() {
+                            p.title.clone()
+                        } else {
+                            format!("{} ({})", p.title, p.session)
+                        };
+                        // A long name is cut, so the buttons stay on screen.
+                        ui.scope(|ui| {
+                            ui.set_max_width(NAME_WIDTH);
+                            ui.add(egui::Label::new(&name).truncate())
+                                .on_hover_text(&name);
+                        });
+                        ui.label(format!("{} in, {} collected", p.checked_in, p.collected))
+                            .on_hover_text(format!(
+                                "{} checked in, {} submitted, {} collected",
+                                p.checked_in, p.submitted, p.collected
+                            ));
+                        ui.horizontal(|ui| {
                         let has_folder = !p.folder.is_empty();
                         if theme::button(
                             ui,
@@ -983,18 +1015,18 @@ fn past_card(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
                             "Export as zips",
                             "One zip with everything, and one zip per section.",
                         ) {
-                            export = Some((p.id.clone(), p.folder.clone()));
+                            export = Some((p.kind, p.id.clone(), p.folder.clone()));
                         }
                         if theme::button_with_tip(
                             ui,
                             has_folder,
-                            "Student list (CSV)",
-                            "Who checked in, submitted and was collected, one row per student. \
-                             Opens in Excel.",
+                            "Student list",
+                            "A CSV file of who checked in, submitted and was collected, one row \
+                             per student. Opens in Excel.",
                         ) {
                             students = Some((p.id.clone(), p.folder.clone()));
                         }
-                        if kind == ActivityKind::Practical
+                        if p.kind == ActivityKind::Practical
                             && theme::button_with_tip(
                                 ui,
                                 nothing_running,
@@ -1010,53 +1042,145 @@ fn past_card(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
                             resume_id = Some(p.id.clone());
                         }
                     });
-                    ui.end_row();
+                        ui.end_row();
+                    }
+                });
+            if total > shown.len() {
+                ui.add_space(theme::space::XS);
+                if theme::button(ui, true, &format!("Show all {total}")) {
+                    show_all = true;
                 }
-            });
-        if total > shown.len() {
-            ui.add_space(theme::space::XS);
-            if theme::button(ui, true, &format!("Show all {total}")) {
-                show_all = true;
             }
-        }
-    });
+        },
+    );
     if show_all {
-        state(app, kind).show_all_past = true;
+        state(app).show_all_past = true;
     }
     if let Some(folder) = open {
         crate::tabs::open_in_explorer(app, &folder);
     }
-    if let Some((id, folder)) = export {
+    if let Some((kind, id, folder)) = export {
         export_zips(app, kind, &id, &folder);
     }
     if let Some((id, folder)) = students {
-        export_students(app, kind, &id, &folder);
+        export_students(app, &id, &folder);
     }
     if let Some(id) = resume_id {
-        let saved = state(app, kind)
+        let saved = state(app)
             .history
             .as_ref()
             .map(|h| h.definition(&id))
             .transpose();
         match saved {
-            Ok(Some(Some(def))) => resume(app, kind, &def),
-            Ok(_) => {
-                state(app, kind).error = Some(format!("\"{id}\" is not in the practical records."))
-            }
-            Err(e) => state(app, kind).error = Some(e),
+            Ok(Some(Some(def))) => resume(app, &def),
+            Ok(_) => state(app).error = Some(format!("\"{id}\" is not in the practical records.")),
+            Err(e) => state(app).error = Some(e),
         }
     }
 }
 
-fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
+/// True when a seat's work is in after "End and shut down" was asked: nobody checked in, or
+/// the file was collected after it was submitted or after the teacher asked.
+fn seat_settled(seat: Option<&Seat>, asked: NaiveDateTime) -> bool {
+    let Some(seat) = seat.filter(|s| s.check_in.is_some()) else {
+        return true;
+    };
+    seat.collected_at
+        .is_some_and(|at| at >= asked || seat.submitted_at.is_some_and(|sub| at >= sub))
+}
+
+/// The PCs to shut down now, and the ones left on because their work is not in, or `None`
+/// while still waiting. The service must have started the collection after the end first.
+fn shutdown_targets(
+    def: &PracticalDef,
+    status: &PracticalStatus,
+    pcs: &[String],
+    plan: &ShutdownPlan,
+    now: NaiveDateTime,
+) -> Option<(Vec<String>, Vec<String>)> {
+    if status.id != def.id || !status.end_collected {
+        return None;
+    }
+    let since = plan.collecting_since.unwrap_or(now);
+    let (done, left): (Vec<String>, Vec<String>) = pcs
+        .iter()
+        .filter(|pc| def.takes_part(pc))
+        .cloned()
+        .partition(|pc| seat_settled(status.seats.get(pc), plan.asked));
+    if !left.is_empty() && (now - since).num_seconds() < SHUTDOWN_WAIT_SECONDS {
+        return None;
+    }
+    Some((done, left))
+}
+
+/// Runs every frame, on any page: after "End and shut down", shuts the PCs down once their
+/// work is collected.
+pub fn shutdown_check(app: &mut LabApp) {
+    if app.practical.shutdown.is_none() {
+        return;
+    }
+    app.practical.refresh();
+    let now = Local::now().naive_local();
+    let pcs = app.cfg.pc_names();
+    let page = &mut app.practical;
+    let Some(plan) = page.shutdown.as_mut() else {
+        return;
+    };
+    let Some(def) = page.running.as_ref().filter(|d| d.id == plan.id) else {
+        // Closed, or another practical started: nothing to shut down for.
+        page.shutdown = None;
+        return;
+    };
+    if page.status.id == def.id && page.status.end_collected && plan.collecting_since.is_none() {
+        plan.collecting_since = Some(now);
+    }
+    let Some((targets, left)) = shutdown_targets(def, &page.status, &pcs, plan, now) else {
+        return;
+    };
+    if app.runner.is_busy() {
+        // Another task is running: try again on a later frame.
+        return;
+    }
+    let title = def.title.clone();
+    app.practical.shutdown = None;
+    if !left.is_empty() {
+        app.practical.error = Some(format!(
+            "Not shut down, because their work is not collected yet: {}. Use Collect again, \
+             then shut them down on the PCs page.",
+            left.join(", ")
+        ));
+    }
+    if targets.is_empty() {
+        return;
+    }
+    let args = format!("-Action PowerOff {}", crate::tabs::names_arg(&targets));
+    let task = app.script_task("Shut down PCs", "Invoke-LabPcAction.ps1", &args);
+    app.start(task);
+    app.push_flash(
+        Tone::Success,
+        format!(
+            "The work is collected. Shutting down {} PC(s).",
+            targets.len()
+        ),
+    );
+    if let Err(e) = service::log_activity(&format!(
+        "\"{title}\": {} PC(s) shut down after the work was collected.",
+        targets.len()
+    )) {
+        app.practical.error = Some(e);
+    }
+}
+
+fn confirm_dialog(app: &mut LabApp, ui: &mut Ui) {
+    let Some(confirm) = state(app).confirm else {
+        return;
+    };
+    let Some(def) = state(app).running.clone() else {
+        state(app).confirm = None;
+        return;
+    };
+    let kind = def.kind;
     let noun = kind.noun();
-    let Some(confirm) = state(app, kind).confirm else {
-        return;
-    };
-    let Some(def) = state(app, kind).running.clone() else {
-        state(app, kind).confirm = None;
-        return;
-    };
     let (title, action, body) = match confirm {
         Confirm::End if def.is_website() => (
             format!("End the {noun} now?"),
@@ -1073,6 +1197,31 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
              \"was open\"."
                 .to_string(),
         ),
+        Confirm::EndAndShutDown => (
+            if def.is_over(Local::now().naive_local()) {
+                "Shut down the PCs?".to_string()
+            } else {
+                format!("End the {noun} and shut down the PCs?")
+            },
+            if def.is_website() {
+                "End and shut down".to_string()
+            } else {
+                "Collect and shut down".to_string()
+            },
+            if def.is_website() {
+                "Lab Client closes the website, then the PCs taking part shut down. Answers the \
+                 students did not send on the website itself are lost."
+                    .to_string()
+            } else {
+                format!(
+                    "Lab Client saves, closes and submits every student's file, and the server \
+                     collects the work. Then the PCs taking part shut down. A PC whose work is \
+                     not collected within {} minutes stays on, so nothing is lost. Keep Lab \
+                     Manager open until the PCs have shut down.",
+                    SHUTDOWN_WAIT_SECONDS / 60
+                )
+            },
+        ),
         Confirm::Close => (
             format!("Close this {noun}?"),
             format!("Close the {noun}"),
@@ -1080,7 +1229,7 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
                 "The collected work stays on the server. Lab Client deletes the {noun} folder on \
                  the PCs, also on PCs whose work was not collected yet.{}",
                 if kind == ActivityKind::Practical {
-                    " You can resume it later from Past practicals."
+                    " You can resume it later from Past practicals and exams."
                 } else {
                     ""
                 },
@@ -1098,12 +1247,27 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
     });
     match result {
         Some(kit::DialogResult::Confirm) => {
-            state(app, kind).confirm = None;
+            state(app).confirm = None;
             let outcome = match confirm {
                 Confirm::End => {
                     let mut def = def;
                     def.ended = true;
                     def.save().map(|()| Some(def))
+                }
+                Confirm::EndAndShutDown => {
+                    let mut def = def;
+                    let now = Local::now().naive_local();
+                    state(app).shutdown = Some(ShutdownPlan {
+                        id: def.id.clone(),
+                        asked: now,
+                        collecting_since: None,
+                    });
+                    if def.ended {
+                        Ok(Some(def))
+                    } else {
+                        def.ended = true;
+                        def.save().map(|()| Some(def))
+                    }
                 }
                 Confirm::Close => std::fs::remove_file(practical::def_path())
                     .map(|()| None)
@@ -1111,13 +1275,13 @@ fn confirm_dialog(app: &mut LabApp, ui: &mut Ui, kind: ActivityKind) {
             };
             match outcome {
                 Ok(new_def) => {
-                    state(app, kind).running = new_def;
-                    state(app, kind).refreshed = None;
+                    state(app).running = new_def;
+                    state(app).refreshed = None;
                 }
-                Err(e) => state(app, kind).error = Some(e),
+                Err(e) => state(app).error = Some(e),
             }
         }
-        Some(kit::DialogResult::Cancel) => state(app, kind).confirm = None,
+        Some(kit::DialogResult::Cancel) => state(app).confirm = None,
         None => {}
     }
 }
@@ -1232,8 +1396,86 @@ mod tests {
     }
 
     #[test]
+    fn end_and_shut_down_waits_for_the_work() {
+        let asked = at(11, 0, 0);
+        let def = PracticalDef {
+            id: "p".into(),
+            ended: true,
+            ..PracticalDef::default()
+        };
+        let pcs: Vec<String> = ["LAB-01", "LAB-02", "LAB-03"].map(String::from).to_vec();
+        let checked_in = Seat {
+            check_in: Some(CheckIn {
+                section: "9 A".into(),
+                roll: 1,
+                name: "ASHA".into(),
+                activity: "p".into(),
+            }),
+            ..Seat::default()
+        };
+        let mut status = PracticalStatus {
+            id: "p".into(),
+            ..PracticalStatus::default()
+        };
+        // LAB-01: submitted and collected before the end. LAB-02: a safety copy from before
+        // the end only. LAB-03: nobody checked in.
+        status.seats.insert(
+            "LAB-01".into(),
+            Seat {
+                submitted_at: Some(at(10, 50, 0)),
+                collected_at: Some(at(10, 50, 30)),
+                ..checked_in.clone()
+            },
+        );
+        status.seats.insert(
+            "LAB-02".into(),
+            Seat {
+                collected_at: Some(at(10, 55, 0)),
+                ..checked_in.clone()
+            },
+        );
+        let mut plan = ShutdownPlan {
+            id: "p".into(),
+            asked,
+            collecting_since: None,
+        };
+        // The service has not started the collection after the end yet.
+        assert_eq!(shutdown_targets(&def, &status, &pcs, &plan, asked), None);
+        status.end_collected = true;
+        plan.collecting_since = Some(at(11, 0, 10));
+        // LAB-02's final work is not in yet: wait.
+        assert_eq!(
+            shutdown_targets(&def, &status, &pcs, &plan, at(11, 1, 0)),
+            None
+        );
+        // It never comes: after the wait, LAB-02 stays on and the others shut down.
+        assert_eq!(
+            shutdown_targets(&def, &status, &pcs, &plan, at(11, 3, 10)),
+            Some((
+                vec!["LAB-01".to_string(), "LAB-03".to_string()],
+                vec!["LAB-02".to_string()]
+            ))
+        );
+        // It comes: everything shuts down at once.
+        status.seats.get_mut("LAB-02").unwrap().collected_at = Some(at(11, 0, 40));
+        let (targets, left) = shutdown_targets(&def, &status, &pcs, &plan, at(11, 0, 45)).unwrap();
+        assert_eq!(targets.len(), 3);
+        assert!(left.is_empty());
+        // Only the PCs taking part.
+        let only = PracticalDef {
+            computers: vec!["LAB-03".into()],
+            ..def.clone()
+        };
+        let (targets, _) = shutdown_targets(&only, &status, &pcs, &plan, at(11, 0, 45)).unwrap();
+        assert_eq!(targets, ["LAB-03"]);
+    }
+
+    #[test]
     fn the_exam_form_reads_the_seat_plan() {
-        let mut page = PracticalPage::exam();
+        let mut page = PracticalPage {
+            kind: ActivityKind::Exam,
+            ..PracticalPage::default()
+        };
         page.title = "Practical Exam".into();
         page.session = "2026-27".into();
         let pcs = vec!["LAB-01".to_string()];
