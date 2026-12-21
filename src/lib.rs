@@ -51,7 +51,6 @@ use wizard::{SetupProgress, Wizard};
 pub enum Tab {
     Pcs,
     Practical,
-    Exam,
     Software,
     Programs,
     Websites,
@@ -74,7 +73,6 @@ impl Tab {
             &[
                 Tab::Pcs,
                 Tab::Practical,
-                Tab::Exam,
                 Tab::Software,
                 Tab::Programs,
                 Tab::Websites,
@@ -92,7 +90,6 @@ impl Tab {
         match self {
             Tab::Pcs => theme::icon::PCS,
             Tab::Practical => theme::icon::PRACTICAL,
-            Tab::Exam => theme::icon::EXAM,
             Tab::Software => theme::icon::SOFTWARE,
             Tab::Programs => theme::icon::PROGRAMS,
             Tab::Websites => theme::icon::WEBSITES,
@@ -110,8 +107,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::Pcs => "PCs",
-            Tab::Practical => "Practical",
-            Tab::Exam => "Exam",
+            Tab::Practical => "Practical & exam",
             Tab::Software => "Software",
             Tab::Programs => "Allowed programs",
             Tab::Websites => "Websites",
@@ -332,7 +328,6 @@ pub struct LabApp {
     pub pcs_page: tabs::PcsPage,
     pub updates: tabs::UpdatesPage,
     pub practical: practical_page::PracticalPage,
-    pub exam: practical_page::PracticalPage,
     pub backup: backup_page::BackupPage,
     pub phone: phone_page::PhonePage,
     /// The notification-area icon (Windows; `None` elsewhere or when it could not be added).
@@ -542,7 +537,6 @@ impl LabApp {
             pcs_page: tabs::PcsPage::default(),
             updates: tabs::UpdatesPage::default(),
             practical: practical_page::PracticalPage::default(),
-            exam: practical_page::PracticalPage::exam(),
             backup: backup_page::BackupPage::default(),
             phone: phone_page::PhonePage::default(),
             background: None,
@@ -1954,8 +1948,7 @@ impl LabApp {
             Tab::Wallpaper => wallpaper::page(self, ui),
             Tab::Printers => printers::page(self, ui),
             Tab::CustomScripts => custom_scripts::page(self, ui),
-            Tab::Practical => practical_page::page(self, ui, client_link::ActivityKind::Practical),
-            Tab::Exam => practical_page::page(self, ui, client_link::ActivityKind::Exam),
+            Tab::Practical => practical_page::page(self, ui),
             Tab::Updates => tabs::updates(self, ui),
             Tab::Maintenance => tabs::maintenance(self, ui),
             Tab::Backup => backup_page::page(self, ui),

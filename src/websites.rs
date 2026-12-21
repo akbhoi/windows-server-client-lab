@@ -283,7 +283,7 @@ fn exam_warning(ui: &mut Ui) {
             ui,
             theme::Tone::Warning,
             "Exam mode is on. Changing the filter here would undo the exam's website lock. \
-             Turn exam mode off on the Exam page first.",
+             Turn exam mode off on the Practical & exam page first.",
         );
         ui.add_space(theme::space::M);
     }

@@ -1153,7 +1153,7 @@ mod tests {
         second.save_records(at(12, 0)).unwrap();
         let history = History::open(&db).unwrap();
         let past = history
-            .past(crate::client_link::ActivityKind::Practical, 10)
+            .past(Some(crate::client_link::ActivityKind::Practical), 10)
             .unwrap();
         assert_eq!(past.len(), 1);
         assert_eq!(past[0].checked_in, 1);

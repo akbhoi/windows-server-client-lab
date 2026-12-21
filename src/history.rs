@@ -506,7 +506,12 @@ impl History {
     }
 
     /// Closed practicals (or exams), newest first.
-    pub fn past(&self, kind: ActivityKind, limit: usize) -> Result<Vec<PastPractical>, String> {
+    /// The closed practicals and exams, newest first; `kind` keeps only one of the two.
+    pub fn past(
+        &self,
+        kind: Option<ActivityKind>,
+        limit: usize,
+    ) -> Result<Vec<PastPractical>, String> {
         let err = self.err();
         let mut query = self
             .conn
@@ -514,13 +519,13 @@ impl History {
                 "SELECT p.id, p.kind, p.title, p.session, p.started, p.closed_at, p.folder, \
                  COUNT(s.name), COUNT(s.submitted_at), COUNT(s.collected_at) \
                  FROM practicals p LEFT JOIN seats s ON s.practical_id = p.id \
-                 WHERE p.kind = ?1 AND p.closed_at IS NOT NULL \
+                 WHERE (?1 IS NULL OR p.kind = ?1) AND p.closed_at IS NOT NULL \
                  GROUP BY p.id ORDER BY p.started DESC, p.id DESC LIMIT ?2",
             )
             .map_err(&err)?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = query
-            .query_map(params![kind_text(kind), limit], |row| {
+            .query_map(params![kind.map(kind_text), limit], |row| {
                 Ok(PastPractical {
                     id: row.get(0)?,
                     kind: parse_kind(&row.get::<_, String>(1)?),
@@ -686,7 +691,7 @@ mod tests {
         assert_eq!(saved.seats.len(), 1);
         assert!(saved.end_collected);
         assert!(history
-            .past(ActivityKind::Practical, 10)
+            .past(Some(ActivityKind::Practical), 10)
             .unwrap()
             .is_empty());
         history.close_others("p1", at(11, 35)).unwrap();
@@ -694,7 +699,7 @@ mod tests {
         history.close_others("", at(11, 40)).unwrap();
         assert!(history.open_seats("p1").unwrap().is_none());
         assert_eq!(
-            history.past(ActivityKind::Practical, 10).unwrap()[0].closed_at,
+            history.past(Some(ActivityKind::Practical), 10).unwrap()[0].closed_at,
             Some(at(11, 40))
         );
         assert!(history.open_seats("missing").unwrap().is_none());
@@ -764,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn past_list_is_per_kind_and_newest_first() {
+    fn past_list_is_newest_first_per_kind_or_both() {
         let dir = temp("past");
         let mut history = History::open(&dir.join("p.db")).unwrap();
         for (id, kind, started) in [
@@ -777,7 +782,7 @@ mod tests {
                 .unwrap();
             history.close(id, started).unwrap();
         }
-        let past = history.past(ActivityKind::Practical, 10).unwrap();
+        let past = history.past(Some(ActivityKind::Practical), 10).unwrap();
         assert_eq!(
             past.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             ["b", "a"]
@@ -787,10 +792,22 @@ mod tests {
             (1, 1, 1)
         );
         assert_eq!(past[0].started, Some(at(10, 0)));
-        assert_eq!(history.past(ActivityKind::Practical, 1).unwrap().len(), 1);
-        let exams = history.past(ActivityKind::Exam, 10).unwrap();
+        assert_eq!(
+            history
+                .past(Some(ActivityKind::Practical), 1)
+                .unwrap()
+                .len(),
+            1
+        );
+        let exams = history.past(Some(ActivityKind::Exam), 10).unwrap();
         assert_eq!(exams.len(), 1);
         assert_eq!(exams[0].kind, ActivityKind::Exam);
+        // Both kinds together, as the Practical & exam page lists them.
+        let all = history.past(None, 10).unwrap();
+        assert_eq!(
+            all.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["e", "b", "a"]
+        );
         drop(history);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -820,7 +837,10 @@ mod tests {
         new.close("b", at(10, 40)).unwrap();
         assert_eq!(new.merge_from(&copy).unwrap(), 1);
         assert_eq!(new.merge_from(&copy).unwrap(), 0);
-        assert_eq!(new.past(ActivityKind::Practical, 10).unwrap().len(), 2);
+        assert_eq!(
+            new.past(Some(ActivityKind::Practical), 10).unwrap().len(),
+            2
+        );
         assert!(new
             .merge_from(&dir.join("missing.db"))
             .is_ok_and(|n| n == 0));
