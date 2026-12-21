@@ -32,43 +32,82 @@
     </div>
     <div class="stats" id="pcs-stats"></div>
     <div class="row wrap">
+      <button type="button" class="chip on" id="pcs-show-all">All</button>
+      <button type="button" class="chip" id="pcs-show-problems">Problems</button>
+      <span class="spacer"></span>
       <button type="button" class="chip" id="pcs-all">Select all</button>
       <button type="button" class="chip" id="pcs-none">Select none</button>
-      <span class="muted" id="pcs-count"></span>
     </div>
+    <p class="muted" id="pcs-count"></p>
     <div class="grid" id="pcs-grid"></div>
+    <div class="card" id="pc-details" hidden></div>
     <div class="actions" id="pcs-actions">
       <button type="button" class="btn" data-pc="PowerOn">Power on</button>
+      <button type="button" class="btn" data-pc="ApplyRules">Apply rules now</button>
       <button type="button" class="btn" data-pc="Lock">Lock</button>
       <button type="button" class="btn" data-pc="SignOut">Sign out</button>
       <button type="button" class="btn danger" data-pc="Restart">Restart</button>
       <button type="button" class="btn danger" data-pc="PowerOff">Shut down</button>
     </div>
-    <p class="hint">With nothing selected, an action is for every lab PC.</p>
+    <p class="hint">With nothing selected, an action is for every lab PC. Select one PC to see its details.</p>
   </section>
 
   <section id="tab-class" class="tab" hidden>
     <h1>Practical and exam</h1>
+    <label class="kind-pick">Show
+      <select id="c-kind">
+        <option value="Practical">Practical</option>
+        <option value="Exam">Exam</option>
+      </select>
+    </label>
     <div id="activity"></div>
     <div id="start" class="card" hidden>
-      <h2>Start a practical</h2>
+      <h2 id="p-heading">Start a practical</h2>
       <label>Name<input id="p-title" maxlength="60" autocomplete="off" placeholder="Spreadsheet 3"></label>
-      <label>File
+      <label class="exam-only" hidden>Session<input id="p-session" maxlength="7" autocomplete="off" placeholder="2026-27"></label>
+      <label>Students get
         <select id="p-source">
           <option value="blank">A blank file</option>
           <option value="upload">A starting file from this phone</option>
+          <option value="website">A website</option>
         </select>
       </label>
       <label id="p-kind-label">Kind of file<select id="p-kind"></select></label>
       <label id="p-file-label" hidden>Starting file<input id="p-file" type="file" accept=".docx,.xlsx,.pptx,.accdb,.odt,.ods,.odp,.odb,.txt,.java,.py"></label>
+      <label id="p-url-label" hidden>Website address<input id="p-url" type="url" inputmode="url" autocomplete="off" placeholder="https://forms.example.org/test"></label>
+      <p class="hint" id="p-url-hint" hidden>Edge opens this page full screen, with one tab and no address bar. There is no check-in and nothing is collected: the website keeps the answers. The site must be allowed on the Websites tab.</p>
+      <div class="checks">
+        <label><input type="checkbox" id="p-locked">Full screen: students see only Lab Client and their work</label>
+      </div>
+      <label>Which PCs
+        <select id="p-which">
+          <option value="all">All lab PCs</option>
+          <option value="only">Only these</option>
+        </select>
+      </label>
+      <div id="p-pcs-box" hidden>
+        <div class="row wrap">
+          <button type="button" class="chip" id="p-pcs-all">Select all</button>
+          <button type="button" class="chip" id="p-pcs-none">Clear</button>
+          <span class="muted" id="p-pcs-count"></span>
+        </div>
+        <div class="checks pick" id="p-pcs"></div>
+      </div>
       <label>Ends at (optional)<input id="p-end" type="time"></label>
-      <p class="hint">For all lab PCs. Exams are started at the server, where the seat plan is set.</p>
+      <label class="exam-only" hidden>Seat plan (optional)<textarea id="p-plan" rows="4" autocomplete="off" placeholder="LAB-01 = 10 A-1&#10;LAB-02 = 10 A-2"></textarea></label>
+      <p class="hint exam-only" hidden>Which class and roll number sits at each PC. Check-ins that do not match are shown in red.</p>
       <button type="button" class="btn primary" id="p-start">Start practical</button>
+      <p class="hint">Students see it in Lab Client within a few seconds. A PC that is switched on later shows it too.</p>
+    </div>
+    <div class="card" id="exam-card" hidden></div>
+    <div class="card">
+      <h2 id="past-title">Past practicals</h2>
+      <ul class="list" id="past-list"></ul>
     </div>
   </section>
 
-  <section id="tab-net" class="tab" hidden>
-    <h1>Internet and exam mode</h1>
+  <section id="tab-web" class="tab" hidden>
+    <h1>Websites</h1>
     <div class="card">
       <h2>Web filter</h2>
       <p id="filter-now" class="big"></p>
@@ -79,7 +118,23 @@
       </div>
       <p class="hint">Allow-list: only the allowed sites. Block-list: everything but the blocked sites. Off: every site.</p>
     </div>
-    <div class="card" id="exam-card"></div>
+    <div class="card">
+      <div class="seg" role="tablist">
+        <button type="button" data-list="Allowed" class="on">Allowed sites</button>
+        <button type="button" data-list="Blocked">Blocked sites</button>
+      </div>
+      <p class="muted" id="sites-use"></p>
+      <div class="row">
+        <input id="site-new" type="text" inputmode="url" autocomplete="off" autocapitalize="none" placeholder="Add a site, e.g. khanacademy.org">
+        <button type="button" class="btn" id="site-add">Add</button>
+      </div>
+      <ul class="list sites" id="sites-list"></ul>
+    </div>
+    <div class="savebar" id="sites-bar" hidden>
+      <span id="sites-changes"></span>
+      <button type="button" class="btn" id="sites-undo">Undo</button>
+      <button type="button" class="btn primary" id="sites-apply">Apply to the lab</button>
+    </div>
   </section>
 
   <section id="tab-more" class="tab" hidden>
@@ -110,7 +165,7 @@
 <nav class="bottom">
   <button type="button" data-tab="pcs" class="on">PCs</button>
   <button type="button" data-tab="class">Class</button>
-  <button type="button" data-tab="net">Internet</button>
+  <button type="button" data-tab="web">Websites</button>
   <button type="button" data-tab="more">More</button>
 </nav>
 
