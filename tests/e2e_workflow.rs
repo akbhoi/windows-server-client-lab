@@ -508,6 +508,8 @@ fn e2e_protocol_handlers_and_state_machine() {
         last_error: None,
     });
     assert_eq!(app.adapter, "Ethernet");
+    // The shipped default time zone (UTC) gives way to the server's own.
+    assert_eq!(app.cfg.time_zone, "India Standard Time");
     assert_eq!(
         app.wizard.detected.as_ref().unwrap().computer_name,
         "WIN-NEW"

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Changed: the default time zone of a new lab is **UTC**, and **Detect** in the setup wizard
+  takes the server's own time zone while the setting is still that default. Existing `lab.json`
+  files keep their time zone.
+- Changed: the README, AGENTS.md and the setup guide describe any school's lab: the names,
+  addresses and PC count are defaults to change, and the student PCs can be any mix of
+  Windows 11 Pro, Education, Enterprise and IoT Enterprise.
+
 ## 2.5.0 — 2026-12-21
 
 - Changed: the **Practical** and **Exam** tabs are now one **Practical & exam** page. A Type

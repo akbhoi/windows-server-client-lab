@@ -5,7 +5,7 @@
   "NetworkPrefix": "192.168.10.",
   "Domain": "lab.internal",
   "NetBios": "LAB",
-  "TimeZone": "India Standard Time",
+  "TimeZone": "UTC",
   "DnsForwarders": ["1.1.1.3", "1.0.0.3"],
   "AdGuardIp": "192.168.10.11",
   "PcPrefix": "LAB-",
