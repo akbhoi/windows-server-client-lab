@@ -408,18 +408,6 @@ function Disable-Bluetooth {
     }
 }
 
-function Invoke-Powercfg {
-    # Runs powercfg.exe and returns its output lines; throws when the exit code is not 0.
-    param([Parameter(Mandatory)][string[]]$Arguments)
-    $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
-    $ErrorActionPreference = 'Continue'   # PS 5.1 turns stderr lines into errors under Stop
-    $output = @(& $powercfg @Arguments 2>&1 | ForEach-Object { [string]$_ })
-    $code = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    if ($code -ne 0) { throw ('powercfg {0} failed (exit code {1}): {2}' -f ($Arguments -join ' '), $code, ($output -join ' ')) }
-    return $output
-}
-
 function Enable-WakeOnLan {
     # Lets the wired network card switch the PC on when the server sends a magic packet
     # (Lab Manager: Power on). Changes a setting only when it differs, because a change restarts
@@ -430,8 +418,9 @@ function Enable-WakeOnLan {
     # Devices allowed to wake the PC (Device Manager: "Allow this device to wake the computer"),
     # listed by their device name, which is the card's InterfaceDescription.
     # A failed query must not stop the card settings below; every card is then armed again.
+    $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
     $armed = @()
-    try { $armed = @(Invoke-Powercfg @('/devicequery', 'wake_armed') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    try { $armed = @((Invoke-LabNative -Path $powercfg -Arguments @('/devicequery', 'wake_armed')) -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     catch { Write-Log ('WARNING  Wake-on-LAN: could not list the devices allowed to wake the PC: {0}' -f $_.Exception.Message) }
     foreach ($adapter in $wired) {
         $known = $false
@@ -464,7 +453,7 @@ function Enable-WakeOnLan {
         $device = [string]$adapter.InterfaceDescription
         if ($armed -notcontains $device) {
             try {
-                [void](Invoke-Powercfg @('/deviceenablewake', $device))
+                [void](Invoke-LabNative -Path $powercfg -Arguments @('/deviceenablewake', $device))
                 Write-Log ('WAKE     {0}: "Allow this device to wake the computer" turned on' -f $adapter.Name)
             }
             catch { Write-Log ('WARNING  Wake-on-LAN: {0} not allowed to wake the PC: {1}' -f $adapter.Name, $_.Exception.Message) }
@@ -1234,6 +1223,12 @@ try {
 
     Write-Log '--- Startup check started ---'
     $failed = 0
+
+    # This is a real start, so the marker of Lab Manager's Power off (hybrid shutdown, after
+    # which this script does not run) is done with: Start-LabPCs.ps1 must not restart this PC.
+    $wakeMarker = Join-Path $env:ProgramData 'Lab\restart-after-wake.txt'
+    try { if (Test-Path -LiteralPath $wakeMarker) { Remove-Item -LiteralPath $wakeMarker -Force } }
+    catch { $failed++; Write-Log ('ERROR    Power off marker not removed: {0}' -f $_.Exception.Message) }
 
     if ($Lab.ResetStudentProfile) {
         $user = [string]$Lab.StudentUser

@@ -58,8 +58,27 @@ $remote = {
             '{0}: restarting now' -f $env:COMPUTERNAME
         }
         'PowerOff' {
-            Invoke-Native (Join-Path $system32 'shutdown.exe') @('/s', '/f', '/t', '3', '/d', 'p:4:1')
-            '{0}: powering off now' -f $env:COMPUTERNAME
+            # A hybrid shutdown (the one Fast Startup uses): only then does Windows leave the
+            # network card ready for Wake-on-LAN; lab PCs without a BIOS Wake-on-LAN option do
+            # not wake from a full shutdown. The startup script (student reset, software) does
+            # not run after a hybrid shutdown, so the marker tells Start-LabPCs.ps1 to restart
+            # the PC once it is back; the startup script removes it at every real start.
+            $marker = Join-Path $env:ProgramData 'Lab\restart-after-wake.txt'
+            $folder = Split-Path -Parent $marker
+            if (-not (Test-Path -LiteralPath $folder)) { $null = New-Item -ItemType Directory -Path $folder }
+            Set-Content -LiteralPath $marker -Value ('Powered off by Lab Manager {0:yyyy-MM-dd HH:mm:ss}' -f (Get-Date))
+            try {
+                Invoke-Native (Join-Path $system32 'shutdown.exe') @('/s', '/hybrid', '/f', '/t', '3', '/d', 'p:4:1')
+                '{0}: powering off now' -f $env:COMPUTERNAME
+            }
+            catch {
+                # No hybrid shutdown possible (e.g. hibernation turned off on this PC): power off
+                # anyway with a full shutdown, from which the PC may not wake.
+                $reason = $_.Exception.Message
+                Remove-Item -LiteralPath $marker -Force
+                Invoke-Native (Join-Path $system32 'shutdown.exe') @('/s', '/f', '/t', '3', '/d', 'p:4:1')
+                '{0}: powering off now with a full shutdown; Power on may not work for it ({1})' -f $env:COMPUTERNAME, $reason
+            }
         }
         'SignOut' {
             $sessions = Get-StudentSession

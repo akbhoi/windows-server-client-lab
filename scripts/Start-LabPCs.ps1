@@ -9,8 +9,12 @@
     it whenever a PC is online, in Config\pc-mac.json. A PC that was never seen online cannot be
     switched on yet.
     The PC itself must allow it: Wake-on-LAN on in the BIOS/UEFI, ErP / deep sleep off, a network
-    cable (not Wi-Fi). The lab startup script turns on "Wake on Magic Packet" in Windows and the
-    lab Group Policy turns Fast Startup off.
+    cable (not Wi-Fi). The lab startup script turns on "Wake on Magic Packet" in Windows and
+    allows the card to wake the PC. PCs without a BIOS Wake-on-LAN option only wake after
+    Lab Manager's Power off (a hybrid shutdown), not after a full shutdown or a power cut.
+    After a hybrid shutdown the startup script (student reset, software) does not run, so every
+    PC that was off and still has the Power off marker is restarted once it answers again
+    (waits up to 4 minutes). PCs that were already on are left alone.
 
 .EXAMPLE
     .\Start-LabPCs.ps1                          # all lab PCs
@@ -67,6 +71,38 @@ if ($targets.Count -eq 0) {
     throw ('No MAC address known for {0}. Switch the PC(s) on by hand once and press Refresh status, then this works.' -f ($unknown -join ', '))
 }
 
+function Get-LabOnlinePc {
+    # The named PCs that answer a ping (all at once, 1 second timeout).
+    param([string[]]$Names)
+    $pending = @{}
+    foreach ($pc in $Names) {
+        try { $pending[$pc] = (New-Object System.Net.NetworkInformation.Ping).SendPingAsync($pc, 1000) }
+        catch { $pending[$pc] = $null }   # name cannot be resolved: the PC is not on the network
+    }
+    foreach ($pc in $Names) {
+        if (-not $pending[$pc]) { continue }
+        try { if ($pending[$pc].GetAwaiter().GetResult().Status -eq 'Success') { $pc } }
+        catch { continue }   # unknown name or network error: the PC counts as off
+    }
+}
+
+# Runs on a PC that answers again: restarts it when it was powered off by Lab Manager (hybrid
+# shutdown) and has not had a real start since, so the startup script resets it.
+$restartIfMarked = {
+    $ErrorActionPreference = 'Stop'
+    $marker = Join-Path $env:ProgramData 'Lab\restart-after-wake.txt'
+    if (-not (Test-Path -LiteralPath $marker)) { return [pscustomobject]@{ Text = ('{0}: on' -f $env:COMPUTERNAME) } }
+    Remove-Item -LiteralPath $marker -Force
+    $shutdown = Join-Path $env:WINDIR 'System32\shutdown.exe'
+    $ErrorActionPreference = 'Continue'   # PS 5.1 turns stderr lines into errors under Stop
+    $output = & $shutdown /r /f /t 3 /d p:4:1 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($code -ne 0) { throw ('shutdown.exe failed (exit code {0}): {1}' -f $code, $output.Trim()) }
+    return [pscustomobject]@{ Text = ('{0}: on, restarting once for the student reset' -f $env:COMPUTERNAME) }
+}
+
+$alreadyOn = @(Get-LabOnlinePc -Names $targets)
 $broadcast = Get-LabBroadcast
 # Send from the server's lab address, so the packets leave on the lab network card even when
 # the server has a second address (AdGuard Home).
@@ -100,3 +136,25 @@ if ($unknown.Count -gt 0) {
     Write-Warning ('No MAC address known yet, not switched on: {0}. Switch them on by hand once and press Refresh status.' -f ($unknown -join ', '))
 }
 Write-Host ('Switch-on signal sent to {0} PC(s) via {1}. PCs take about a minute to start; PCs whose BIOS has Wake-on-LAN off stay off.' -f $targets.Count, $broadcast)
+
+$waiting = @($targets | Where-Object { $alreadyOn -notcontains $_ })
+if ($waiting.Count -eq 0) { Write-Host 'All of them were already on.'; return }
+Write-Host ('Waiting for {0} PC(s) to answer, to restart the ones powered off by Lab Manager...' -f $waiting.Count)
+$deadline = (Get-Date).AddMinutes(4)
+$notReady = @()
+while ($waiting.Count -gt 0 -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Seconds 15
+    $online = @(Get-LabOnlinePc -Names $waiting)
+    if ($online.Count -eq 0) { continue }
+    # A PC that answers a ping may not accept remote commands yet: it is tried again next round.
+    $answers = @(Invoke-Command -ComputerName $online -ScriptBlock $restartIfMarked `
+            -ErrorAction SilentlyContinue -ErrorVariable notReady)
+    foreach ($answer in $answers) {
+        Write-Host ([string]$answer.Text)
+        $waiting = @($waiting | Where-Object { $_ -ne [string]$answer.PSComputerName })
+    }
+}
+if ($waiting.Count -gt 0) {
+    Write-LabRemoteError -ErrorList $notReady   # last round only: PCs that answered a ping but not yet remote commands
+    Write-Warning ('Not back after 4 minutes, so not checked for a restart: {0}. A PC that does not come on may have lost power (a power cut or a switched-off socket): switch it on by hand once.' -f ($waiting -join ', '))
+}

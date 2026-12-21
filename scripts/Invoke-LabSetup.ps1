@@ -773,8 +773,10 @@ function Invoke-GroupPolicy {
     Set-LabPreference $c Computer $winlogon 'ForceAutoLogon' String '1'
     Set-LabPreference $c Computer 'HKLM\SYSTEM\CurrentControlSet\Services\WinRM' 'Start' DWord 2
     # Fast Startup off: "Shut down" must be a real shutdown, or the startup script (profile reset,
-    # software) does not run at the next start and Wake-on-LAN fails on many network cards. The
-    # policy "Require use of fast startup" cannot switch it off, so set the value itself.
+    # software) does not run at the next start. Lab Manager's Power off still uses a hybrid
+    # shutdown (Invoke-LabPcAction.ps1), because PCs without a BIOS Wake-on-LAN option only wake
+    # from that; Start-LabPCs.ps1 then restarts them. The policy "Require use of fast startup"
+    # cannot switch Fast Startup off, so set the value itself.
     Set-LabPreference $c Computer 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' DWord 0
 
     Set-LabComputerSecurity -Gpo $c
