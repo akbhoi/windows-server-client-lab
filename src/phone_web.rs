@@ -1315,18 +1315,21 @@ fn change_sites(
     }
     let dir = cfg.config_dir();
     let (allowed_path, blocked_path) = (dir.join("AllowedSites.txt"), dir.join("BlockedSites.txt"));
-    let new_allowed = websites::clean_list_text(&apply_site_changes(
-        &config::read_text(&allowed_path)?,
-        List::Allowed,
-        allowed,
-        &cfg.domain,
-    )?);
-    let new_blocked = websites::clean_list_text(&apply_site_changes(
-        &config::read_text(&blocked_path)?,
-        List::Blocked,
-        blocked,
-        &cfg.domain,
-    )?);
+    // A list without changes is checked as it is and not written again.
+    let changed = |path: &Path, list: List, changes: &[SiteChange]| -> Result<String, String> {
+        let text = config::read_text(path)?;
+        if changes.is_empty() {
+            return Ok(text);
+        }
+        Ok(websites::clean_list_text(&apply_site_changes(
+            &text,
+            list,
+            changes,
+            &cfg.domain,
+        )?))
+    };
+    let new_allowed = changed(&allowed_path, List::Allowed, allowed)?;
+    let new_blocked = changed(&blocked_path, List::Blocked, blocked)?;
     websites::check_lists(&new_allowed, &new_blocked, &cfg.domain)?;
     let mode = SetupProgress::load_from(&SetupProgress::path())?
         .unwrap_or_default()
@@ -1340,8 +1343,12 @@ fn change_sites(
     if in_use && !exam_on {
         ensure_free(shared)?;
     }
-    config::write_text(&allowed_path, &new_allowed)?;
-    config::write_text(&blocked_path, &new_blocked)?;
+    if !allowed.is_empty() {
+        config::write_text(&allowed_path, &new_allowed)?;
+    }
+    if !blocked.is_empty() {
+        config::write_text(&blocked_path, &new_blocked)?;
+    }
     note(&format!(
         "Phone ({email}): site lists changed ({} allowed, {} blocked change(s)).",
         allowed.len(),
