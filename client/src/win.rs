@@ -193,10 +193,10 @@ mod imp {
     use windows_sys::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, EnumWindows, GetForegroundWindow, GetLastActivePopup, GetMessageW,
-        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        PostMessageW, SetForegroundWindow, SetWindowsHookExW, ShowWindow, HC_ACTION,
-        KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE, WM_KEYDOWN,
-        WM_SYSKEYDOWN,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+        IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowsHookExW, ShowWindow,
+        HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE,
+        WM_KEYDOWN, WM_SYSKEYDOWN,
     };
 
     pub struct Found {
@@ -349,6 +349,10 @@ mod imp {
     }
 
     pub fn ask_to_close(hwnd: HWND) -> Result<(), String> {
+        // Gone already, for example closed by the program itself after saving.
+        if unsafe { IsWindow(hwnd) } == 0 {
+            return Ok(());
+        }
         if unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } == 0 {
             return Err(format!(
                 "cannot close the window: {}",
