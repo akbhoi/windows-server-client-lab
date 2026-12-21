@@ -373,6 +373,8 @@ pub struct LabApp {
     /// the service changes it too (a web filter change from the phone).
     progress_stamp: Option<WriteStamp>,
     progress_checked: Option<Instant>,
+    /// The two site lists as this window last read or wrote them: the phone changes them too.
+    pub(crate) sites_stamp: Option<(Option<WriteStamp>, Option<WriteStamp>)>,
 }
 
 /// Length and change time of a file, to notice that another program wrote it.
@@ -562,6 +564,7 @@ impl LabApp {
             debug: None,
             progress_path,
             progress_stamp: None,
+            sites_stamp: None,
             progress_checked: None,
         };
         app.refresh_settings_text();
@@ -659,6 +662,7 @@ impl LabApp {
             return;
         }
         self.progress_checked = Some(Instant::now());
+        self.reload_sites_if_changed();
         let Some(path) = self.progress_path.clone() else {
             return;
         };
@@ -678,6 +682,47 @@ impl LabApp {
             }
             Ok(None) => {}
             Err(err) => self.note(LineKind::Error, err),
+        }
+    }
+
+    /// Length and change time of the two site lists on the share.
+    pub(crate) fn sites_stamp_now(&self) -> (Option<WriteStamp>, Option<WriteStamp>) {
+        let dir = self.cfg.config_dir();
+        (
+            write_stamp(&dir.join("AllowedSites.txt")),
+            write_stamp(&dir.join("BlockedSites.txt")),
+        )
+    }
+
+    /// Reads the site lists again when the phone changed them, unless the Websites page has
+    /// changes of its own that are not applied yet (those are kept, with a warning).
+    fn reload_sites_if_changed(&mut self) {
+        let now = self.sites_stamp_now();
+        let Some(last) = self.sites_stamp.replace(now) else {
+            return;
+        };
+        if last == now {
+            return;
+        }
+        if self.tab_unsaved(Tab::Websites) {
+            self.note(
+                LineKind::Warning,
+                "The site lists were changed from the phone. Your changes on the Websites page \
+                 are not applied yet: applying them replaces the phone's change.",
+            );
+            return;
+        }
+        let dir = self.cfg.config_dir();
+        match (
+            config::read_text(&dir.join("AllowedSites.txt")),
+            config::read_text(&dir.join("BlockedSites.txt")),
+        ) {
+            (Ok(allowed), Ok(blocked)) => {
+                self.websites.saved = (allowed.clone(), blocked.clone());
+                self.allowed_sites = allowed;
+                self.blocked_sites = blocked;
+            }
+            (Err(e), _) | (_, Err(e)) => self.note(LineKind::Error, e),
         }
     }
 
@@ -902,6 +947,7 @@ impl LabApp {
             }
             Err(e) => errors.push(e),
         }
+        self.sites_stamp = Some(self.sites_stamp_now());
         if !errors.is_empty() {
             self.lists_error = Some(errors.join("\n"));
         }

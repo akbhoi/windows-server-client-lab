@@ -16,12 +16,14 @@
 use crate::client_link::{self, ActivityKind};
 use crate::config::{self, AllowedPrograms, LabConfig};
 use crate::exam::{self, ExamMode};
+use crate::history::History;
 use crate::phone::{self, PhoneSettings};
 use crate::phone_auth::{self, KeyCache, Refused};
 use crate::practical::{self, PracticalDef, PracticalStatus};
 use crate::runner::ps_quote;
 use crate::schedule::Schedules;
 use crate::service::{self, note};
+use crate::websites::{self, List};
 use crate::wizard::SetupProgress;
 use crate::PcStatus;
 use chrono::{Local, NaiveDateTime};
@@ -45,6 +47,8 @@ pub const MAX_UPLOAD: usize = 20 * 1024 * 1024;
 const LOCK_WAIT: Duration = Duration::from_secs(20);
 /// The header the phone page sends with every change.
 const PAGE_HEADER: &str = "X-Lab-Phone";
+/// How many past practicals and exams the phone lists.
+const PAST_SHOWN: usize = 8;
 /// The words typed on the phone for the two biggest switches.
 pub const TYPED_EXAM: &str = "EXAM";
 pub const TYPED_OFF: &str = "OFF";
@@ -62,22 +66,17 @@ pub enum Action {
         #[serde(default)]
         pcs: Vec<String>,
     },
-    #[serde(rename_all = "PascalCase")]
-    PracticalStart {
-        title: String,
-        /// The kind of blank file, or the extension of the uploaded starting file.
-        extension: String,
-        /// The uploaded starting file's name, or empty for a blank file.
-        #[serde(default)]
-        upload: String,
-        #[serde(default)]
-        pcs: Vec<String>,
-        #[serde(default)]
-        ends_at: String,
-    },
+    PracticalStart(StartRequest),
     /// End the running practical or exam now (the service collects the work).
     End,
     CollectAgain,
+    /// Run the ended practical again for the next class.
+    ContinueNewClass,
+    /// Run a closed practical again as a new class.
+    #[serde(rename_all = "PascalCase")]
+    Resume {
+        id: String,
+    },
     /// Close an ended practical or exam (its collected work stays on the server).
     Close,
     #[serde(rename_all = "PascalCase")]
@@ -92,6 +91,14 @@ pub enum Action {
         #[serde(default)]
         typed: String,
     },
+    /// Changes to the allowed and blocked site lists, applied to the lab in one go.
+    #[serde(rename_all = "PascalCase")]
+    Sites {
+        #[serde(default)]
+        allowed: Vec<SiteChange>,
+        #[serde(default)]
+        blocked: Vec<SiteChange>,
+    },
     UpdatesNow,
     #[serde(rename_all = "PascalCase")]
     Backup {
@@ -102,6 +109,45 @@ pub enum Action {
     PhoneOff,
 }
 
+/// A practical or exam to start, as the phone's form sends it.
+#[derive(Deserialize, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct StartRequest {
+    /// "Practical" or "Exam".
+    pub kind: String,
+    pub title: String,
+    /// The kind of blank file, or the extension of the uploaded starting file.
+    pub extension: String,
+    /// The uploaded starting file's name, or empty for a blank file.
+    pub upload: String,
+    /// A website practical's address; empty for a file.
+    pub url: String,
+    /// Full screen (locked mode).
+    pub locked: bool,
+    /// Empty: all lab PCs.
+    pub pcs: Vec<String>,
+    pub ends_at: String,
+    /// Exams only: the academic session (2026-27) and the seat plan, one PC per line.
+    pub session: String,
+    pub seat_plan: String,
+}
+
+/// One change to a site list.
+#[derive(Deserialize, Debug, PartialEq, Eq, Clone)]
+#[serde(rename_all = "PascalCase")]
+pub struct SiteChange {
+    pub op: SiteOp,
+    pub site: String,
+}
+
+#[derive(Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
+pub enum SiteOp {
+    Add,
+    On,
+    Off,
+    Remove,
+}
+
 #[derive(Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
 pub enum PcDo {
     PowerOn,
@@ -109,6 +155,8 @@ pub enum PcDo {
     PowerOff,
     SignOut,
     Lock,
+    /// Apply the lab's rules (policies) now instead of within two hours.
+    ApplyRules,
 }
 
 impl PcDo {
@@ -119,6 +167,7 @@ impl PcDo {
             PcDo::PowerOff => "Shut down PCs",
             PcDo::SignOut => "Sign out PCs",
             PcDo::Lock => "Lock PCs",
+            PcDo::ApplyRules => "Apply rules now",
         }
     }
 }
@@ -448,9 +497,14 @@ pub struct State {
     pcs_refreshing: bool,
     pcs_error: String,
     activity: Option<ActivityView>,
+    past: Vec<PastView>,
+    past_error: String,
     exam_mode: Option<ExamModeView>,
     program_choices: Vec<Choice>,
     filter: String,
+    allowed_sites: Vec<SiteRow>,
+    blocked_sites: Vec<SiteRow>,
+    sites_error: String,
     updates: String,
     backups: Vec<BackupView>,
     extensions: Vec<&'static str>,
@@ -464,6 +518,35 @@ struct PcView {
     on: bool,
     problem: bool,
     update: String,
+    ip: String,
+    last_startup: String,
+    problems: Vec<String>,
+}
+
+/// A row of a site list: a section heading, or a site.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+struct SiteRow {
+    /// Empty for a site.
+    heading: String,
+    site: String,
+    note: String,
+    on: bool,
+    /// The lab network itself: it cannot be switched off or removed.
+    locked: bool,
+}
+
+/// A closed practical or exam.
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct PastView {
+    id: String,
+    kind: &'static str,
+    title: String,
+    session: String,
+    started: String,
+    checked_in: u32,
+    collected: u32,
 }
 
 #[derive(Serialize)]
@@ -474,6 +557,11 @@ struct ActivityView {
     started: String,
     ends_at: String,
     over: bool,
+    website: bool,
+    url: String,
+    locked: bool,
+    /// The how-manyth class of this practical (0 for the first).
+    round: u32,
     seats: Vec<SeatView>,
     checked_in: usize,
     handed_in: usize,
@@ -526,6 +614,25 @@ fn state(shared: &Arc<Mutex<Shared>>, email: &str) -> Result<State, String> {
     let def = PracticalDef::load()?;
     let status = PracticalStatus::load()?;
     let activity = def.map(|d| activity_view(&d, &status, now));
+    let (past, past_error) = match past_list() {
+        Ok(list) => (list, String::new()),
+        Err(e) => (
+            Vec::new(),
+            format!("The past practicals could not be read: {e}"),
+        ),
+    };
+    let dir = cfg.config_dir();
+    let (allowed_sites, blocked_sites, sites_error) = match (
+        config::read_text(&dir.join("AllowedSites.txt")),
+        config::read_text(&dir.join("BlockedSites.txt")),
+    ) {
+        (Ok(a), Ok(b)) => (
+            site_rows(&a, List::Allowed, &cfg.domain),
+            site_rows(&b, List::Blocked, &cfg.domain),
+            String::new(),
+        ),
+        (Err(e), _) | (_, Err(e)) => (Vec::new(), Vec::new(), e),
+    };
     let schedule = Schedules::load()?.updates;
     let updates = if schedule.enabled {
         match schedule.next_after(now) {
@@ -564,6 +671,9 @@ fn state(shared: &Arc<Mutex<Shared>>, email: &str) -> Result<State, String> {
                 on: p.online,
                 problem: crate::tabs::pcs::pc_has_error(p),
                 update: p.update_log.clone(),
+                ip: p.ip.clone(),
+                last_startup: p.last_log.clone(),
+                problems: p.problems.clone(),
             })
             .collect(),
         all_pcs: cfg.pc_names(),
@@ -571,6 +681,8 @@ fn state(shared: &Arc<Mutex<Shared>>, email: &str) -> Result<State, String> {
         pcs_refreshing: s.pcs.refreshing,
         pcs_error: s.pcs.error.clone(),
         activity,
+        past,
+        past_error,
         exam_mode: exam_mode.map(|m| ExamModeView {
             since: hm(m.started),
             applied: m.applied,
@@ -591,11 +703,69 @@ fn state(shared: &Arc<Mutex<Shared>>, email: &str) -> Result<State, String> {
         } else {
             progress.web_filter_mode.clone()
         },
+        allowed_sites,
+        blocked_sites,
+        sites_error,
         updates,
         backups,
         extensions: client_link::EXTENSIONS.to_vec(),
         service_note: String::new(),
     })
+}
+
+/// The rows of a site list as the phone shows them.
+fn site_rows(text: &str, list: List, domain: &str) -> Vec<SiteRow> {
+    websites::rows(text)
+        .into_iter()
+        .filter_map(|row| match row {
+            websites::Row::Heading(heading) => Some(SiteRow {
+                heading,
+                site: String::new(),
+                note: String::new(),
+                on: false,
+                locked: false,
+            }),
+            websites::Row::Site {
+                name,
+                note,
+                valid: true,
+                on,
+                ..
+            } => Some(SiteRow {
+                heading: String::new(),
+                locked: websites::is_locked_site(list, &name, domain),
+                site: name,
+                note,
+                on,
+            }),
+            // A line that is not an address: the server's Websites page shows it.
+            websites::Row::Site { .. } => None,
+        })
+        .collect()
+}
+
+/// The newest closed practicals and exams.
+fn past_list() -> Result<Vec<PastView>, String> {
+    let history = History::open_default()?;
+    let mut list = Vec::new();
+    for kind in [ActivityKind::Practical, ActivityKind::Exam] {
+        for p in history.past(kind, PAST_SHOWN)? {
+            list.push(PastView {
+                id: p.id,
+                kind: if kind == ActivityKind::Exam {
+                    "Exam"
+                } else {
+                    "Practical"
+                },
+                title: p.title,
+                session: p.session,
+                started: hm(p.started),
+                checked_in: p.checked_in,
+                collected: p.collected,
+            });
+        }
+    }
+    Ok(list)
 }
 
 fn load_programs(cfg: &LabConfig) -> Option<AllowedPrograms> {
@@ -611,7 +781,11 @@ fn activity_view(def: &PracticalDef, status: &PracticalStatus, now: NaiveDateTim
         let seat = (status.id == def.id)
             .then(|| status.seats.get(&pc))
             .flatten();
-        let (tile, text) = crate::practical_page::seat_view(seat, over, now);
+        let (tile, text) = if def.is_website() {
+            crate::practical_page::website_seat_view(seat, now)
+        } else {
+            crate::practical_page::seat_view(seat, over, now)
+        };
         let check_in = seat.and_then(|s| s.check_in.as_ref());
         if check_in.is_some() {
             checked_in += 1;
@@ -641,6 +815,10 @@ fn activity_view(def: &PracticalDef, status: &PracticalStatus, now: NaiveDateTim
         started: hm(def.started),
         ends_at: def.ends_at.clone(),
         over,
+        website: def.is_website(),
+        url: def.url.clone(),
+        locked: def.locked,
+        round: def.round,
         seats,
         checked_in,
         handed_in,
@@ -793,6 +971,11 @@ pub fn pc_body(cfg: &LabConfig, what: PcDo, pcs: &[String]) -> String {
             ps_quote(&cfg.script("Start-LabPCs.ps1")),
             names_list(pcs)
         ),
+        PcDo::ApplyRules => format!(
+            "& {} -ComputerName {}",
+            ps_quote(&cfg.script(crate::POLICY_REFRESH_SCRIPT)),
+            names_list(pcs)
+        ),
         _ => format!(
             "& {} -Action {} -ComputerName {}",
             ps_quote(&cfg.script("Invoke-LabPcAction.ps1")),
@@ -844,25 +1027,9 @@ fn act(
             let body = pc_body(&cfg, r#do, &pcs);
             start_job(shared, email, r#do.title(), body, After::Nothing)
         }
-        Action::PracticalStart {
-            title,
-            extension,
-            upload,
-            pcs,
-            ends_at,
-        } => {
+        Action::PracticalStart(request) => {
             let upload_name = lock(shared).upload.clone();
-            start_practical(
-                &cfg,
-                email,
-                &title,
-                &extension,
-                &upload,
-                &upload_name,
-                &pcs,
-                &ends_at,
-                now,
-            )
+            start_practical(&cfg, email, &request, &upload_name, now)
         }
         Action::End => change_activity(email, |def| {
             if def.is_over(now) {
@@ -875,6 +1042,22 @@ fn act(
             def.collect_again = def.collect_again.wrapping_add(1);
             Ok("collect again")
         }),
+        Action::ContinueNewClass => {
+            let def = PracticalDef::load()?.ok_or("Nothing is running.")?;
+            if !def.is_over(now) {
+                return Err("End it first.".into());
+            }
+            resume(email, &def, now)
+        }
+        Action::Resume { id } => {
+            if PracticalDef::load()?.is_some() {
+                return Err("A practical or exam is still open. End and close it first.".into());
+            }
+            let def = History::open_default()?
+                .definition(&id)?
+                .ok_or("That practical is not in the practical records.")?;
+            resume(email, &def, now)
+        }
         Action::Close => {
             let def = PracticalDef::load()?.ok_or("Nothing is running.")?;
             if !def.is_over(now) {
@@ -927,6 +1110,7 @@ fn act(
             };
             start_job(shared, email, title, body, After::Filter(mode))
         }
+        Action::Sites { allowed, blocked } => change_sites(shared, email, &cfg, &allowed, &blocked),
         Action::UpdatesNow => {
             if exam::is_on() {
                 return Err("Exam mode is on: updates wait until it is off.".into());
@@ -969,47 +1153,17 @@ fn act(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn start_practical(
     cfg: &LabConfig,
     email: &str,
-    title: &str,
-    extension: &str,
-    upload: &str,
+    request: &StartRequest,
     uploaded: &str,
-    pcs: &[String],
-    ends_at: &str,
     now: NaiveDateTime,
 ) -> Result<String, String> {
     if PracticalDef::load()?.is_some() {
         return Err("A practical or exam is still open. End and close it first.".into());
     }
-    let (start_file, extension) = if upload.is_empty() {
-        (String::new(), extension.trim().to_ascii_lowercase())
-    } else {
-        if upload != uploaded {
-            return Err("Upload the starting file again.".into());
-        }
-        let ext = Path::new(upload)
-            .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        (upload.to_string(), ext)
-    };
-    let computers = if pcs.is_empty() {
-        Vec::new()
-    } else {
-        checked_pcs(cfg, pcs)?
-    };
-    let mut def = PracticalDef {
-        kind: ActivityKind::Practical,
-        title: title.trim().to_string(),
-        start_file,
-        extension,
-        computers,
-        ends_at: ends_at.trim().to_string(),
-        ..PracticalDef::default()
-    };
+    let mut def = draft(cfg, request, uploaded)?;
     if let Some(problem) = def.problem() {
         return Err(problem.to_string());
     }
@@ -1024,11 +1178,195 @@ fn start_practical(
             .map_err(|e| format!("cannot copy the starting file: {e}"))?;
     }
     def.save()?;
+    let noun = if def.is_exam() { "Exam" } else { "Practical" };
     note(&format!(
-        "Phone ({email}): practical \"{}\" started.",
+        "Phone ({email}): {} \"{}\" started.",
+        noun.to_ascii_lowercase(),
         def.title
     ));
-    Ok("Practical started. Students can check in now.".into())
+    Ok(if def.is_website() {
+        format!("{noun} started. The website opens on the PCs within a few seconds.")
+    } else {
+        format!("{noun} started. Students can check in now.")
+    })
+}
+
+/// The practical or exam the phone's form describes (checked against the lab's lists).
+pub fn draft(
+    cfg: &LabConfig,
+    request: &StartRequest,
+    uploaded: &str,
+) -> Result<PracticalDef, String> {
+    let kind = match request.kind.as_str() {
+        "" | "Practical" => ActivityKind::Practical,
+        "Exam" => ActivityKind::Exam,
+        _ => return Err("Choose Practical or Exam.".into()),
+    };
+    let url = request.url.trim().to_string();
+    let (start_file, extension) = if !url.is_empty() {
+        (String::new(), String::new())
+    } else if request.upload.is_empty() {
+        (String::new(), request.extension.trim().to_ascii_lowercase())
+    } else {
+        if request.upload != uploaded {
+            return Err("Upload the starting file again.".into());
+        }
+        let ext = Path::new(&request.upload)
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        (request.upload.clone(), ext)
+    };
+    let computers = if request.pcs.is_empty() {
+        Vec::new()
+    } else {
+        checked_pcs(cfg, &request.pcs)?
+    };
+    let exam = kind == ActivityKind::Exam;
+    let seat_plan = if exam {
+        practical::parse_seat_plan(
+            &request.seat_plan,
+            &cfg.pc_names(),
+            &cfg.sections,
+            &cfg.class_sizes,
+        )?
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    Ok(PracticalDef {
+        kind,
+        session: if exam {
+            request.session.trim().to_string()
+        } else {
+            String::new()
+        },
+        seat_plan,
+        title: request.title.trim().to_string(),
+        start_file,
+        extension,
+        computers,
+        ends_at: request.ends_at.trim().to_string(),
+        url,
+        locked: request.locked,
+        ..PracticalDef::default()
+    })
+}
+
+/// Runs a practical again as its next class (as Continue in a new class / Resume in the window).
+fn resume(email: &str, def: &PracticalDef, now: NaiveDateTime) -> Result<String, String> {
+    if def.is_exam() {
+        return Err("An exam cannot run again as a new class.".into());
+    }
+    def.resumed(now).save()?;
+    note(&format!(
+        "Phone ({email}): \"{}\" continued in a new class.",
+        def.title
+    ));
+    Ok("Running again for the new class. Students get their last collected work back.".into())
+}
+
+/// Applies the phone's changes to one site list.
+pub fn apply_site_changes(
+    text: &str,
+    list: List,
+    changes: &[SiteChange],
+    domain: &str,
+) -> Result<String, String> {
+    let mut text = text.to_string();
+    for change in changes {
+        let site = change.site.trim();
+        if change.op == SiteOp::Add {
+            let name = websites::check_new_site(&text, site).map_err(|e| {
+                if e.is_empty() {
+                    "Write a website address.".to_string()
+                } else {
+                    e
+                }
+            })?;
+            websites::add_site(&mut text, &name);
+            continue;
+        }
+        if websites::is_locked_site(list, site, domain) {
+            return Err(format!(
+                "{site} is the lab network itself: it must stay on the allowed list."
+            ));
+        }
+        let (line, _) = websites::site_line(&text, site)
+            .ok_or_else(|| format!("{site} is not on the list any more."))?;
+        match change.op {
+            SiteOp::On => websites::set_line_on(&mut text, line, true),
+            SiteOp::Off => websites::set_line_on(&mut text, line, false),
+            _ => websites::remove_line(&mut text, line),
+        }
+    }
+    Ok(text)
+}
+
+/// Saves the changed site lists and, when the list in use changed, updates the filter.
+fn change_sites(
+    shared: &Arc<Mutex<Shared>>,
+    email: &str,
+    cfg: &LabConfig,
+    allowed: &[SiteChange],
+    blocked: &[SiteChange],
+) -> Result<String, String> {
+    if allowed.is_empty() && blocked.is_empty() {
+        return Err("Nothing to change.".into());
+    }
+    let dir = cfg.config_dir();
+    let (allowed_path, blocked_path) = (dir.join("AllowedSites.txt"), dir.join("BlockedSites.txt"));
+    // A list without changes is checked as it is and not written again.
+    let changed = |path: &Path, list: List, changes: &[SiteChange]| -> Result<String, String> {
+        let text = config::read_text(path)?;
+        if changes.is_empty() {
+            return Ok(text);
+        }
+        Ok(websites::clean_list_text(&apply_site_changes(
+            &text,
+            list,
+            changes,
+            &cfg.domain,
+        )?))
+    };
+    let new_allowed = changed(&allowed_path, List::Allowed, allowed)?;
+    let new_blocked = changed(&blocked_path, List::Blocked, blocked)?;
+    websites::check_lists(&new_allowed, &new_blocked, &cfg.domain)?;
+    let mode = SetupProgress::load_from(&SetupProgress::path())?
+        .unwrap_or_default()
+        .web_filter_mode;
+    let exam_on = exam::is_on();
+    let in_use = match mode.as_str() {
+        "AllowList" => !allowed.is_empty(),
+        "BlockList" => !blocked.is_empty(),
+        _ => false,
+    };
+    if in_use && !exam_on {
+        ensure_free(shared)?;
+    }
+    if !allowed.is_empty() {
+        config::write_text(&allowed_path, &new_allowed)?;
+    }
+    if !blocked.is_empty() {
+        config::write_text(&blocked_path, &new_blocked)?;
+    }
+    note(&format!(
+        "Phone ({email}): site lists changed ({} allowed, {} blocked change(s)).",
+        allowed.len(),
+        blocked.len()
+    ));
+    if exam_on {
+        return Ok("Saved. The PCs get the lists when exam mode is turned off.".into());
+    }
+    if !in_use {
+        return Ok(match mode.as_str() {
+            "" => "Saved. Tap Allow-list or Block-list to put it to use on the PCs.".into(),
+            "Off" => "Saved. The web filter is off; the lists are used when it is on again.".into(),
+            _ => "Saved. The list you changed is not in use now, so the PCs need no update.".into(),
+        });
+    }
+    let (mode, body) = filter_body(cfg, &mode)?;
+    start_job(shared, email, "Website lists", body, After::Filter(mode))
+        .map_err(|e| format!("The lists are saved but not on the PCs yet: {e}"))
 }
 
 fn change_activity(
@@ -1309,5 +1647,171 @@ mod tests {
             Some("A.b")
         );
         assert!(query_value("x=1", "name").is_none());
+    }
+
+    #[test]
+    fn practical_start_is_read_from_json() {
+        let a: Action = serde_json::from_str(
+            r#"{"Action":"PracticalStart","Kind":"Exam","Title":"Final","Session":"2026-27",
+               "Url":"https://forms.example.org/t","Locked":true,"Pcs":["LAB-01"]}"#,
+        )
+        .unwrap();
+        let Action::PracticalStart(r) = a else {
+            panic!("not a start: {a:?}")
+        };
+        assert_eq!(r.kind, "Exam");
+        assert!(r.locked);
+        assert_eq!(r.pcs, vec!["LAB-01"]);
+        // The form of earlier versions (no kind, no website) still works.
+        let a: Action = serde_json::from_str(
+            r#"{"Action":"PracticalStart","Title":"T","Extension":"docx","Upload":"","Pcs":[],"EndsAt":""}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(a, Action::PracticalStart(StartRequest { ref kind, .. }) if kind.is_empty())
+        );
+        let a: Action = serde_json::from_str(r#"{"Action":"Resume","Id":"x"}"#).unwrap();
+        assert_eq!(a, Action::Resume { id: "x".into() });
+        let a: Action = serde_json::from_str(
+            r#"{"Action":"Sites","Allowed":[{"Op":"Add","Site":"example.org"}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(a, Action::Sites { ref blocked, .. } if blocked.is_empty()));
+        assert!(serde_json::from_str::<Action>(
+            r#"{"Action":"Sites","Allowed":[{"Op":"Replace","Site":"x"}]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_start_form_becomes_a_practical() {
+        let c = cfg();
+        let website = StartRequest {
+            title: "Quiz".into(),
+            url: " https://forms.example.org/quiz ".into(),
+            extension: "docx".into(),
+            locked: true,
+            ..StartRequest::default()
+        };
+        let def = draft(&c, &website, "").unwrap();
+        assert!(def.is_website() && def.locked && !def.is_exam());
+        assert!(def.extension.is_empty() && def.start_file.is_empty());
+        assert_eq!(def.problem(), None);
+
+        let exam = StartRequest {
+            kind: "Exam".into(),
+            title: "Final".into(),
+            extension: "xlsx".into(),
+            session: "2026-27".into(),
+            pcs: vec!["lab-02".into()],
+            ..StartRequest::default()
+        };
+        let def = draft(&c, &exam, "").unwrap();
+        assert!(def.is_exam());
+        assert_eq!(def.computers, vec!["LAB-02"]);
+        assert_eq!(def.problem(), None);
+
+        let bad = StartRequest {
+            kind: "Party".into(),
+            ..StartRequest::default()
+        };
+        assert!(draft(&c, &bad, "").is_err());
+        let stale = StartRequest {
+            title: "T".into(),
+            upload: "old.docx".into(),
+            ..StartRequest::default()
+        };
+        assert!(draft(&c, &stale, "new.docx").is_err());
+        let wrong_pc = StartRequest {
+            title: "T".into(),
+            extension: "docx".into(),
+            pcs: vec!["LAB-77".into()],
+            ..StartRequest::default()
+        };
+        assert!(draft(&c, &wrong_pc, "").is_err());
+    }
+
+    fn change(op: SiteOp, site: &str) -> SiteChange {
+        SiteChange {
+            op,
+            site: site.into(),
+        }
+    }
+
+    #[test]
+    fn site_changes_edit_the_list_text() {
+        let list = "# --- Lab ---\nlab.internal\n\n# --- School ---\nexample.org  # main\n";
+        let text = apply_site_changes(
+            list,
+            List::Allowed,
+            &[
+                change(SiteOp::Add, "https://www.khanacademy.org/math"),
+                change(SiteOp::Off, "example.org"),
+            ],
+            "lab.internal",
+        )
+        .unwrap();
+        assert!(text.contains("khanacademy.org"));
+        assert!(text.contains("# off: example.org"));
+        let rows = site_rows(&text, List::Allowed, "lab.internal");
+        assert!(rows
+            .iter()
+            .any(|r| r.site == "lab.internal" && r.locked && r.on));
+        assert!(rows
+            .iter()
+            .any(|r| r.site == "example.org" && !r.on && r.note == "main"));
+        assert!(rows.iter().any(|r| r.heading == "School"));
+
+        let back = apply_site_changes(
+            &text,
+            List::Allowed,
+            &[change(SiteOp::On, "example.org")],
+            "lab.internal",
+        )
+        .unwrap();
+        assert!(back
+            .lines()
+            .any(|l| l.trim_start().starts_with("example.org")));
+        let removed = apply_site_changes(
+            &back,
+            List::Allowed,
+            &[change(SiteOp::Remove, "example.org")],
+            "lab.internal",
+        )
+        .unwrap();
+        assert!(!removed.contains("example.org"));
+
+        // The lab network stays, a site cannot be added twice, an unknown one is refused.
+        for bad in [
+            change(SiteOp::Remove, "lab.internal"),
+            change(SiteOp::Off, "LAB.INTERNAL"),
+            change(SiteOp::Add, "example.org"),
+            change(SiteOp::Add, ""),
+            change(SiteOp::Add, "not an address"),
+            change(SiteOp::Remove, "nowhere.org"),
+        ] {
+            assert!(
+                apply_site_changes(
+                    list,
+                    List::Allowed,
+                    std::slice::from_ref(&bad),
+                    "lab.internal"
+                )
+                .is_err(),
+                "{bad:?}"
+            );
+        }
+        // On the blocked list the lab's name is not locked (and is refused when saving).
+        assert!(websites::check_lists(list, "lab.internal\n", "lab.internal").is_err());
+        assert!(websites::check_lists(list, "games.example\n", "lab.internal").is_ok());
+        assert!(websites::check_lists("example.org\n", "", "lab.internal").is_err());
+    }
+
+    #[test]
+    fn apply_rules_runs_the_policy_refresh() {
+        let c = cfg();
+        let body = pc_body(&c, PcDo::ApplyRules, &["LAB-03".into()]);
+        assert!(body.contains(crate::POLICY_REFRESH_SCRIPT));
+        assert!(body.ends_with("-ComputerName 'LAB-03'"));
     }
 }

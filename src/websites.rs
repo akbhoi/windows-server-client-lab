@@ -223,8 +223,54 @@ pub fn change_count(saved: &str, now: &str) -> usize {
 
 /// Sites that must never be removed from the allowed list: the lab network itself.
 fn locked(app: &LabApp, list: List, name: &str) -> bool {
+    is_locked_site(list, name, &app.cfg.domain)
+}
+
+/// True for the lab network's own names, which the allowed list must keep (`domain` is the
+/// lab's domain, `lab.internal`).
+pub fn is_locked_site(list: List, name: &str, domain: &str) -> bool {
     list == List::Allowed
-        && (name.eq_ignore_ascii_case(&app.cfg.domain) || name.eq_ignore_ascii_case("in-addr.arpa"))
+        && (name.eq_ignore_ascii_case(domain) || name.eq_ignore_ascii_case("in-addr.arpa"))
+}
+
+/// The line of a site in a list (switched on or off), by its cleaned name.
+pub fn site_line(text: &str, name: &str) -> Option<(usize, bool)> {
+    rows(text).into_iter().find_map(|row| match row {
+        Row::Site {
+            line,
+            name: n,
+            on,
+            valid: true,
+            ..
+        } if n.eq_ignore_ascii_case(name) => Some((line, on)),
+        _ => None,
+    })
+}
+
+/// Why the two lists cannot be saved, or how many sites each has switched on.
+pub fn check_lists(allowed: &str, blocked: &str, domain: &str) -> Result<(usize, usize), String> {
+    let (good_allowed, bad_allowed) = validate::parse_site_list(allowed);
+    let (good_blocked, bad_blocked) = validate::parse_site_list(blocked);
+    if !bad_allowed.is_empty() || !bad_blocked.is_empty() {
+        let bad: Vec<String> = bad_allowed.into_iter().chain(bad_blocked).collect();
+        return Err(format!(
+            "Not saved: these lines are not website addresses: {}",
+            bad.join(", ")
+        ));
+    }
+    let domain = domain.to_ascii_lowercase();
+    if !good_allowed.contains(&domain) {
+        return Err(format!(
+            "Not saved: the allowed list must keep \"{domain}\" (the lab network itself), or \
+             the PCs stop working."
+        ));
+    }
+    if good_blocked.contains(&domain) {
+        return Err(format!(
+            "Not saved: \"{domain}\" (the lab network) must not be blocked."
+        ));
+    }
+    Ok((good_allowed.len(), good_blocked.len()))
 }
 
 fn text_of(app: &mut LabApp, list: List) -> &mut String {
@@ -636,37 +682,14 @@ fn apply(app: &mut LabApp, allowed_changed: bool, blocked_changed: bool) {
 
 /// Checks and saves both lists. Returns false (and says why) when they cannot be saved.
 pub fn save_sites(app: &mut LabApp) -> bool {
-    let (allowed, bad_allowed) = validate::parse_site_list(&app.allowed_sites);
-    let (blocked, bad_blocked) = validate::parse_site_list(&app.blocked_sites);
-    if !bad_allowed.is_empty() || !bad_blocked.is_empty() {
-        let bad: Vec<String> = bad_allowed.into_iter().chain(bad_blocked).collect();
-        app.note(
-            LineKind::Error,
-            format!(
-                "Not saved: these lines are not website addresses: {}",
-                bad.join(", ")
-            ),
-        );
-        return false;
-    }
-    let domain = app.cfg.domain.to_ascii_lowercase();
-    if !allowed.contains(&domain) {
-        app.note(
-            LineKind::Error,
-            format!(
-                "Not saved: the allowed list must keep \"{domain}\" (the lab network itself), or \
-                 the PCs stop working."
-            ),
-        );
-        return false;
-    }
-    if blocked.contains(&domain) {
-        app.note(
-            LineKind::Error,
-            format!("Not saved: \"{domain}\" (the lab network) must not be blocked."),
-        );
-        return false;
-    }
+    let (allowed, blocked) =
+        match check_lists(&app.allowed_sites, &app.blocked_sites, &app.cfg.domain) {
+            Ok(counts) => counts,
+            Err(e) => {
+                app.note(LineKind::Error, e);
+                return false;
+            }
+        };
     let dir = app.cfg.config_dir();
     let allowed_text = clean_list_text(&app.allowed_sites);
     let blocked_text = clean_list_text(&app.blocked_sites);
@@ -676,13 +699,10 @@ pub fn save_sites(app: &mut LabApp) -> bool {
         Ok(()) => {
             app.runner.note(
                 LineKind::Info,
-                format!(
-                    "Lists saved ({} allowed, {} blocked).",
-                    allowed.len(),
-                    blocked.len()
-                ),
+                format!("Lists saved ({allowed} allowed, {blocked} blocked)."),
             );
             app.websites.saved = (allowed_text.clone(), blocked_text.clone());
+            app.sites_stamp = Some(app.sites_stamp_now());
             app.allowed_sites = allowed_text;
             app.blocked_sites = blocked_text;
             true

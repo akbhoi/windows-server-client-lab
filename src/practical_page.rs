@@ -676,7 +676,7 @@ pub(crate) fn seat_view(seat: Option<&Seat>, over: bool, now: NaiveDateTime) -> 
 }
 
 /// A seat of a website practical: there is no check-in, so only whether Lab Client is there.
-fn website_seat_view(seat: Option<&Seat>, now: NaiveDateTime) -> (PcState, String) {
+pub(crate) fn website_seat_view(seat: Option<&Seat>, now: NaiveDateTime) -> (PcState, String) {
     let seen = seat
         .and_then(|s| s.last_seen)
         .is_some_and(|t| (now - t).num_seconds() <= QUIET_SECONDS);
