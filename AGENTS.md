@@ -5,10 +5,13 @@ Instructions for any coding agent (Claude Code, Codex, Copilot, …) working in 
 ## What this project is
 
 **Lab Manager** is a Windows desktop app (Rust + egui/eframe) that sets up and runs a school
-computer lab without the terminal or the Group Policy Management console:
+computer lab without the terminal or the Group Policy Management console. It is meant for any
+school: every name, address and count below is a default in `config/lab.json` that the user
+changes in the setup wizard or Settings, so never hard-code them.
 
 - Windows Server 2025 domain controller **SERVER01** (domain `lab.internal`, NetBIOS `LAB`)
-- 39 student PCs **LAB-01 … LAB-39** (36 × Windows 11 IoT Enterprise, 3 × Windows 11 Pro)
+- 1 to 99 student PCs, default 39: **LAB-01 … LAB-39** (Windows 11 Pro, Education, Enterprise
+  or IoT Enterprise, in any mix; Keyboard Filter needs one of the last three)
 - the server doubles as the 40th student seat, unless `ServerIsStudentSeat` is false (dedicated server)
 - students sign in automatically as one restricted account (`LAB\student`), which is reset at
   every restart; files in `C:\StudentFiles` (= Documents) are kept
@@ -124,7 +127,7 @@ matching `Invoke-LabSetup.ps1 -Step EdgeAllowList|EdgeOpen` in one task (`filter
 
 ## Testing reality
 
-- Rust side: compiled, clippy-clean, 91 unit tests. The UI before the 2026 overhaul was clicked
+- Rust side: compiled, clippy-clean, unit and end-to-end tests (`cargo test --workspace`). The UI before the 2026 overhaul was clicked
   through on Windows 11; the overhauled UI so far only on Linux (Xvfb) with a fake powershell.
   All code and tests live in the library: the executable carries the requireAdministrator
   manifest, so a test program built from it could not start without elevation.

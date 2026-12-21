@@ -371,8 +371,13 @@ pub fn parse_detect(output: &[String]) -> Result<Detected, String> {
     serde_json::from_str(&line[DETECT_PREFIX.len()..]).map_err(|e| e.to_string())
 }
 
-/// Uses what Detect found: picks the connected adapter if none is chosen yet.
+/// Uses what Detect found: picks the connected adapter if none is chosen yet, and takes the
+/// server's own time zone while the setting is still the shipped default.
 pub fn apply_detected(app: &mut LabApp, detected: Detected) {
+    let zone = detected.time_zone.trim();
+    if !zone.is_empty() && app.cfg.time_zone == LabConfig::default().time_zone {
+        app.cfg.time_zone = zone.to_string();
+    }
     if app.adapter.trim().is_empty() {
         let connected = detected
             .adapters
