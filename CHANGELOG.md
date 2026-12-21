@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.5.0 — 2026-12-21
+
+- Changed: the **Practical** and **Exam** tabs are now one **Practical & exam** page. A Type
+  dropdown (Practical or Exam) at the top of the form chooses which one to start; Exam adds the
+  session and the seat plan. Past practicals and exams are in one list with a Type column.
+- New: **End and shut down** on the Practical & exam page. It ends the practical or exam, waits
+  until each student's work is collected, then powers off the PCs that took part. A PC whose work
+  is not in after 3 minutes stays on and is named on the page. Lab Manager must stay open while
+  it waits.
+- New: **phone access** can start a practical or exam with a blank file, a starting file or a
+  website, in full screen, on all or some PCs, and resume a past one. Exam mode moved to the
+  Class tab. The new Websites tab shows the allowed and blocked lists: add, switch off or remove a
+  site, then Apply to the lab. The PCs tab has Apply rules now, a Problems filter and the details
+  of one PC.
+- Fixed: the startup check no longer shows an **ERROR for Keyboard Filter** while the PC waits
+  for a real restart after the filter was switched on. It logs that it waits instead, and a
+  service that still does not start logs Windows' own reason. Windows Pro PCs log once that they
+  have no Keyboard Filter.
+
 ## 2.4.2 — 2026-12-21
 
 - Fixed: **Power on (Wake-on-LAN) works on PCs without a Wake-on-LAN setting in the BIOS.** The
