@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.2 — 2026-12-21
+
+- Fixed: **Power on (Wake-on-LAN) works on PCs without a Wake-on-LAN setting in the BIOS.** The
+  startup script now also allows the wired network card to wake the PC ("Allow this device to
+  wake the computer"), which Windows had left off on the IoT Enterprise PCs.
+- Changed: **Power off uses a hybrid shutdown**, because those PCs wake only from that and not
+  from a full shutdown. Power on then restarts each PC once, so students still get a fresh
+  student account. Keep the PCs plugged in: after a power cut, switch them on by hand. The
+  students' own Shut down stays a full shutdown.
+
 ## 2.4.1 — 2026-12-21
 
 - Fixed: **unsaved work in a blank LibreOffice file is no longer lost** at Submit and at time up.
