@@ -429,7 +429,10 @@ function Enable-WakeOnLan {
     $wired = @(Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' -and $_.Status -ne 'Disabled' })
     # Devices allowed to wake the PC (Device Manager: "Allow this device to wake the computer"),
     # listed by their device name, which is the card's InterfaceDescription.
-    $armed = @(Invoke-Powercfg @('/devicequery', 'wake_armed') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    # A failed query must not stop the card settings below; every card is then armed again.
+    $armed = @()
+    try { $armed = @(Invoke-Powercfg @('/devicequery', 'wake_armed') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    catch { Write-Log ('WARNING  Wake-on-LAN: could not list the devices allowed to wake the PC: {0}' -f $_.Exception.Message) }
     foreach ($adapter in $wired) {
         $known = $false
         $properties = @(Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties)
