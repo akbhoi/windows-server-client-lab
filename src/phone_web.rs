@@ -749,7 +749,7 @@ fn past_list() -> Result<Vec<PastView>, String> {
     let history = History::open_default()?;
     let mut list = Vec::new();
     for kind in [ActivityKind::Practical, ActivityKind::Exam] {
-        for p in history.past(kind, PAST_SHOWN)? {
+        for p in history.past(Some(kind), PAST_SHOWN)? {
             list.push(PastView {
                 id: p.id,
                 kind: if kind == ActivityKind::Exam {

@@ -519,25 +519,58 @@ $FreedKeys = @('Shift+Ctrl+Esc', 'Win+L', 'Windows', 'Ctrl+Esc', 'Alt+Tab', 'Alt
 # Windows key, which students press by chance. 70 is the scan code of Scroll Lock.
 $BreakoutKey = 70
 
+function Start-LabKeyboardFilter {
+    # Returns $true when the Keyboard Filter service runs, $false when it cannot yet (or never will
+    # on this PC); throws with Windows' reason when the service does not start.
+    $marker = Join-Path $env:ProgramData 'LabManager\keyboard-filter-unavailable'
+    if (Test-Path -LiteralPath $marker) { return $false }
+    # Windows Pro lists the feature too, but its service does not start there (Microsoft supports
+    # Keyboard Filter only on Enterprise, Education and IoT Enterprise, LTSC included).
+    $edition = [string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').EditionID
+    $feature = @()
+    if ($edition -match '^(Enterprise|IoTEnterprise|Education)') {
+        $feature = @(Get-WindowsOptionalFeature -Online | Where-Object FeatureName -eq 'Client-KeyboardFilter')
+    }
+    if ($feature.Count -eq 0) {
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $marker) -Force
+        Set-Content -LiteralPath $marker -Value ('Windows {0} has no Keyboard Filter.' -f $edition) -Encoding UTF8
+        Write-Log ('KEYS     Windows {0} has no Keyboard Filter: Ctrl+Alt+Del cannot be blocked' -f $edition)
+        return $false
+    }
+    $state = [string]$feature[0].State
+    if ($state -eq 'Disabled' -or $state -eq 'DisabledWithPayloadRemoved') {
+        $null = Enable-WindowsOptionalFeature -Online -FeatureName 'Client-KeyboardFilter' -All -NoRestart
+        Write-Log 'KEYS     Keyboard Filter switched on: Ctrl+Alt+Del is blocked after the next restart'
+        return $false
+    }
+    if ($state -ne 'Enabled') {
+        # EnablePending: the service is already listed but cannot start before Windows has really
+        # restarted (a hybrid shutdown or a fast-startup boot does not finish the feature).
+        Write-Log ('KEYS     Keyboard Filter waits for a restart of this PC ({0})' -f $state)
+        return $false
+    }
+    $service = @(Get-Service | Where-Object Name -eq 'MsKeyboardFilter')
+    if ($service.Count -eq 0) { throw 'the Keyboard Filter feature is on, but its service is missing' }
+    if ($service[0].Status -ne 'Running') {
+        if ([string]$service[0].StartType -ne 'Automatic') { Set-Service -Name 'MsKeyboardFilter' -StartupType Automatic }
+        try { Start-Service -Name 'MsKeyboardFilter' }
+        catch {
+            # Start-Service hides Windows' own reason in the inner exception: log that one.
+            $reason = $_.Exception.Message
+            if ($_.Exception.InnerException) { $reason = $_.Exception.InnerException.Message }
+            throw ('its service does not start: {0}' -f $reason)
+        }
+    }
+    return $true
+}
+
 function Set-LabKeyboardFilter {
     # Keyboard Filter (Windows IoT Enterprise, Enterprise and Education; not Pro) is switched on once
-    # and works from the next start on. It never blocks keys for administrators.
+    # and works after the next real restart. It never blocks keys for administrators.
     $service = @(Get-Service | Where-Object Name -eq 'MsKeyboardFilter')
-    if ($service.Count -eq 0) {
-        $marker = Join-Path $env:ProgramData 'LabManager\keyboard-filter-unavailable'
-        if (Test-Path -LiteralPath $marker) { return }
-        $feature = @(Get-WindowsOptionalFeature -Online | Where-Object FeatureName -eq 'Client-KeyboardFilter')
-        if ($feature.Count -eq 0) {
-            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $marker) -Force
-            Set-Content -LiteralPath $marker -Value 'This edition of Windows has no Keyboard Filter.' -Encoding UTF8
-            Write-Log 'KEYS     this edition of Windows has no Keyboard Filter: Ctrl+Alt+Del cannot be blocked'
-            return
-        }
-        $null = Enable-WindowsOptionalFeature -Online -FeatureName 'Client-KeyboardFilter' -All -NoRestart
-        Write-Log 'KEYS     Keyboard Filter switched on: Ctrl+Alt+Del is blocked from the next start on'
-        return
+    if ($service.Count -eq 0 -or $service[0].Status -ne 'Running') {
+        if (-not (Start-LabKeyboardFilter)) { return }
     }
-    if ($service[0].Status -ne 'Running') { Start-Service -Name 'MsKeyboardFilter' }
     $namespace = 'root\standardcimv2\embedded'
     $keys = @(Get-CimInstance -Namespace $namespace -ClassName 'WEKF_PredefinedKey')
     $changed = 0
