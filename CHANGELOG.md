@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.4.1 — 2026-12-21
 
 - Fixed: **unsaved work in a blank LibreOffice file is no longer lost** at Submit and at time up.
   Lab Client took the open file for a closed one until its first save, so it neither saved nor

@@ -3,7 +3,7 @@ members = [".", "client"]
 
 [package]
 name = "lab-manager"
-version = "2.4.0"
+version = "2.4.1"
 edition = "2021"
 description = "Manage the school computer lab (Windows Server 2025 domain) without the terminal"
 publish = false
