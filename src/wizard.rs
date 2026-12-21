@@ -375,7 +375,13 @@ pub fn parse_detect(output: &[String]) -> Result<Detected, String> {
 /// server's own time zone while the setting is still the shipped default.
 pub fn apply_detected(app: &mut LabApp, detected: Detected) {
     let zone = detected.time_zone.trim();
-    if !zone.is_empty() && app.cfg.time_zone == LabConfig::default().time_zone {
+    if !zone.is_empty()
+        && app
+            .cfg
+            .time_zone
+            .trim()
+            .eq_ignore_ascii_case(&LabConfig::default().time_zone)
+    {
         app.cfg.time_zone = zone.to_string();
     }
     if app.adapter.trim().is_empty() {
