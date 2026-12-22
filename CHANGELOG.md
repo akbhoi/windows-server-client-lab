@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.6.0 — 2026-12-22
 
 - New: **Start in Lab Client** (PCs page and its right-click menu, off by default). The chosen PCs
   show Lab Client's home screen instead of the Windows desktop from the moment the student signs

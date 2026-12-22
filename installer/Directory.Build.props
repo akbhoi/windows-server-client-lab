@@ -1,0 +1,7 @@
+<Project>
+  <!-- A work folder for each project: with one shared obj folder NuGet restores only one of the
+       two, and on a clean PC the setup .exe is then built without its WiX extension. -->
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>
