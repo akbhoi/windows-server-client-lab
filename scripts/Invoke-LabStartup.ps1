@@ -410,8 +410,8 @@ function Disable-Bluetooth {
 
 function Enable-WakeOnLan {
     # Lets the wired network card switch the PC on when the server sends a magic packet
-    # (Lab Manager: Power on). Changes a setting only when it differs, because a change restarts
-    # the network card for a moment. Setting names differ between card makers: the common ones
+    # (Lab Manager: Power on), and nothing else. Changes a setting only when it differs, because
+    # a change restarts the network card for a moment. Setting names differ between card makers: the common ones
     # are tried, and a wired card without any of them is a WARNING.
     # Every enabled wired card, also one without a cable right now or still starting up.
     $wired = @(Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' -and $_.Status -ne 'Disabled' })
@@ -448,6 +448,21 @@ function Enable-WakeOnLan {
         if (-not $known) {
             Write-Log ('WARNING  Wake-on-LAN: no wake setting found on {0} ({1}); check the BIOS and the card driver' -f $adapter.Name, $adapter.InterfaceDescription)
         }
+        # Only a magic packet may wake the PC. "Wake on pattern match" is on by default and also
+        # wakes it for ordinary traffic (e.g. the server looking for the PC at every status check),
+        # so the PC would come back on by itself right after a hybrid shutdown.
+        try {
+            $pattern = @($properties | Where-Object RegistryKeyword -eq '*WakeOnPattern') | Select-Object -First 1
+            if ($pattern -and [string]$pattern.RegistryValue -ne '0') {
+                Set-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword '*WakeOnPattern' -RegistryValue 0 -NoRestart
+                Write-Log ('WAKE     {0}: *WakeOnPattern turned off' -f $adapter.Name)
+            }
+            if ($power -and [string]$power.WakeOnPattern -eq 'Enabled') {
+                Set-NetAdapterPowerManagement -Name $adapter.Name -WakeOnPattern Disabled -NoRestart
+                Write-Log ('WAKE     {0}: "Wake on pattern match" turned off' -f $adapter.Name)
+            }
+        }
+        catch { Write-Log ('WARNING  Wake-on-LAN: "Wake on pattern match" not turned off on {0}, so the PC may switch itself on: {1}' -f $adapter.Name, $_.Exception.Message) }
         # Without this the card's wake settings above are not used: Windows only prepares a card
         # that may wake the PC before a hybrid shutdown (Fast Startup), hibernation or sleep.
         $device = [string]$adapter.InterfaceDescription

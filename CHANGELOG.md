@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: PCs could **switch themselves on again after Power off**. The network card was allowed to
+  wake the PC for ordinary network traffic, not only for Power on's signal. The startup script now
+  turns that off ("Wake on pattern match"). Restart each PC twice after the update: the first
+  restart changes the setting, the second makes sure the network card uses it.
+
 ## 2.5.1 — 2026-12-22
 
 - Changed: the default time zone of a new lab is **UTC**, and **Detect** in the setup wizard
