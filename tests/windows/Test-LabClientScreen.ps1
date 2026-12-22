@@ -51,7 +51,6 @@ public static class Win {
         EnumWindows((h, p) => { if (h == window) { at = i; return false; } i++; return true; }, IntPtr.Zero);
         return at;
     }
-    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
     // The PC's own open windows (GitHub's console) would have buttons in the bar too.
     public static void HideAll() {
         EnumWindows((h, p) => {
@@ -232,8 +231,8 @@ try {
     Test-That 'the home screen comes back after the practical' (Wait-For { -not [Win]::OnTop((Get-Client)) -and [Win]::WorkArea().Bottom -lt $Screen.Height } 25)
     Test-That 'the kept practical is forgotten' (Wait-For { -not (Test-Path -LiteralPath (Join-Path $files '.lab-client.json')) })
     Test-That 'no program was closed' (@(Get-Process -Name lab-test).Count -eq 2)
-    Write-Host ('SM_ARRANGE {0}' -f [Win]::GetSystemMetrics(56))
     Test-That 'minimised programs leave nothing on the screen' (Wait-For { @(@('Lab test program', 'Late program') | Where-Object { [Win]::Of([Win]::Find($_)).Left -gt -30000 }).Count -eq 0 })
+    Write-Host ([Win]::All())
     Start-Sleep -Seconds 1; Save-Picture '6-home-again'
     [Win]::Click(200, $barY)
     Test-That 'a program from before the practical can be opened again' (Wait-For { @(@('Lab test program', 'Late program') | Where-Object { -not [Win]::IsIconic([Win]::Find($_)) }).Count -gt 0 })

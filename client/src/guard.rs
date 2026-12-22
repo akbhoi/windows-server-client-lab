@@ -156,14 +156,13 @@ mod imp {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
-        GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
-        IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowLongPtrW,
-        SetWindowPlacement, SetWindowPos, ShowWindowAsync, SystemParametersInfoW, ARW_HIDE,
-        GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_BOTTOM, MINIMIZEDMETRICS, SM_CXSCREEN, SM_CYSCREEN,
-        SPIF_SENDCHANGE, SPI_GETMINIMIZEDMETRICS, SPI_GETWORKAREA, SPI_SETMINIMIZEDMETRICS,
-        SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNA,
-        WINDOWPLACEMENT, WPF_ASYNCWINDOWPLACEMENT, WPF_SETMINPOSITION, WS_CAPTION,
+        GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+        IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+        ShowWindowAsync, SystemParametersInfoW, ARW_HIDE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+        HWND_BOTTOM, MINIMIZEDMETRICS, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
+        SPI_GETMINIMIZEDMETRICS, SPI_GETWORKAREA, SPI_SETMINIMIZEDMETRICS, SPI_SETWORKAREA,
+        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNA, WS_CAPTION,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
         WS_MINIMIZEBOX,
     };
@@ -633,17 +632,18 @@ mod imp {
         if unsafe { GetWindowRect(hwnd, &mut r) } == 0 || r.left <= OFF_SCREEN {
             return;
         }
-        let mut place: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
-        place.length = size_of::<WINDOWPLACEMENT>() as u32;
-        // A window that closed meanwhile fails here, and there is nothing left to move.
-        if unsafe { GetWindowPlacement(hwnd, &mut place) } == 0 {
-            return;
+        // Not SetWindowPlacement: Windows moves its positions back onto the screen.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                OFF_SCREEN,
+                OFF_SCREEN,
+                0,
+                0,
+                SWP_ASYNCWINDOWPOS | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
-        place.flags |= WPF_SETMINPOSITION | WPF_ASYNCWINDOWPLACEMENT;
-        place.showCmd = SW_SHOWMINNOACTIVE as u32;
-        place.ptMinPosition.x = OFF_SCREEN;
-        place.ptMinPosition.y = OFF_SCREEN;
-        unsafe { SetWindowPlacement(hwnd, &place) };
     }
 
     fn parameters(
