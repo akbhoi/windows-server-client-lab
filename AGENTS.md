@@ -68,6 +68,10 @@ cargo fmt --check
 powershell -File installer\build.ps1   # release build + dist\LabManager-<v>.msi / -Setup-<v>.exe
 ```
 
+`.github/workflows/ci.yml` runs these checks on every pull request, on Linux and Windows, with
+the script checks and the Windows tests in `tests/windows/` (`Test-LabClientScreen.ps1` changes the PC it
+runs on: only on GitHub's machine or a throwaway VM).
+
 The installer needs the .NET SDK and a once-per-PC acceptance of the WiX v7 licence (README,
 "Building the installer"); never accept it on the user's behalf.
 

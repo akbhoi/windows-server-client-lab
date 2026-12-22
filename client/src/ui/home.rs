@@ -252,6 +252,9 @@ impl ClientApp {
             if bar_button(ui, &format!("{}  Home", icon::PCS)) {
                 home.page = HomePage::Programs;
                 home.power = None;
+                if let Some(ours) = self.hwnd {
+                    home.error = win::show_window(ours.raw()).err().unwrap_or_default();
+                }
             }
             ui.add_space(space::S);
             let room = ui.available_width() - 90.0;

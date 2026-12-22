@@ -159,9 +159,11 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     imp::open_path(path)
 }
 
-/// Brings a window of the home screen's bar to the front.
+/// The home screen's bar: puts a program's window, or Lab Client's own, in front of the others.
+/// Having the keyboard is not enough: the window may still be behind them.
 pub fn show_window(hwnd: isize) -> Result<(), String> {
-    imp::bring_to_front(hwnd as imp::Handle)
+    imp::bring_to_front(hwnd as imp::Handle)?;
+    imp::raise(hwnd as imp::Handle)
 }
 
 /// Locked mode: sets the keyboard hook that swallows the Windows key, Alt+Tab, Alt+Esc and
@@ -210,9 +212,9 @@ mod imp {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, EnumWindows, GetForegroundWindow, GetLastActivePopup, GetMessageW,
         GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-        IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowsHookExW, ShowWindow,
-        HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE,
-        WM_KEYDOWN, WM_SYSKEYDOWN,
+        IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW,
+        ShowWindow, HC_ACTION, HWND_TOP, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN,
     };
 
     pub type Handle = HWND;
@@ -359,6 +361,18 @@ mod imp {
         send(&[key(VK_MENU, false), key(VK_MENU, true)])?;
         if unsafe { SetForegroundWindow(hwnd) } == 0 {
             return Err("Windows did not bring the program to the front".into());
+        }
+        Ok(())
+    }
+
+    /// Puts the window over all others that are not topmost.
+    pub fn raise(hwnd: HWND) -> Result<(), String> {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        if unsafe { SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, flags) } == 0 {
+            return Err(format!(
+                "Windows did not bring the window to the front: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(())
     }
@@ -523,6 +537,9 @@ mod imp {
         Err(ONLY.into())
     }
     pub fn bring_to_front(_hwnd: usize) -> Result<(), String> {
+        Err(ONLY.into())
+    }
+    pub fn raise(_hwnd: usize) -> Result<(), String> {
         Err(ONLY.into())
     }
     pub fn hold_front(_window: &Found) -> Result<(), String> {
