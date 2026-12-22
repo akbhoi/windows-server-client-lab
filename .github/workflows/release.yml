@@ -43,13 +43,19 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - uses: microsoft/setup-msbuild@v2
-
       - name: Tests
         run: cargo test --workspace --locked
 
       - name: Accept the WiX licence (accepted by the repository owner, see above)
-        run: msbuild installer\LabManager.wixproj -t:AcceptEula -p:EulaId=wix7
+        shell: pwsh
+        run: |
+          # MSBuild is on GitHub's machine but not in PATH; the repository allows only GitHub's own
+          # actions, so it is found here instead of with microsoft/setup-msbuild.
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { throw 'MSBuild was not found on this machine.' }
+          & $msbuild installer\LabManager.wixproj -t:AcceptEula -p:EulaId=wix7
+          if ($LASTEXITCODE -ne 0) { throw ('MSBuild failed with exit code {0}.' -f $LASTEXITCODE) }
 
       - name: Build the installer
         shell: powershell
