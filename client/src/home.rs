@@ -85,7 +85,7 @@ pub fn list_folder(dir: &Path) -> Result<Vec<Entry>, String> {
             folder: kind.is_dir(),
         });
     }
-    entries.sort_by_key(|e| (!e.folder, e.name.to_lowercase()));
+    entries.sort_by_cached_key(|e| (!e.folder, e.name.to_lowercase()));
     Ok(entries)
 }
 
@@ -141,9 +141,12 @@ pub fn remember(shared: &mut Shared, files: &Path) -> Result<(), String> {
                 reply: reply.clone(),
             },
         )?,
-        None => {
-            fs::remove_file(&path).map_err(|e| format!("cannot delete {}: {e}", path.display()))?
-        }
+        None => match fs::remove_file(&path) {
+            Ok(()) => {}
+            // The student deleted it: gone is what we want.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot delete {}: {e}", path.display())),
+        },
     }
     shared.remembered = running;
     Ok(())
@@ -255,6 +258,12 @@ mod tests {
         shared.reply = Some(reply(false, false));
         remember(&mut shared, &dir).unwrap();
         assert!(recall(&dir).is_none(), "not a full-screen one");
+        shared.reply = Some(reply(true, false));
+        remember(&mut shared, &dir).unwrap();
+        fs::remove_file(dir.join(RUNNING_FILE)).unwrap();
+        shared.reply = Some(reply(true, true));
+        remember(&mut shared, &dir).unwrap();
+        assert!(shared.remembered.is_none(), "deleted by the student");
         let old = Running {
             saved_at: Local::now() - chrono::Duration::hours(KEEP_HOURS + 1),
             reply: reply(true, false),
