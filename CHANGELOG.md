@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.5.1 — 2026-12-22
 
 - Changed: the default time zone of a new lab is **UTC**, and **Detect** in the setup wizard
   takes the server's own time zone while the setting is still that default. Existing `lab.json`
