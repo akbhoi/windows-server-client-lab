@@ -270,6 +270,25 @@ function Save-LabMacTable {
     Move-Item -LiteralPath $temp -Destination $path -Force
 }
 
+function Get-LabClientStartPc {
+    # The lab PCs that start in Lab Client instead of the Windows desktop (Set-LabClientStart.ps1,
+    # Config\client-start.json). None when the file is missing.
+    $path = Join-Path $LabConfigDir 'client-start.json'
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    $data = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+    return @($data.Pcs | Where-Object { $_ } | ForEach-Object { [string]$_ })
+}
+
+function Save-LabClientStartPc {
+    param([AllowEmptyCollection()][string[]]$Names)
+    $path = Join-Path $LabConfigDir 'client-start.json'
+    $json = ConvertTo-Json -InputObject ([pscustomobject]@{ Pcs = @($Names | Where-Object { $_ }) })
+    # Write a new file and swap it in, so a PC that starts now never reads half a file.
+    $temp = $path + '.new'
+    Set-Content -LiteralPath $temp -Value $json -Encoding UTF8
+    Move-Item -LiteralPath $temp -Destination $path -Force
+}
+
 function Get-LabNeighborMac {
     # The MAC addresses the server currently knows (IPv4 address -> "AA-BB-CC-DD-EE-FF"), read
     # once from its neighbour table. Ping the PCs first so their entries are fresh.

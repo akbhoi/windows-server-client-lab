@@ -45,6 +45,7 @@ foreach ($pc in $pcs) {
     catch { $pending[$pc] = $null }   # name cannot be resolved yet: the PC has not joined the lab
 }
 
+$clientStart = @(Get-LabClientStartPc)
 $results = foreach ($pc in $pcs) {
     $online = $false
     if ($pending[$pc]) {
@@ -69,6 +70,7 @@ $results = foreach ($pc in $pcs) {
         LastLog   = $lastLine
         Problems  = [string[]]$problems
         UpdateLog = $updateLine
+        ClientStart = ($clientStart -contains $pc)
     }
 }
 

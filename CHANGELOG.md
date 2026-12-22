@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- New: **Start in Lab Client** (PCs page and its right-click menu, off by default). The chosen PCs
+  show Lab Client's home screen instead of the Windows desktop from the moment the student signs
+  in: the school's name, buttons for the allowed programs, the student's files, Student Work,
+  Restart and Shut down. There is no taskbar, Start menu or desktop. Administrators keep the
+  normal desktop. It takes effect at the PC's next restart; **Start with the desktop** brings the
+  desktop back. Try it on one PC first.
+- New: **School name** in Settings, shown on that home screen.
+- Fixed: a program that was still starting when a full-screen practical began could stay open in
+  front of the check-in. Lab Client now minimises it until the student has checked in.
+
 ## 2.5.2 — 2026-12-22
 
 - Fixed: PCs could **switch themselves on again after Power off**. The network card was allowed to

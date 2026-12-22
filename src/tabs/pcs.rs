@@ -384,6 +384,38 @@ fn pcs_toolbar_actions(
     );
 }
 
+/// Asks to make `targets` start in Lab Client (`on`) or with the Windows desktop again.
+fn ask_client_start(app: &mut LabApp, on: bool, targets: &[String]) {
+    let mode = if on { "On" } else { "Off" };
+    let args = format!("-Mode {mode} {}", names_arg(targets));
+    let mut task = app.script_task("Start in Lab Client", "Set-LabClientStart.ps1", &args);
+    task.after = Some(crate::After::ClientStart);
+    let (question, action, text) = if on {
+        (
+            "Start these PCs in Lab Client?",
+            "Use Lab Client on",
+            "From their next restart students see Lab Client's home screen instead of the Windows \
+             desktop: buttons for the allowed programs, their files and Shut down. There is no \
+             taskbar or Start menu. Administrators keep the normal desktop. Try it on one PC \
+             first. To go back, choose Start with the desktop and restart the PC.",
+        )
+    } else {
+        (
+            "Start these PCs with the Windows desktop?",
+            "Use the desktop on",
+            "From their next restart students see the normal Windows desktop again, and Lab \
+             Client runs next to the clock.",
+        )
+    };
+    app.ask(
+        question,
+        &pcs_label(action, targets.len()),
+        text,
+        None,
+        task,
+    );
+}
+
 /// Asks to run one of `PC_ACTIONS` on `targets` (confirmed in the dialog first).
 fn ask_pc_action(app: &mut LabApp, spec: &PcActionSpec, targets: &[String]) {
     let args = format!("-Action {} {}", spec.script_action, names_arg(targets));
@@ -432,6 +464,16 @@ fn pc_menu(app: &mut LabApp, ui: &mut Ui, busy: bool, name: &str, pc_count: usiz
             }
         }
         kit::menu_separator(ui);
+        let back = app.pcs.iter().any(|p| p.name == name && p.client_start);
+        let label = if back {
+            "Start with the desktop"
+        } else {
+            "Start in Lab Client"
+        };
+        if kit::menu_item(ui, theme::icon::PRACTICAL, label, false) {
+            ask_client_start(app, !back, &target);
+            chosen = true;
+        }
         if kit::menu_item(ui, theme::icon::REMOVE, "Delete student files", true) {
             delete_files(app, &target, pc_count == 1);
             chosen = true;
@@ -466,6 +508,23 @@ fn pc_danger_actions(
             if theme::danger_button(ui, ready, &label) {
                 ask_pc_action(app, spec, selected);
             }
+        }
+        // With every selected PC in Lab Client already, the button is the way back.
+        let in_client = |name: &String| app.pcs.iter().any(|p| &p.name == name && p.client_start);
+        let back = !selected.is_empty() && selected.iter().all(in_client);
+        let label = if back {
+            format!("{}  Start with the desktop", theme::icon::PCS)
+        } else {
+            format!("{}  Start in Lab Client", theme::icon::PRACTICAL)
+        };
+        if theme::button_with_tip(
+            ui,
+            ready,
+            &label,
+            "Students see Lab Client's home screen instead of the Windows desktop, from the \
+             PC's next restart. Select one or more PCs first.",
+        ) {
+            ask_client_start(app, !back, selected);
         }
         let all = selected.len() == names.len();
         if theme::danger_button(
@@ -638,7 +697,7 @@ fn pc_detail_rows(
     name: Option<&str>,
     selected_count: usize,
     status: Option<&PcStatus>,
-) -> [(&'static str, String, egui::Color32); 5] {
+) -> [(&'static str, String, egui::Color32); 6] {
     let Some(pc) = status else {
         let empty = match (name, selected_count) {
             (Some(_), _) => "Not checked yet: press Refresh status.".to_string(),
@@ -649,6 +708,7 @@ fn pc_detail_rows(
         return [
             ("Status", empty, theme::MUTED),
             ("Address", dash.clone(), theme::MUTED),
+            ("Starts in", dash.clone(), theme::MUTED),
             ("Last startup", dash.clone(), theme::MUTED),
             ("Updates", dash.clone(), theme::MUTED),
             ("Problems", dash, theme::MUTED),
@@ -681,6 +741,16 @@ fn pc_detail_rows(
             theme::INK,
         ),
         ("Address", or_dash(&pc.ip), theme::INK),
+        (
+            "Starts in",
+            if pc.client_start {
+                "Lab Client"
+            } else {
+                "Windows desktop"
+            }
+            .to_string(),
+            theme::INK,
+        ),
         ("Last startup", or_dash(&pc.last_log), theme::INK),
         ("Updates", or_dash(&pc.update_log), theme::INK),
         ("Problems", problems.0, problems.1),
@@ -964,6 +1034,7 @@ mod tests {
             last_log: "OK".into(),
             problems: Vec::new(),
             update_log: String::new(),
+            client_start: false,
         };
         let err = PcStatus {
             name: "LAB-02".into(),
@@ -972,6 +1043,7 @@ mod tests {
             last_log: "ERROR installer missing".into(),
             problems: Vec::new(),
             update_log: String::new(),
+            client_start: false,
         };
         assert!(pc_matches_filter("LAB-01", Some(&on), PcFilter::Online, ""));
         assert!(!pc_matches_filter(

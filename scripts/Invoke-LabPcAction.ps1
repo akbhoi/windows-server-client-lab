@@ -45,9 +45,9 @@ $remote = {
     }
 
     function Get-StudentSession {
-        # Session ids of the signed-in users, read from their Explorer processes (no text
-        # parsing of quser, whose output depends on the Windows language).
-        return @(Get-CimInstance -ClassName Win32_Process -Filter "Name='explorer.exe'" |
+        # Session ids of the signed-in users, read from their Explorer processes, or Lab
+        # Client on a PC that starts in it (no text parsing of quser, whose output depends on the Windows language).
+        return @(Get-CimInstance -ClassName Win32_Process -Filter "Name='explorer.exe' OR Name='lab-client.exe'" |
                 ForEach-Object { [int]$_.SessionId } | Where-Object { $_ -gt 0 } | Sort-Object -Unique)
     }
 

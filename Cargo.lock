@@ -2320,6 +2320,7 @@ dependencies = [
  "chrono",
  "eframe",
  "embed-manifest",
+ "image",
  "lab-manager",
  "serde",
  "serde_json",

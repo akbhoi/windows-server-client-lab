@@ -46,8 +46,8 @@ $remote = {
     else { $result.Computer = ('failed (exit code {0}): {1}' -f $code, ($output.Trim() -replace '\s+', ' ')) }
 
     # Student settings, in the student's session. The signed-in user is the owner of an Explorer
-    # process (no text parsing of quser, whose output depends on the Windows language).
-    $owners = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='explorer.exe'" | ForEach-Object {
+    # process, or of Lab Client on a PC that starts in it (no text parsing of quser, whose output depends on the Windows language).
+    $owners = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='explorer.exe' OR Name='lab-client.exe'" | ForEach-Object {
             $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwner
             if ($owner.ReturnValue -eq 0 -and $owner.User -and $owner.Domain -ne 'NT AUTHORITY') { '{0}\{1}' -f $owner.Domain, $owner.User }
         } | Sort-Object -Unique)

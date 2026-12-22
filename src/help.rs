@@ -20,8 +20,16 @@ fn install_dir() -> Option<PathBuf> {
 }
 
 /// Everyday questions: (question, answer, page that does it).
-fn how_to(software_root: &str) -> [(&'static str, String, Option<Tab>); 9] {
+fn how_to(software_root: &str) -> [(&'static str, String, Option<Tab>); 10] {
     [
+        (
+            "Show Lab Client instead of the Windows desktop",
+            "PCs page: select one PC, press \"Start in Lab Client\" and restart it. Try it there \
+             before you choose the others. \"Start with the desktop\" goes back. The school's name \
+             on that screen is in Settings."
+                .into(),
+            Some(Tab::Pcs),
+        ),
         (
             "Update a program on the PCs",
             "Software page: select the program, click \"Update: choose the new installer...\" \

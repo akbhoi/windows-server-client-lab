@@ -24,7 +24,7 @@ student PC, lets students check in and hand in their work.
 | Page | What you do there |
 |---|---|
 | **Setup wizard** | Steps 1 to 11, one page each: server name and address, domain, DNS, accounts, shares, MySQL, Veyon, Group Policy, joining the PCs, Office, an optional RapidTyping classroom install. Each step can be run again; it only adds or corrects what is missing. |
-| **PCs** | Which PCs are on, their address and last startup log line; power on (Wake-on-LAN), power off, restart, sign out, lock, delete student files; read a PC's startup log and its local Administrator password (LAPS). |
+| **PCs** | Which PCs are on, their address and last startup log line; power on (Wake-on-LAN), power off, restart, sign out, lock, delete student files; choose which PCs start in Lab Client's home screen instead of the Windows desktop; read a PC's startup log and its local Administrator password (LAPS). |
 | **Practical & exam** | Hand out a starting file, a blank file or a website to the PCs, see who sits where, collect the work when a student presses Submit and from every PC when it ends. Exams add a session, a seat plan, safety copies every 10 minutes, a SHA-256 list and **exam mode**, which locks the internet, the programs and the Student Work share. **End and shut down** collects the work and powers the PCs off. Past practicals and exams can be opened, exported as a zip or CSV, and practicals resumed. |
 | **Software** | Add, update, pause or remove programs on all PCs: choose a downloaded installer and Lab Manager copies it to the share and sets its version. Also removes unwanted built-in Windows apps. |
 | **Allowed programs** | The folders students may run programs from and the Windows tools they may not open; apply in Audit or Enforce mode. |

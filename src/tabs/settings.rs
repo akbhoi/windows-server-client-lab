@@ -13,6 +13,9 @@ use eframe::egui::{self, RichText, Ui};
 /// The AdGuard Home web page; it listens on the server only.
 const ADGUARD_URL: &str = "http://127.0.0.1:3000";
 
+/// Longest school name that fits on Lab Client's home screen.
+const MAX_SCHOOL_NAME: usize = 60;
+
 pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
@@ -137,6 +140,11 @@ fn settings_network_card(app: &mut LabApp, ui: &mut Ui) {
         let c = &mut app.cfg;
         let t = &mut app.settings_text;
         settings_grid(ui, "settings-network", |ui| {
+            settings_row(
+                ui,
+                "School name (on Lab Client's home screen)",
+                &mut c.school_name,
+            );
             settings_row(ui, "Server name", &mut c.server_name);
             ui.label("Server IP address");
             let ip = ui.add(theme::field(&mut c.server_ip, theme::FIELD));
@@ -569,6 +577,11 @@ pub fn settings_problems(app: &LabApp) -> Vec<String> {
     check_network_and_names(&app.cfg, &mut problems);
     check_pc_ips_and_subnets(&app.cfg, &app.settings_text, &mut problems);
     problems.extend(section_problems(&app.cfg.sections));
+    if app.cfg.school_name.chars().count() > MAX_SCHOOL_NAME {
+        problems.push(format!(
+            "The school name may have at most {MAX_SCHOOL_NAME} characters"
+        ));
+    }
     for (label, path) in [
         ("Student files folder", &app.cfg.student_files),
         ("Software share folder", &app.cfg.software_root),

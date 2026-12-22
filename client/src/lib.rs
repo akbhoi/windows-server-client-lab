@@ -13,8 +13,13 @@
 //!
 //! A locked practical fills the screen in the student's normal session, without a restart
 //! (guard.rs).
+//!
+//! With `--shell` Lab Client is what Windows starts instead of the desktop (the policy "Lab -
+//! Start in Lab Client", Set-LabClientStart.ps1): it covers the screen from the first moment
+//! and shows a home screen with the allowed programs while no practical runs (home.rs).
 
 mod guard;
+mod home;
 mod ui;
 mod win;
 
@@ -36,18 +41,24 @@ const LOCAL_FILE: &str = "checkin.json";
 /// Where files left from an earlier class go at a new check-in (the server collects them).
 const EARLIER_DIR: &str = "Earlier";
 
-/// Command line: `lab-client.exe --server SERVER01 --files C:\StudentFiles [--port 8471]`.
+/// Command line: `lab-client.exe --server SERVER01 --files C:\StudentFiles [--port 8471]
+/// [--shell]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Args {
     pub server: String,
     pub files: PathBuf,
     pub port: u16,
+    /// Started instead of the desktop: only keeps the window's process running.
+    pub shell: bool,
+    /// The process with the window, started by the one above (`--shell-window`).
+    pub shell_window: bool,
 }
 
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut server = None;
     let mut files = None;
     let mut port = PORT;
+    let (mut shell, mut shell_window) = (false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -59,6 +70,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Strin
                     .parse()
                     .map_err(|_| "--port needs a number".to_string())?;
             }
+            "--shell" => shell = true,
+            "--shell-window" => shell_window = true,
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -74,6 +87,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Strin
         server,
         files: files.unwrap_or_else(|| PathBuf::from(r"C:\StudentFiles")),
         port,
+        shell,
+        shell_window,
     })
 }
 
@@ -215,14 +230,25 @@ pub struct Shared {
     pub opening_since: Option<std::time::Instant>,
     /// Why the screen could not be held during a locked practical; empty when it is.
     pub lock_problem: String,
+    /// On a PC that starts in Lab Client instead of the desktop: when it started.
+    pub shell_since: Option<std::time::Instant>,
+    /// The answer kept on the PC for a restart ([`home::remember`]).
+    remembered: Option<Reply>,
+    /// Home screen: the students' open programs (window and title), in the bar's order.
+    pub open: Vec<(isize, String)>,
+    /// Home screen: height of its bar, in screen pixels.
+    pub bar_pixels: i32,
 }
+
+/// How long a PC that starts in Lab Client waits for the server before it shows the home screen.
+const SERVER_WAIT: Duration = Duration::from_secs(60);
 
 /// How long "Open my file" stays greyed out after a press while the program starts. LibreOffice
 /// and Access can take this long on a cold start; once the file shows as open, the open state
 /// keeps the button greyed out instead.
 const OPENING_SECONDS: u64 = 60;
 
-/// What the screen shows during a locked practical.
+/// What the screen shows during a locked practical, or on a PC that starts in Lab Client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     /// Not locked: the normal desktop and the small window.
@@ -231,6 +257,8 @@ pub enum Phase {
     Attend,
     /// The student's program covers everything, with Lab Client underneath.
     Work,
+    /// The home screen instead of the desktop, behind the student's programs.
+    Home,
 }
 
 impl Shared {
@@ -252,12 +280,31 @@ impl Shared {
             && (activity.collected || activity.is_website() || self.work.is_none())
     }
 
-    /// Locked from the start of a locked practical until it has ended and the work is
-    /// collected.
+    /// The full-screen practical that holds the screen: from its start until it has ended and
+    /// the work is collected.
+    fn locked_activity(&self) -> Option<&Activity> {
+        self.activity().filter(|a| a.locked && !self.finished(a))
+    }
+
+    /// True at the start of a PC without a desktop, until the server says what is running (or
+    /// does not answer for a while).
+    pub fn waits_for_server(&self) -> bool {
+        self.reply.is_none() && self.shell_since.is_some_and(|t| t.elapsed() < SERVER_WAIT)
+    }
+
+    /// Whether programs may be minimised that open while Lab Client waits for the check-in:
+    /// nobody has a file open yet, so they are not part of the practical.
+    fn sweeps(&self) -> bool {
+        self.phase() == Phase::Attend && self.work.is_none() && self.website.is_none()
+    }
+
     pub fn phase(&self) -> Phase {
-        let locked = |a: &&Activity| a.locked && !self.finished(a);
-        let Some(activity) = self.activity().filter(locked) else {
-            return Phase::Off;
+        let Some(activity) = self.locked_activity() else {
+            return match self.shell_since {
+                None => Phase::Off,
+                Some(_) if self.waits_for_server() => Phase::Attend,
+                Some(_) => Phase::Home,
+            };
         };
         let working = if activity.ended || self.closing {
             false
@@ -507,7 +554,12 @@ fn report_once(agent: &ureq::Agent, args: &Args, shared: &SharedState) -> Result
         .map_err(|e| format!("no answer from {}: {e}", args.server))?;
     let reply: Reply =
         serde_json::from_str(&text).map_err(|e| format!("unexpected answer: {e}"))?;
-    let problems = take_reply(&mut lock(shared), args, reply);
+    let mut state = lock(shared);
+    let mut problems = take_reply(&mut state, args, reply);
+    if args.shell_window {
+        problems.extend(home::remember(&mut state, &args.files).err());
+    }
+    drop(state);
     if problems.is_empty() {
         Ok(())
     } else {
@@ -928,11 +980,7 @@ pub fn open_work(args: &Args, work: &LocalWork) -> Result<(), String> {
             Err(e) => eprintln!("{program} did not start ({e}); opening with the usual program"),
         }
     }
-    std::process::Command::new("explorer.exe")
-        .arg(&path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))
+    win::open_path(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))
 }
 
 /// Starts `program` (found through App Paths, as the Run box does) with the file.
@@ -974,9 +1022,40 @@ fn open_with(program: &str, _path: &Path) -> Result<(), String> {
     Err(format!("{program}: only on Windows"))
 }
 
+/// On a PC that starts in Lab Client there is no desktop behind it: if its window ever closed, the
+/// student would face an empty screen. This process only starts the window's process and
+/// starts it again when it exits.
+fn keep_running() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find myself: {e}"))?;
+    let mut child_args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| a != "--shell")
+        .collect();
+    child_args.push("--shell-window".into());
+    let mut quick_exits = 0u32;
+    loop {
+        let started = std::time::Instant::now();
+        match std::process::Command::new(&exe).args(&child_args).status() {
+            Ok(status) => eprintln!("Lab Client's window ended ({status}); starting it again"),
+            Err(e) => eprintln!("cannot start Lab Client's window: {e}"),
+        }
+        // A window that keeps closing at once (a broken graphics driver): wait longer between
+        // tries instead of spinning.
+        if started.elapsed() < Duration::from_secs(10) {
+            quick_exits += 1;
+        } else {
+            quick_exits = 0;
+        }
+        std::thread::sleep(Duration::from_secs(if quick_exits > 3 { 10 } else { 1 }));
+    }
+}
+
 /// Starts Lab Client: one per signed-in user, window hidden until it is needed.
 pub fn run() -> Result<(), String> {
     let args = parse_args(std::env::args().skip(1))?;
+    if args.shell && !args.shell_window {
+        return keep_running();
+    }
     let _instance = match lab_manager::tray::claim(APP) {
         Ok(Some(instance)) => Some(instance),
         Ok(None) => return Ok(()),
@@ -1014,6 +1093,15 @@ mod tests {
             parse_args(["--server", "SERVER01", "--files", "D:\\x"].map(String::from)).unwrap();
         assert_eq!(args.server, "SERVER01");
         assert_eq!(args.port, PORT);
+        assert!(!args.shell && !args.shell_window);
+        let shell = parse_args(["--shell", "--server", "S"].map(String::from)).unwrap();
+        assert!(shell.shell && !shell.shell_window);
+        let policy = lab_manager::config::SCRIPTS
+            .iter()
+            .find(|(n, _)| *n == "Set-LabClientStart.ps1")
+            .unwrap()
+            .1;
+        assert!(policy.contains("--shell --server"), "the policy's command");
         assert!(parse_args(["--server", "a b"].map(String::from)).is_err());
         assert!(parse_args(["--files", "x"].map(String::from)).is_err());
         assert!(parse_args(["--bogus"].map(String::from)).is_err());
@@ -1026,6 +1114,8 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
+            shell: false,
+            shell_window: false,
         };
         let a = activity("2026-12-15_104000_Sheet-3");
         assert!(check_in(&args, &a, "9 A", 23, "d'souza").is_err());
@@ -1060,6 +1150,8 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
+            shell: false,
+            shell_window: false,
         };
         for (ext, magic) in [
             ("accdb", &b"\0\x01\0\0Standard ACE DB"[..]),
@@ -1108,6 +1200,8 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
+            shell: false,
+            shell_window: false,
         };
         let mut a = activity("2026-12-15_090000_Practical-Exam");
         a.kind = ActivityKind::Exam;
@@ -1136,6 +1230,8 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
+            shell: false,
+            shell_window: false,
         };
         let mut shared = Shared::default();
         let a = activity("2026-12-15_104000_Sheet-3");
@@ -1182,6 +1278,8 @@ mod tests {
             server: "SERVER01".into(),
             files: files.clone(),
             port: PORT,
+            shell: false,
+            shell_window: false,
         };
         let first = activity("2026-12-15_104000_Sheet-3");
         let day1 = check_in(&args, &first, "9 A", 23, "asha verma").unwrap();
@@ -1248,6 +1346,8 @@ mod tests {
             server: "SERVER01".into(),
             files: PathBuf::from("x"),
             port: PORT,
+            shell: false,
+            shell_window: false,
         };
         let mut a = activity("p");
         a.start_file = r"..\secret".into();

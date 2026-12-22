@@ -107,6 +107,7 @@ fn sample_pcs() -> Vec<PcStatus> {
             last_log: "2026-12-14 08:15 Startup complete (0 errors)".into(),
             problems: Vec::new(),
             update_log: "Up to date".into(),
+            client_start: false,
         },
         PcStatus {
             name: "LAB-02".into(),
@@ -115,6 +116,7 @@ fn sample_pcs() -> Vec<PcStatus> {
             last_log: "2026-12-14 08:16 LibreOffice installer missing".into(),
             problems: vec!["ERROR: LibreOffice installer was not found on share".into()],
             update_log: "Installing 1 of 2 updates".into(),
+            client_start: false,
         },
         PcStatus {
             name: "LAB-03".into(),
@@ -123,6 +125,7 @@ fn sample_pcs() -> Vec<PcStatus> {
             last_log: String::new(),
             problems: Vec::new(),
             update_log: String::new(),
+            client_start: false,
         },
         PcStatus {
             name: "SERVER01".into(),
@@ -131,6 +134,7 @@ fn sample_pcs() -> Vec<PcStatus> {
             last_log: "2026-12-14 08:00 Domain controller ready".into(),
             problems: Vec::new(),
             update_log: String::new(),
+            client_start: false,
         },
     ]
 }

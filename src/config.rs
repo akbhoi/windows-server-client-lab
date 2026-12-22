@@ -56,6 +56,9 @@ pub struct LabConfig {
     /// A section missing here offers 1 to `client_link::MAX_ROLL`.
     #[serde(default)]
     pub class_sizes: BTreeMap<String, u8>,
+    /// Shown on the home screen of PCs that start in Lab Client. May be empty.
+    #[serde(default)]
+    pub school_name: String,
 }
 
 fn yes() -> bool {
@@ -237,7 +240,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 
 /// PowerShell's `ConvertTo-Json` turns a one-item list into a single value and an empty
 /// one into `null`; this accepts `null`, one item, or an array.
-pub(crate) fn one_or_many<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
+pub fn one_or_many<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -427,6 +430,10 @@ pub const SCRIPTS: &[(&str, &str)] = &[
     (
         "Start-LabPCs.ps1",
         include_str!("../scripts/Start-LabPCs.ps1"),
+    ),
+    (
+        "Set-LabClientStart.ps1",
+        include_str!("../scripts/Set-LabClientStart.ps1"),
     ),
     (
         "Get-LabAdminPassword.ps1",
@@ -1116,6 +1123,7 @@ mod tests {
             "\"ResetStudentProfile\"",
             "\"PcAddresses\"",
             "\"ServerIsStudentSeat\"",
+            "\"SchoolName\"",
         ] {
             assert!(lab.contains(key), "missing {key}");
         }

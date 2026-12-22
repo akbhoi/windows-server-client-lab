@@ -160,6 +160,8 @@ pub enum After {
     Restored,
     /// The sign-in task was made (true) or removed (false).
     SignInTask(bool),
+    /// PCs were switched to start in Lab Client, or back: read the PC status again.
+    ClientStart,
     /// Exam mode was switched on (true) or off (false).
     ExamMode(bool),
     /// The phone tunnel was installed (true: phone access on) or removed (false, recorded
@@ -241,6 +243,9 @@ pub struct PcStatus {
     /// Last line of the PC's Windows Update log, if it has one.
     #[serde(default)]
     pub update_log: String,
+    /// The PC starts in Lab Client instead of the Windows desktop (`Set-LabClientStart.ps1`).
+    #[serde(default)]
+    pub client_start: bool,
 }
 
 #[derive(Default)]
@@ -1205,6 +1210,7 @@ impl LabApp {
                 self.save_window_prefs();
             }
             Some(After::ExamMode(on)) => exam_page::switched(self, on),
+            Some(After::ClientStart) => self.pcs_refreshed = None,
             Some(After::PhoneAccess(true)) => phone_page::set_enabled(self, true),
             Some(
                 After::FilterOffForUpdates
