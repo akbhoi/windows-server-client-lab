@@ -378,6 +378,11 @@ mod imp {
             Err("window handles are used only on Windows".into())
         }
 
+        /// Never called: `of` gives no handle here.
+        pub fn raw(self) -> isize {
+            0
+        }
+
         pub fn show(self) {}
 
         pub fn hide(self) {}
