@@ -12,7 +12,7 @@ use lab_manager::kit;
 use lab_manager::theme::{self, icon, radius, space, text, Tone, CARD, INK, LINE, MUTED};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// Height of the bar at the bottom, in points.
@@ -417,9 +417,17 @@ fn files_page(ui: &mut Ui, home: &mut Home) {
         home.page = HomePage::Programs;
         return;
     };
-    if let Some(result) = files.reading.as_ref().and_then(|r| r.try_recv().ok()) {
-        files.entries = Some(result);
-        files.reading = None;
+    let answer = files.reading.as_ref().map(Receiver::try_recv);
+    match answer {
+        None | Some(Err(TryRecvError::Empty)) => {}
+        Some(Ok(result)) => {
+            files.entries = Some(result);
+            files.reading = None;
+        }
+        Some(Err(TryRecvError::Disconnected)) => {
+            files.entries = Some(Err("The folder could not be read. Press Refresh.".into()));
+            files.reading = None;
+        }
     }
     let (root, dir) = (files.root.clone(), files.dir.clone());
     heading(ui, "Files");
