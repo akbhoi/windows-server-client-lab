@@ -930,6 +930,10 @@ function Invoke-GroupPolicy {
         Write-Host 'Lab - Startup: already set.'
     }
 
+    # --- Lab - Start in Lab Client ---------------------------------------------------
+    # Only when a PC was switched to it (PCs page): writes its policy again with today's settings.
+    if (@(Get-LabClientStartPc).Count -gt 0) { & (Join-Path $PSScriptRoot 'Set-LabClientStart.ps1') -Mode Update }
+
     # --- Server - Student Seat + logon right on the server ----------------------------
     $defaultDcPolicy = [guid]'6AC1786C-016F-11D2-945F-00C04FB984F9'
     $inf = '\\{0}\SYSVOL\{0}\Policies\{{{1}}}\MACHINE\Microsoft\Windows NT\SecEdit\GptTmpl.inf' -f $fqdn, $defaultDcPolicy.ToString().ToUpper()

@@ -34,6 +34,9 @@
        connection) and sets the students' default printer; removes printers no longer shared.
     9. Installs or updates Lab Client from \\<server>\Software\LabClient into
        C:\Program Files\Lab Client and starts it at every sign-in (HKLM Run).
+       On a PC that starts in Lab Client instead of the desktop (Set-LabClientStart.ps1) it also
+       keeps a spare copy, restores a missing Lab Client from it, and writes the list of programs
+       for the home screen. Without any copy the PC stops at the Windows sign-in screen.
     10. Removes every desktop shortcut except Student Files, Student Work, LibreOffice, NetBeans,
        MySQL Workbench and RapidTyping (public desktop and the Default profile's desktop).
     Writes a log to \\<server>\Logs$\<PC name>.log and C:\Windows\Temp\LabStartup.log.
@@ -522,6 +525,128 @@ function Install-LabClient {
         Set-ItemProperty -LiteralPath $run -Name 'LabClient' -Value $command
         Write-Log 'CLIENT   starts at every sign-in'
     }
+}
+
+function Test-LabClientStart {
+    # True when this PC starts in Lab Client instead of the Windows desktop.
+    [OutputType([bool])]
+    param()
+    return (@(Get-LabClientStartPc) -contains $env:COMPUTERNAME)
+}
+
+function Confirm-LabClientStart {
+    # Without the desktop, a PC without Lab Client would show an empty screen: a spare copy next to
+    # it (students cannot write there) is put back when the real one is gone.
+    if (-not (Test-LabClientStart)) { return }
+    $dir = Join-Path $env:ProgramFiles 'Lab Client'
+    $local = Join-Path $dir 'lab-client.exe'
+    $spareDir = Join-Path $dir 'Spare'
+    $spare = Join-Path $spareDir 'lab-client.exe'
+    if (Test-Path -LiteralPath $local) {
+        if (-not (Test-Path -LiteralPath $spare) -or
+            (Get-FileHash -LiteralPath $spare).Hash -ne (Get-FileHash -LiteralPath $local).Hash) {
+            $null = New-Item -ItemType Directory -Path $spareDir -Force
+            Copy-Item -LiteralPath $local -Destination $spare -Force
+        }
+        return
+    }
+    if (Test-Path -LiteralPath $spare) {
+        Copy-Item -LiteralPath $spare -Destination $local -Force
+        Write-Log 'WARNING  Lab Client was missing and was put back from the spare copy'
+        return
+    }
+    # The policy (Lab - Computer Settings) switches automatic sign-in on again at the next start.
+    Set-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name 'AutoAdminLogon' -Value '0'
+    throw 'Lab Client is missing and there is no copy to restore, so this PC stops at the sign-in screen. Save the settings in Lab Manager, then restart this PC.'
+}
+
+function Test-LabHomeProgram {
+    # True when students may start $Path and it belongs on the home screen: inside one of the
+    # allowed program folders (AppLocker's %PROGRAMFILES% means both Program Files folders).
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][string]$Path, [AllowEmptyCollection()][string[]]$Folders)
+    foreach ($folder in $Folders) {
+        foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+            if (-not $root) { continue }
+            $pattern = $folder.Replace('%PROGRAMFILES%', $root)
+            if ($Path -like $pattern) { return $true }
+        }
+    }
+    return $false
+}
+
+function Save-ProgramIcon {
+    # The program's icon as a small picture. False when it has none: Lab Client then draws a letter.
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Path)
+    try {
+        $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($Program)
+        try {
+            $bitmap = $icon.ToBitmap()
+            try { $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png) }
+            finally { $bitmap.Dispose() }
+        }
+        finally { $icon.Dispose() }
+        return $true
+    }
+    catch { return $false }   # expected for a program on a network share: the letter is enough
+}
+
+function Update-LabHome {
+    # The home screen of a PC that starts in Lab Client: <Lab Client>\home.json with the school's
+    # name and one entry per program (Name, Shortcut, Icon), read by Lab Client (client/src/home.rs).
+    # The programs are the shortcuts on the public desktop and in the Start menu whose program
+    # is in an allowed folder (Allowed programs page). Run after the installs.
+    if (-not (Test-LabClientStart)) { return }
+    Add-Type -AssemblyName System.Drawing
+    $dir = Join-Path $env:ProgramFiles 'Lab Client'
+    $icons = Join-Path $dir 'Icons'
+    if (Test-Path -LiteralPath $icons) { Remove-Item -LiteralPath $icons -Recurse -Force }
+    $null = New-Item -ItemType Directory -Path $icons -Force
+
+    $folders = @((Get-LabConfig -Name 'allowed-programs.json').AllowedProgramFolders | Where-Object {
+            $_ -and $_ -notlike '*\Veyon\*' -and $_ -notlike '*\Lab Client\*'
+        })
+    $rapidTyping = '\\{0}\RapidTyping\RapidTyping.exe' -f $Lab.ServerName
+    # Help, settings and repair tools that installers put in the Start menu.
+    $skip = 'uninstall|safe mode|read ?me|help|manual|documentation|release notes|web ?site|language pref|telemetry|upload center|compare|command (line|prompt)|installer|configur'
+    $shell = New-Object -ComObject WScript.Shell
+    $seen = @{}
+    $programs = @()
+    # The desktop first: its MySQL Workbench icon opens the seat's own connection.
+    foreach ($root in 'CommonDesktopDirectory', 'CommonPrograms') {
+        $links = @(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath($root)) -Filter '*.lnk' -File -Recurse | Sort-Object Name)
+        foreach ($link in $links) {
+            if ($link.BaseName -match $skip) { continue }
+            try { $target = [string]$shell.CreateShortcut($link.FullName).TargetPath }
+            catch {
+                Write-Log ('WARNING  could not read the shortcut {0}: {1}' -f $link.FullName, $_.Exception.Message)
+                continue
+            }
+            if ($target -notlike '*.exe' -or $seen.ContainsKey($target)) { continue }
+            $isRapidTyping = $target -eq $rapidTyping
+            if (-not $isRapidTyping) {
+                if (-not (Test-LabHomeProgram -Path $target -Folders $folders)) { continue }
+                if (-not (Test-Path -LiteralPath $target)) { continue }
+            }
+            $seen[$target] = $true
+            $file = '{0:D2}.png' -f ($programs.Count + 1)
+            $icon = ''
+            if (Save-ProgramIcon -Program $target -Path (Join-Path $icons $file)) { $icon = $file }
+            # Shortcuts on the public desktop may be cleaned up later: Lab Client gets its own copy.
+            $copy = '{0:D2}.lnk' -f ($programs.Count + 1)
+            Copy-Item -LiteralPath $link.FullName -Destination (Join-Path $icons $copy) -Force
+            $programs += [pscustomobject]@{ Name = $link.BaseName; Shortcut = $copy; Icon = $icon }
+        }
+    }
+    $school = ''
+    if ($Lab.PSObject.Properties['SchoolName']) { $school = [string]$Lab.SchoolName }
+    $json = ConvertTo-Json -InputObject ([pscustomobject]@{
+            SchoolName = $school
+            Programs = @($programs | Sort-Object Name)
+        }) -Depth 4
+    Set-Content -LiteralPath (Join-Path $dir 'home.json') -Value $json -Encoding UTF8
+    Write-Log ('CLIENT   this PC starts in Lab Client; home screen with {0} program(s)' -f $programs.Count)
 }
 
 # Keyboard Filter: Ctrl+Alt+Del is blocked for students all the time (Microsoft's documentation has
@@ -1297,6 +1422,8 @@ try {
     catch { $failed++; Write-Log ('ERROR    wallpaper: {0}' -f $_.Exception.Message) }
     try { Install-LabClient }
     catch { $failed++; Write-Log ('ERROR    Lab Client: {0}' -f $_.Exception.Message) }
+    try { Confirm-LabClientStart }
+    catch { $failed++; Write-Log ('ERROR    start in Lab Client: {0}' -f $_.Exception.Message) }
     try { Set-LabKeyboardFilter }
     catch { $failed++; Write-Log ('ERROR    Keyboard Filter: {0}' -f $_.Exception.Message) }
     try { Lock-WifiNetwork }
@@ -1334,6 +1461,8 @@ try {
     catch { $failed++; Write-Log ('ERROR    printers: {0}' -f $_.Exception.Message) }
     try { Clear-DesktopShortcuts }
     catch { $failed++; Write-Log ('ERROR    desktop clean-up: {0}' -f $_.Exception.Message) }
+    try { Update-LabHome }
+    catch { $failed++; Write-Log ('ERROR    Lab Client home screen: {0}' -f $_.Exception.Message) }
     # Last, as a changed setting takes effect when the network card next restarts.
     try { Enable-WakeOnLan }
     catch { $failed++; Write-Log ('ERROR    Wake-on-LAN: {0}' -f $_.Exception.Message) }

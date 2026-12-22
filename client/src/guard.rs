@@ -64,10 +64,17 @@ pub fn spawn(
         let mut closing = Closing::default();
         let mut was = Phase::Off;
         loop {
-            let (phase, keep) = {
+            let (phase, keep, sweep, bar) = {
                 let state = lock(&shared);
-                (state.phase(), state.keep())
+                (
+                    state.phase(),
+                    state.keep(),
+                    state.sweeps(),
+                    state.bar_pixels,
+                )
             };
+            // Coming from the desktop or the home screen: other programs may be open.
+            let first = matches!(was, Phase::Off | Phase::Home);
             if phase != was {
                 closing = Closing::default();
             }
@@ -76,9 +83,21 @@ pub fn spawn(
                     screen.release();
                     None
                 }
-                Phase::Attend => screen.hold(&keep, was == Phase::Off).err(),
+                Phase::Home => match screen.home(bar) {
+                    Ok(open) => {
+                        let mut state = lock(&shared);
+                        if state.open != open {
+                            state.open = open;
+                            drop(state);
+                            changed();
+                        }
+                        None
+                    }
+                    Err(e) => Some(e),
+                },
+                Phase::Attend => screen.hold(&keep, first, sweep).err(),
                 Phase::Work => {
-                    let held = screen.hold(&keep, was == Phase::Off);
+                    let held = screen.hold(&keep, first, false);
                     match held.and_then(|()| screen.follow_programs(&keep)) {
                         Ok(present) => {
                             if closing.closed(present, Instant::now()) {
@@ -115,17 +134,22 @@ mod imp {
     use crate::win;
     use lab_manager::tray::WindowHandle;
     use std::collections::HashMap;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
         DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
         DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT,
         DWMWCP_DONOTROUND,
     };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
         GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
         IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-        ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_BOTTOM, SM_CXSCREEN, SM_CYSCREEN,
+        ShowWindowAsync, SystemParametersInfoW, ARW_HIDE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+        HWND_BOTTOM, MINIMIZEDMETRICS, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
+        SPI_GETMINIMIZEDMETRICS, SPI_GETWORKAREA, SPI_SETMINIMIZEDMETRICS, SPI_SETWORKAREA,
         SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNA, WS_CAPTION,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
@@ -161,6 +185,8 @@ mod imp {
         /// Client that crashed comes back at the next start.
         holding: bool,
         hooked: bool,
+        /// The home screen's bar is kept free: the height set last, in pixels.
+        bar: Option<i32>,
     }
 
     // The window handles are only numbers for the other thread; Windows allows these calls from
@@ -296,6 +322,7 @@ mod imp {
                 pinned: HashMap::new(),
                 holding: true,
                 hooked: false,
+                bar: None,
             }
         }
 
@@ -315,23 +342,47 @@ mod imp {
             Ok(seen)
         }
 
-        /// Hides the taskbar, blocks the shortcuts and shows Lab Client. `first`: the lock
-        /// just began, so the programs that were open are minimised (nothing is closed).
-        pub fn hold(&mut self, keep: &Keep, first: bool) -> Result<(), String> {
-            self.holding = true;
-            for bar in taskbars() {
-                if unsafe { IsWindowVisible(bar) } != 0 {
-                    unsafe { ShowWindowAsync(bar, SW_HIDE) };
-                }
-            }
-            if first {
+        /// The home screen instead of a desktop: maximised programs leave its bar at the bottom
+        /// free. Returns the open programs (window and title), the front one first.
+        pub fn home(&mut self, bar: i32) -> Result<Vec<(isize, String)>, String> {
+            self.release();
+            if self.bar != Some(bar) || !work_area_ends_at(bar) {
                 square_edges(self.ours, true);
-                for hwnd in self.look()?.programs {
-                    if unsafe { IsIconic(hwnd) } == 0 && !kept(hwnd, keep) {
-                        unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE) };
+                hide_minimised()?;
+                set_work_area(bar)?;
+                self.bar = Some(bar);
+            }
+            self.show_ours();
+            let programs = self.look()?.programs;
+            for &hwnd in &programs {
+                // Still over the whole screen after a full-screen practical. (A program's own
+                // full-screen mode has no title bar and is left alone.)
+                let framed = style(hwnd) & WS_CAPTION == WS_CAPTION;
+                if framed && unsafe { IsZoomed(hwnd) } != 0 && covers_screen(hwnd) {
+                    let area = screen_without(bar);
+                    unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            std::ptr::null_mut(),
+                            0,
+                            0,
+                            area.right,
+                            area.bottom,
+                            SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
                     }
                 }
             }
+            Ok(programs
+                .into_iter()
+                // Dialogs belong to a window that is in the list already.
+                .filter(|h| unsafe { GetWindow(*h, GW_OWNER) }.is_null())
+                .map(|h| (h as isize, win::title_of(h)))
+                .filter(|(_, title)| !title.is_empty())
+                .collect())
+        }
+
+        fn show_ours(&self) {
             unsafe {
                 if IsWindowVisible(self.ours) == 0 {
                     ShowWindowAsync(self.ours, SW_SHOWNA);
@@ -340,6 +391,35 @@ mod imp {
                     ShowWindowAsync(self.ours, SW_RESTORE);
                 }
             }
+        }
+
+        /// Hides the taskbar, blocks the shortcuts and shows Lab Client. `first`: the lock
+        /// just began, so the programs that were open are minimised (nothing is closed).
+        /// `sweep`: nobody has checked in yet, so programs that open late are minimised too.
+        pub fn hold(&mut self, keep: &Keep, first: bool, sweep: bool) -> Result<(), String> {
+            self.holding = true;
+            if self.bar.take().is_some() {
+                set_work_area(0)?;
+            }
+            for bar in taskbars() {
+                if unsafe { IsWindowVisible(bar) } != 0 {
+                    unsafe { ShowWindowAsync(bar, SW_HIDE) };
+                }
+            }
+            if first {
+                square_edges(self.ours, true);
+            }
+            if first || sweep {
+                for hwnd in self.look()?.programs {
+                    if unsafe { IsIconic(hwnd) } == 0
+                        && !kept(hwnd, keep)
+                        && (first || !is_teachers(hwnd))
+                    {
+                        unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE) };
+                    }
+                }
+            }
+            self.show_ours();
             win::set_shortcuts_blocked(true);
             if !self.hooked {
                 win::block_shortcuts().map_err(|e| format!("Shortcuts are not blocked: {e}"))?;
@@ -499,6 +579,73 @@ mod imp {
         }
     }
 
+    /// A window of Veyon (the teacher's screen shown on the PC), or of a program with more rights
+    /// than the student: never minimised again and again.
+    fn is_teachers(hwnd: HWND) -> bool {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid_of(hwnd)) };
+        if process.is_null() {
+            return true;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) };
+        unsafe { CloseHandle(process) };
+        ok == 0
+            || String::from_utf16_lossy(&buf[..len as usize])
+                .to_lowercase()
+                .contains(r"\veyon\")
+    }
+
+    /// Without Explorer a minimised window becomes a small title bar at the bottom left of the
+    /// screen: hidden instead, as Explorer does.
+    fn hide_minimised() -> Result<(), String> {
+        let size = size_of::<MINIMIZEDMETRICS>() as u32;
+        let mut metrics: MINIMIZEDMETRICS = unsafe { std::mem::zeroed() };
+        metrics.cbSize = size;
+        parameters(SPI_GETMINIMIZEDMETRICS, size, (&raw mut metrics).cast(), 0)?;
+        metrics.iArrange |= ARW_HIDE;
+        parameters(SPI_SETMINIMIZEDMETRICS, size, (&raw mut metrics).cast(), 0)
+    }
+
+    fn parameters(
+        action: u32,
+        size: u32,
+        data: *mut core::ffi::c_void,
+        tell: u32,
+    ) -> Result<(), String> {
+        if unsafe { SystemParametersInfoW(action, size, data, tell) } == 0 {
+            return Err(format!(
+                "Windows did not take a screen setting: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    fn screen_without(bar: i32) -> RECT {
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h - bar,
+        }
+    }
+
+    /// Whether maximised windows end above the bar (Windows forgets it when the screen changes).
+    fn work_area_ends_at(bar: i32) -> bool {
+        let mut area = screen_without(0);
+        let asked = parameters(SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0);
+        asked.is_ok() && area.bottom == screen_without(bar).bottom
+    }
+
+    /// Maximised programs leave `bar` pixels free at the bottom of the screen.
+    fn set_work_area(bar: i32) -> Result<(), String> {
+        let mut area = screen_without(bar);
+        // SPIF_SENDCHANGE: programs that are maximised now follow.
+        parameters(SPI_SETWORKAREA, 0, (&raw mut area).cast(), SPIF_SENDCHANGE)
+    }
+
     fn kept(hwnd: HWND, keep: &Keep) -> bool {
         keep.pid == Some(pid_of(hwnd))
             || keep
@@ -520,8 +667,11 @@ mod imp {
         pub fn new(_ours: WindowHandle) -> Self {
             Screen
         }
-        pub fn hold(&mut self, _keep: &Keep, _first: bool) -> Result<(), String> {
+        pub fn hold(&mut self, _keep: &Keep, _first: bool, _sweep: bool) -> Result<(), String> {
             Ok(())
+        }
+        pub fn home(&mut self, _bar: i32) -> Result<Vec<(isize, String)>, String> {
+            Ok(Vec::new())
         }
         pub fn follow_programs(&mut self, _keep: &Keep) -> Result<bool, String> {
             Ok(false)

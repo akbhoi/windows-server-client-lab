@@ -153,6 +153,17 @@ pub fn focus_window(title_part: &str) -> Result<bool, String> {
     }
 }
 
+/// Opens a file, folder or shortcut with its usual program, as a double click does. Works
+/// without Explorer (a PC that starts in Lab Client).
+pub fn open_path(path: &Path) -> Result<(), String> {
+    imp::open_path(path)
+}
+
+/// Brings a window of the home screen's bar to the front.
+pub fn show_window(hwnd: isize) -> Result<(), String> {
+    imp::bring_to_front(hwnd as imp::Handle)
+}
+
 /// Locked mode: sets the keyboard hook that swallows the Windows key, Alt+Tab, Alt+Esc and
 /// Ctrl+Esc while [`set_shortcuts_blocked`] is on. Ctrl+Alt+Del never reaches a hook:
 /// Keyboard Filter blocks it for students all the time (Invoke-LabStartup.ps1).
@@ -171,6 +182,11 @@ static BLOCKED: AtomicBool = AtomicBool::new(false);
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn set_shortcuts_blocked(on: bool) {
     BLOCKED.store(on, Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+pub fn title_of(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
+    imp::title_of(hwnd)
 }
 
 #[cfg(windows)]
@@ -198,6 +214,40 @@ mod imp {
         HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE,
         WM_KEYDOWN, WM_SYSKEYDOWN,
     };
+
+    pub type Handle = HWND;
+
+    pub fn open_path(path: &std::path::Path) -> Result<(), String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // Programs start in the file's folder, not in Lab Client's (a shortcut has its own).
+        let folder: Vec<u16> = path
+            .parent()
+            .unwrap_or(path)
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        // No verb: Windows takes the file's default one.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                file.as_ptr(),
+                std::ptr::null(),
+                folder.as_ptr(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecuteW returns a value above 32 when it worked.
+        match result as isize {
+            code if code > 32 => Ok(()),
+            31 => Err("no program for this kind of file".into()),
+            code => Err(format!("Windows error {code}")),
+        }
+    }
 
     pub struct Found {
         pub hwnd: HWND,
@@ -452,6 +502,12 @@ mod imp {
 mod imp {
     pub const VK_CONTROL: u16 = 0x11;
     pub const VK_RETURN: u16 = 0x0D;
+
+    pub type Handle = usize;
+
+    pub fn open_path(_path: &std::path::Path) -> Result<(), String> {
+        Err(ONLY.into())
+    }
 
     pub struct Found {
         pub hwnd: usize,

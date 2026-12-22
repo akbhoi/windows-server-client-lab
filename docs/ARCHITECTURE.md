@@ -115,6 +115,19 @@ requireAdministrator, hence the separate package). It uses the main crate as a l
   itself when the practical has ended and the server has the work (`Shared::finished`), or when
   the teacher closes it; a PC whose work could not be collected stays locked until then. Lab Client must never run as administrator: every program it
   starts would be one too.
+- **Start in Lab Client** (optional, per PC, `Set-LabClientStart.ps1`): the policy "Custom User
+  Interface" starts `lab-client.exe --shell` for the student instead of Explorer, so there is no
+  desktop, taskbar or Start menu. `--shell` only keeps a second process with the window running
+  (`--shell-window`). It covers the screen with "Connecting to the server" (`Attend`) until the
+  first answer, at most 60 s, then shows `Phase::Home` (`client/src/ui/home.rs`): the programs in
+  `home.json`, My files, Student Work, Restart and Shut down. The guard keeps a bar at the bottom
+  free (`SPI_SETWORKAREA`) with a button for each open program. The last `Reply` is kept in
+  `<StudentFiles>\.lab-client.json` while a full-screen practical runs (used for up to 12 h), so a
+  restart without the server returns to it. While nobody has checked in, programs that open late
+  are minimised on every check, on PCs with the desktop too. There is no icon next to the clock.
+  The startup script writes `home.json` and `Icons\` next to `lab-client.exe` from the public
+  shortcuts (`Update-LabHome`) and keeps a spare copy of the program (`Confirm-LabClientStart`);
+  without any copy it turns automatic sign-in off, so the PC stops at the sign-in screen.
 - **Ctrl+Alt+Del**: the startup script (`Set-LabKeyboardFilter`) switches Keyboard Filter on once
   and blocks Ctrl+Alt+Del for everyone but administrators, all the time, not only during a
   practical. Windows 11 Pro has no Keyboard Filter. Its "breakout" key (five presses show the
@@ -188,6 +201,7 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 | `Set-LabStudentWorkAccess.ps1 -Access Block\|Allow` | server | `Block-SmbShareAccess` / `Unblock-SmbShareAccess` of `<NetBios>\<StudentGroup>` on the StudentWork share (exam mode); Block also closes open files on the share |
 | `Invoke-LabPcAction.ps1 -Action Restart\|PowerOff\|SignOut\|Lock`, `Clear-LabStudentFiles.ps1`, `Start-LabWindowsUpdate.ps1 [-Restart At\|Now\|Never] [-RestartAt HH:MM]` (log ends with `LABUPDATE:`) | server → PCs via WinRM | maintenance; restart/power off are forced (`shutdown /f /t 3`); power off is a hybrid shutdown (`/hybrid`, falls back to a full one) and leaves the marker `C:\ProgramData\Lab\restart-after-wake.txt`, sign out/lock use the sessions of the PC's `explorer.exe` processes (`logoff`, `tsdiscon`) |
 | `Start-LabPCs.ps1` | server | Wake-on-LAN: magic packets from `ServerIp` to the lab broadcast and 255.255.255.255 (UDP 9 and 7), MACs from `Config\pc-mac.json` (written by `Get-LabStatus.ps1` from the neighbour table); then waits up to 4 minutes and restarts each PC that was off and still has the power-off marker (the startup script removes it at every real start), so the student reset runs after a wake from hybrid shutdown |
+| `Set-LabClientStart.ps1 -Mode On\|Off\|Update [-ComputerName]` | server | GPO "Lab - Start in Lab Client" and its OU `Start in Lab Client` in Lab-Computers; moves the PCs' computer accounts in or out and keeps the list in `Config\client-start.json` (only this script writes it). Takes effect at the PC's next restart. The GroupPolicy step runs `Update` when a PC is listed; after moving to a new server, switch the PCs on again |
 | `Get-LabAdminPassword.ps1 -ComputerName` | server | `Get-LapsADPassword -AsPlainText`, printed only |
 | `Invoke-LabLocalAccounts.ps1 -Mode List\|Remove` | server → PCs via WinRM | local users other than SID RID 500/501/503/504; Remove needs a LAPS entry for the PC first (`-SkipLapsCheck` to override) |
 | `Install-LabAdGuard.ps1 -Step Install\|Status\|Remove` | server | second address `AdGuardIp` (SkipAsSource), Windows DNS listens on `ServerIp` only, AdGuard Home service (zip from `<SoftwareRoot>\AdGuard` or GitHub latest + `checksums.txt`), first-run API (web 127.0.0.1:3000, DNS `AdGuardIp:53`), upstream = `DnsForwarders`, rate limit 0, Windows DNS forwarder = AdGuard without root hints. Password only from `LAB_ADGUARD_PASSWORD` |
@@ -211,6 +225,7 @@ Placeholders inside `software.json` strings, expanded on each PC: `{SHARE}` (`\\
 | Lab - Student Restrictions | Lab-Computers + Domain Controllers | user side, security-filtered to Lab Students (+ Read for Domain Computers/Controllers): no Control Panel/Run/cmd/regedit/lock/change password, no network icon, wallpaper locked (and set by `Set-LabWallpaper.ps1`), Edge policies incl. no first-run/promotions, Office first-run/sign-in/Start screen off, Documents → `C:\StudentFiles` (GPP registry User Shell Folders), `LegacyDefaultPrinterMode` 1 (GPP registry: Windows does not move the default printer) |
 | Lab - AppLocker | Lab-Computers | AppLocker rules (script-written), AppIDSvc auto (GPP registry; also enforced by the startup script) |
 | Lab - Startup | Lab-Computers | `Machine\Scripts\scripts.ini` (written directly) + Scripts CSE in `gPCMachineExtensionNames` |
+| Lab - Start in Lab Client | Lab-Computers / Start in Lab Client | only when switched on for a PC: loopback Merge, `Shell` = Lab Client for the student group; administrators keep Explorer |
 | Server - Student Seat | Domain Controllers | loopback Merge, Edge `HideFirstRunExperience`, LibreOffice policies |
 | Default Domain Controllers Policy | (existing) | `SeInteractiveLogonRight` += Lab Students (GptTmpl.inf, written directly) |
 
