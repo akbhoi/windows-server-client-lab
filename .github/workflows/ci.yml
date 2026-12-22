@@ -82,9 +82,21 @@ jobs:
             target/release/lab-manager.exe
             target/release/lab-client.exe
           if-no-files-found: error
-      - name: Lab Client's screen
+
+  screen:
+    name: Lab Client's screen (Windows)
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: programs
+          path: programs
+      - name: Start in Lab Client without the desktop
         shell: powershell
-        run: '& .\tests\windows\Test-LabClientScreen.ps1 -LabClient target\release\lab-client.exe -Pictures pictures'
+        run: '& .\tests\windows\Test-LabClientScreen.ps1 -LabClient programs\lab-client.exe -Pictures pictures'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

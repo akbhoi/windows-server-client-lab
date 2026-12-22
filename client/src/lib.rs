@@ -234,7 +234,7 @@ pub struct Shared {
     pub shell_since: Option<std::time::Instant>,
     /// The answer kept on the PC for a restart ([`home::remember`]).
     remembered: Option<Reply>,
-    /// Home screen: the students' open programs (window and title), the front one first.
+    /// Home screen: the students' open programs (window and title), in the bar's order.
     pub open: Vec<(isize, String)>,
     /// Home screen: height of its bar, in screen pixels.
     pub bar_pixels: i32,

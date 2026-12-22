@@ -52,6 +52,16 @@ impl Closing {
     }
 }
 
+/// The open programs in the order of the buttons in the bar: a button stays where it is when
+/// another program comes to the front, and a new one goes to the end.
+fn in_bar_order(before: &[(isize, String)], mut now: Vec<(isize, String)>) -> Vec<(isize, String)> {
+    now.sort_by_key(|(hwnd, _)| {
+        let place = before.iter().position(|(h, _)| h == hwnd);
+        place.unwrap_or(before.len())
+    });
+    now
+}
+
 /// Starts the guard. `changed` is called when the window must be drawn again.
 pub fn spawn(
     shared: SharedState,
@@ -86,6 +96,7 @@ pub fn spawn(
                 Phase::Home => match screen.home(bar) {
                     Ok(open) => {
                         let mut state = lock(&shared);
+                        let open = in_bar_order(&state.open, open);
                         if state.open != open {
                             state.open = open;
                             drop(state);
@@ -683,6 +694,19 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bars_buttons_keep_their_places() {
+        let list = |ids: &[isize]| -> Vec<(isize, String)> {
+            ids.iter().map(|i| (*i, format!("window {i}"))).collect()
+        };
+        assert_eq!(in_bar_order(&[], list(&[3, 1])), list(&[3, 1]));
+        assert_eq!(
+            in_bar_order(&list(&[1, 2, 3]), list(&[4, 3, 1])),
+            list(&[1, 3, 4]),
+            "2 closed, 4 opened, 3 came to the front"
+        );
+    }
 
     #[test]
     fn a_program_counts_as_closed_once_and_only_after_a_while() {

@@ -51,11 +51,22 @@ public static class Win {
         EnumWindows((h, p) => { if (h == window) { at = i; return false; } i++; return true; }, IntPtr.Zero);
         return at;
     }
+    public static string All() {
+        var all = new StringBuilder();
+        EnumWindows((h, p) => {
+            var s = new StringBuilder(256); GetWindowText(h, s, 256);
+            if (IsWindowVisible(h) && s.Length > 0) { var r = Of(h); all.AppendFormat("  {0} | {1},{2},{3},{4} | minimised {5} | on top {6} | front {7}\r\n", s, r.Left, r.Top, r.Right, r.Bottom, IsIconic(h), OnTop(h), GetForegroundWindow() == h); }
+            return true;
+        }, IntPtr.Zero);
+        return all.ToString();
+    }
     public static int Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return (int)p; }
     public static Rect Of(IntPtr h) { Rect r; GetWindowRect(h, out r); return r; }
     public static Rect WorkArea() { Rect r; SystemParametersInfo(48, 0, out r, 0); return r; }
     public static bool OnTop(IntPtr h) { return (GetWindowLong(h, -20) & 8) != 0; }
     public static void Click(int x, int y) {
+        // From next to it, as a hand does: a pointer that is there already sends no movement.
+        SetCursorPos(x + 9, y - 9); System.Threading.Thread.Sleep(150);
         SetCursorPos(x, y); System.Threading.Thread.Sleep(300);
         mouse_event(2, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(80); mouse_event(4, 0, 0, 0, IntPtr.Zero);
     }
@@ -215,6 +226,7 @@ try {
     [Win]::Click(200, $barY)
     Test-That 'a program from before the practical can be opened again' (Wait-For { @(@('Lab test program', 'Late program') | Where-Object { -not [Win]::IsIconic([Win]::Find($_)) }).Count -gt 0 })
     Save-Picture '7-program-again'
+    if ($TestFailures.Count -gt 0) { Write-Host ('Windows at the end, the front one first:{0}{1}' -f [Environment]::NewLine, [Win]::All()) }
 }
 finally {
     Stop-Process -Id $helper.Id -Force -ErrorAction SilentlyContinue
