@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.5.2 — 2026-12-22
 
 - Fixed: PCs could **switch themselves on again after Power off**. The network card was allowed to
   wake the PC for ordinary network traffic, not only for Power on's signal. The startup script now
