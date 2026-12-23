@@ -73,14 +73,13 @@ pub fn spawn(
         let mut closing = Closing::default();
         let mut was = Phase::Off;
         loop {
-            let (phase, keep, sweep, sites, strip) = {
+            let (phase, keep, sweep, sites) = {
                 let state = lock(&shared);
                 (
                     state.phase(),
                     state.keep(),
                     state.sweeps(),
                     state.site_pids(),
-                    state.strip_pixels,
                 )
             };
             screen.sites = sites;
@@ -94,7 +93,7 @@ pub fn spawn(
                     screen.release();
                     None
                 }
-                Phase::Home => match screen.home(strip) {
+                Phase::Home => match screen.home() {
                     Ok(open) => {
                         if lock(&shared).see_open(open) {
                             changed();
@@ -156,10 +155,10 @@ mod imp {
         GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
         IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
         ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_BOTTOM, SM_CXSCREEN, SM_CYSCREEN,
-        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
-        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNA,
-        WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNA, WS_CAPTION,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX,
     };
 
     /// Explorer's own windows: the desktop and the taskbars.
@@ -364,10 +363,10 @@ mod imp {
         }
 
         /// The home screen instead of a desktop: every program covers the whole screen and has
-        /// only its Close button, so the next one is opened after closing it. A website gets
-        /// the screen below the strip of `strip` pixels, where Lab Client draws its name and
-        /// Close (Edge without tabs has no title bar).
-        pub fn home(&mut self, strip: i32) -> Result<Open, String> {
+        /// only its Close button, so the next one is opened after closing it. A website's Edge
+        /// covers the screen by itself and goes back there when it is moved; it has no title
+        /// bar, so Lab Client shows a Close button on top of it (ui/home.rs).
+        pub fn home(&mut self) -> Result<Open, String> {
             win::set_shortcuts_blocked(false);
             if !self.holding {
                 self.holding = true;
@@ -382,7 +381,10 @@ mod imp {
             let seen = self.look()?;
             for &hwnd in &seen.programs {
                 if is_site_window(hwnd, &self.sites) {
-                    place_site(hwnd, strip);
+                    if unsafe { IsIconic(hwnd) } != 0 {
+                        // Minimised during a practical.
+                        unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+                    }
                     open.site = open.site.or(Some(hwnd as isize));
                 } else {
                     programs.push(hwnd);
@@ -629,38 +631,6 @@ mod imp {
         (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
     }
 
-    /// A website's window below the strip with its name and Close, over the rest of the screen.
-    fn place_site(hwnd: HWND, strip: i32) {
-        if unsafe { IsIconic(hwnd) } != 0 {
-            // Minimised during a practical.
-            unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
-            return;
-        }
-        let mut r = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-        let known = unsafe { GetWindowRect(hwnd, &mut r) } != 0;
-        if !known || (r.left, r.top, r.right, r.bottom) == (0, strip, w, h) {
-            return;
-        }
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                0,
-                strip,
-                w,
-                h - strip,
-                // Full screen, Edge could answer the notice of a new place with its old one.
-                SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
-            );
-        }
-    }
-
     fn kept(hwnd: HWND, keep: &Keep) -> bool {
         keep.pid == Some(pid_of(hwnd))
             || keep
@@ -687,7 +657,7 @@ mod imp {
         pub fn hold(&mut self, _keep: &Keep, _first: bool, _sweep: bool) -> Result<(), String> {
             Ok(())
         }
-        pub fn home(&mut self, _strip: i32) -> Result<Open, String> {
+        pub fn home(&mut self) -> Result<Open, String> {
             Ok(Open::default())
         }
         pub fn follow_programs(&mut self, _keep: &Keep) -> Result<bool, String> {

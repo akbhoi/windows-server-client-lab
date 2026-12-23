@@ -124,8 +124,9 @@ requireAdministrator, hence the separate package). It uses the main crate as a l
   program as in a full-screen practical (whole screen, no Minimise and Maximise) and keeps Lab
   Client behind it, so the next one is opened after closing it. A website (`HomeWebsites` in
   lab.json, or `HomePage` while that is empty) and the student's .html and .pdf files open in Edge's
-  kiosk mode with the profile folder `Lab Client\Home`; it has no title bar, so the guard places it
-  below a strip where Lab Client draws the name and Close. The last `Reply` is kept in
+  kiosk mode with the profile folder `Lab Client\Home`; it has no title bar, so Lab Client puts a
+  small Close window on top of its corner (Edge puts itself back over the whole screen when it is
+  moved, so there is no room for a bar). The last `Reply` is kept in
   `<StudentFiles>\.lab-client.json` while a full-screen practical runs (used for up to 12 h), so a
   restart without the server returns to it. While nobody has checked in, programs that open late
   are minimised on every check, on PCs with the desktop too. There is no icon next to the clock.

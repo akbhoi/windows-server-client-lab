@@ -238,34 +238,27 @@ try {
     [Win]::Click($Screen.Width - 20, 10)
     Test-That 'its Close button shows the home screen' (Wait-For { [Win]::Find('Lab test program') -eq [IntPtr]::Zero })
 
-    # The website: Edge without tabs below a strip with Close. The page has one colour, so any
-    # tab, address bar or title bar shows as another colour just below the strip.
+    # The website: Edge without tabs over the whole screen. The page has one colour, so any
+    # tab, address bar or title bar shows as another colour at the top.
     Start-Sleep -Seconds 1
     [Win]::Click($side + 74, $WebsiteY)
     Test-That 'a click on the website opens Edge' (Wait-For { [Win]::Edge('Test page one') -ne [IntPtr]::Zero } 40) ([Win]::All())
     $site = [Win]::Edge('Test page one')
-    Test-That 'it covers the screen below the strip' (Wait-For { $r = [Win]::Of($site); $r.Left -eq 0 -and $r.Top -gt 20 -and $r.Top -lt 80 -and $r.Right -eq $Screen.Width -and $r.Bottom -eq $Screen.Height }) ([Win]::All())
-    $top = [Win]::Of($site).Top
+    Test-That 'it covers the whole screen' (Wait-For { Test-CoversScreen -Window $site }) ([Win]::All())
     Write-Host ('Lab Client is process {0}; Edge:' -f [Win]::Pid((Get-Client)))
     Get-CimInstance -ClassName Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object { $_.CommandLine -notlike '*--type=*' } |
         ForEach-Object { Write-Host ('  {0}, started by {1}: {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CommandLine) }
-    Test-That 'it has no tabs and no address bar' (Wait-For { (Get-Pixel -X 30 -Y ($top + 6)) -eq '3366CC' }) (Get-Pixel -X 30 -Y ($top + 6))
+    Test-That 'it has a Close button in the corner' (Wait-For { (Get-Pixel -X ($Screen.Width - 40) -Y 6) -eq '1E293B' }) (Get-Pixel -X ($Screen.Width - 40) -Y 6)
+    Test-That 'it has no tabs and no address bar' (Wait-For { (Get-Pixel -X 30 -Y 6) -eq '3366CC' }) (Get-Pixel -X 30 -Y 6)
     Save-Picture '3-website'
-    # Edge may take no click just after it opened: up to four, as a student would try again.
-    $clicks = 0
-    do {
-        $clicks++
-        [Win]::Click($Screen.Width / 2, $Screen.Height / 2)
-        $second = Wait-For { (Get-Pixel -X 30 -Y ($top + 6)) -eq 'CC6633' } 4
-        Write-Host ('Click {0} on the link:{1}{2}' -f $clicks, [Environment]::NewLine, [Win]::All())
-    } until ($second -or $clicks -ge 4)
-    Test-That 'a link to a new tab stays without tabs' $second (Get-Pixel -X 30 -Y ($top + 6))
+    [Win]::Click($Screen.Width / 2, $Screen.Height / 2)
+    Test-That 'a link to a new tab stays without tabs' (Wait-For { (Get-Pixel -X 30 -Y 6) -eq 'CC6633' }) ([Win]::All())
     [System.Windows.Forms.SendKeys]::SendWait('^n'); Start-Sleep -Seconds 2
     [System.Windows.Forms.SendKeys]::SendWait('^t'); Start-Sleep -Seconds 2
     Write-Host ('After Ctrl+N and Ctrl+T:{0}{1}' -f [Environment]::NewLine, [Win]::All())
     Save-Picture '3-website-keys'
-    [Win]::Click($Screen.Width - 60, 18)
-    Test-That 'Close on the strip closes the website' (Wait-For { [Win]::Edge('') -eq [IntPtr]::Zero } 20) ([Win]::All())
+    [Win]::Click($Screen.Width - 23, 16)
+    Test-That 'the Close button in the corner closes the website' (Wait-For { [Win]::Edge('') -eq [IntPtr]::Zero } 20) ([Win]::All())
     Start-Sleep -Seconds 1; Save-Picture '3-home-after-website'
     [Win]::Click($side + 74, 235)
     Test-That 'then a program can be opened again' (Wait-For { [Win]::Find('Lab test program') -ne [IntPtr]::Zero } 20)

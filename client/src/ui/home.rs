@@ -1,7 +1,7 @@
 //! The home screen of a PC that starts in Lab Client instead of the Windows desktop: buttons for
 //! the allowed programs and websites, the student's files, and Shut down. An open program covers
 //! the whole screen with only its Close button (guard.rs), so the next one is opened after closing
-//! it. A website leaves a strip at the top free, where this window shows its name and Close.
+//! it. Edge without tabs has no title bar, so a website gets a Close button in the corner from here.
 
 use super::{body, connection_word, heading, needs_student, ClientApp, View};
 use crate::home::{self, Entry, HomeInfo, Program};
@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-/// Height of the strip above a website, in points.
-const STRIP_HEIGHT: f32 = 40.0;
+/// Height of the bar while a website opens.
+const SITE_BAR_HEIGHT: f32 = 40.0;
+/// The Close button of a website, as large as the one in a Windows title bar.
+const SITE_CLOSE: Vec2 = Vec2::new(46.0, 32.0);
 const TILE: Vec2 = Vec2::new(148.0, 124.0);
 const PICTURE: f32 = 44.0;
 /// How long a program may take to show its window before another one can be opened.
@@ -146,9 +148,6 @@ impl ClientApp {
         let Some(mut home) = self.home.take() else {
             return;
         };
-        // The window's first pixel row is above the screen (`cover_screen`).
-        lock(&self.shared).strip_pixels =
-            (STRIP_HEIGHT * ui.ctx().pixels_per_point()).round() as i32 - 1;
         if !view.open.is_empty() || view.site.is_some() {
             home.starting = None;
         }
@@ -223,10 +222,18 @@ impl ClientApp {
         }
     }
 
-    /// Above an open website, which covers the rest of the screen: its name and Close.
+    /// A website: its name and Close while it opens, then only a Close button in the corner of
+    /// the screen, on top of Edge.
     fn site_ui(&mut self, ui: &mut Ui, home: &mut Home, name: &str, shown: bool) {
-        egui::Panel::top("site-strip")
-            .exact_size(STRIP_HEIGHT)
+        if shown {
+            if let Some(screen) = ui.input(|i| i.viewport().monitor_size) {
+                if site_close(ui.ctx(), screen.x) {
+                    home.error = close_site(&self.shared).err().unwrap_or_default();
+                }
+            }
+        }
+        egui::Panel::top("site-bar")
+            .exact_size(SITE_BAR_HEIGHT)
             .resizable(false)
             .frame(bar_frame())
             .show(ui, |ui| {
@@ -335,6 +342,46 @@ fn bar_button(ui: &mut Ui, label: &str) -> bool {
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
     .clicked()
+}
+
+/// The Close button of a website in the top right corner of the screen: a small window of its own
+/// that stays in front of Edge. True when it was clicked.
+fn site_close(ctx: &egui::Context, screen_width: f32) -> bool {
+    let builder = egui::ViewportBuilder::default()
+        .with_title("Close the website")
+        .with_position(egui::pos2(screen_width - SITE_CLOSE.x, 0.0))
+        .with_inner_size(SITE_CLOSE)
+        .with_decorations(false)
+        .with_has_shadow(false)
+        .with_resizable(false)
+        .with_taskbar(false)
+        // The keyboard stays with the website.
+        .with_active(false)
+        .with_always_on_top();
+    ctx.show_viewport_immediate(
+        egui::ViewportId::from_hash_of("site-close"),
+        builder,
+        |ui, _| {
+            let (rect, answer) = ui.allocate_exact_size(ui.max_rect().size(), Sense::click());
+            let fill = if answer.hovered() {
+                theme::RED
+            } else {
+                theme::CONSOLE_RAISED
+            };
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                icon::CLOSE,
+                egui::FontId::proportional(text::SECTION),
+                Color32::WHITE,
+            );
+            answer.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Close the website")
+            });
+            answer.clicked()
+        },
+    )
 }
 
 /// The school, the PC, the connection, and Restart and Shut down.

@@ -4,8 +4,8 @@
 
 - New: **Websites** on Lab Client's home screen, next to the programs and files. Choose them in
   Settings, "Lab Client's home screen". A website opens in Edge without tabs and without an address
-  bar, with its name and a Close button at the top. While the list is empty, the home screen shows
-  the Edge home page.
+  bar, over the whole screen, with a Close button in the top right corner. While the list is empty,
+  the home screen shows the Edge home page.
 - Changed: on that home screen **one program is open at a time**. It covers the whole screen and has
   only its Close button; closing it shows the home screen, where the next one can be opened. The
   bar with the open programs is gone, and the clock is at the top.

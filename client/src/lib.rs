@@ -238,8 +238,6 @@ pub struct Shared {
     pub open: guard::Open,
     /// The website opened from the home screen.
     pub site: Option<Site>,
-    /// Home screen: height of the strip above a website, in screen pixels.
-    pub strip_pixels: i32,
 }
 
 /// A website (or a page or PDF of the student) opened from the home screen.
@@ -360,7 +358,7 @@ impl Shared {
         site.into_iter().chain(practical).collect()
     }
 
-    /// The name on the strip above the website that is open on the home screen.
+    /// The name of the website that is open on the home screen.
     fn site_name(&self) -> Option<String> {
         if self.phase() != Phase::Home {
             return None;
@@ -799,7 +797,7 @@ fn show_site(
     Ok(())
 }
 
-/// Close on the strip above a website: ends its Edge.
+/// The Close button of a website: ends its Edge.
 pub fn close_site(shared: &SharedState) -> Result<(), String> {
     let mut state = lock(shared);
     if let Some(window) = state.open.site {
