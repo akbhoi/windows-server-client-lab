@@ -159,9 +159,14 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     imp::open_path(path)
 }
 
-/// Asks a window to close, as its Close button does.
-pub fn close_window(hwnd: isize) -> Result<(), String> {
-    imp::ask_to_close(hwnd as imp::Handle)
+/// Ends the program a window belongs to. For Edge: asked to close, it could show a question about
+/// its other tabs instead.
+pub fn end_program(hwnd: isize) -> Result<(), String> {
+    match imp::process_of(hwnd as imp::Handle) {
+        // Closed already.
+        0 => Ok(()),
+        pid => imp::end_process(pid),
+    }
 }
 
 /// Locked mode: sets the keyboard hook that swallows the Windows key, Alt+Tab, Alt+Esc and
@@ -412,6 +417,13 @@ mod imp {
         Ok(())
     }
 
+    /// The process of a window, 0 when the window is gone.
+    pub fn process_of(hwnd: HWND) -> u32 {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        pid
+    }
+
     pub fn end_process(pid: u32) -> Result<(), String> {
         let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
         if handle.is_null() {
@@ -533,6 +545,9 @@ mod imp {
     }
     pub fn ask_to_close(_hwnd: usize) -> Result<(), String> {
         Err(ONLY.into())
+    }
+    pub fn process_of(_hwnd: usize) -> u32 {
+        0
     }
     pub fn end_process(_pid: u32) -> Result<(), String> {
         Err(ONLY.into())

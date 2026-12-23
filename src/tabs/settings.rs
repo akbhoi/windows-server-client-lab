@@ -336,23 +336,24 @@ fn settings_home_screen_card(app: &mut LabApp, ui: &mut Ui) {
         }
         ui.add_space(theme::space::S);
         let new = &mut app.settings_text.new_website;
-        ui.horizontal(|ui| {
-            ui.label("Name");
-            ui.add(theme::field(&mut new.name, 160.0).hint_text("Khan Academy"));
+        settings_grid(ui, "settings-new-website", |ui| {
+            ui.label("New website: name");
+            ui.add(theme::field(&mut new.name, theme::FIELD).hint_text("Khan Academy"));
+            ui.end_row();
             ui.label("Address");
             ui.add(
                 theme::field(&mut new.url, theme::FIELD).hint_text("https://www.khanacademy.org"),
             );
-            let site = HomeWebsite {
-                name: new.name.trim().to_string(),
-                url: new.url.trim().to_string(),
-            };
-            let ready = home_website_problem(&site).is_none();
-            if theme::button(ui, ready, "Add website") {
-                c.home_websites.push(site);
-                *new = HomeWebsite::default();
-            }
+            ui.end_row();
         });
+        let site = HomeWebsite {
+            name: new.name.trim().to_string(),
+            url: new.url.trim().to_string(),
+        };
+        if theme::button(ui, home_website_problem(&site).is_none(), "Add website") {
+            c.home_websites.push(site);
+            *new = HomeWebsite::default();
+        }
         theme::hint(
             ui,
             "Copy the address from the browser, with https:// at the start. Students open a \

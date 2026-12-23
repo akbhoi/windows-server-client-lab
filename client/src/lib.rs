@@ -366,7 +366,10 @@ impl Shared {
             return None;
         }
         let practical = self.activity().filter(|_| self.website.is_some());
-        (self.site.as_ref().map(|s| s.name.clone())).or_else(|| practical.map(|a| a.title.clone()))
+        (self.site.as_ref().map(|s| s.name.clone()))
+            .or_else(|| practical.map(|a| a.title.clone()))
+            // Edge that Lab Client did not start, or that handed its page to another process.
+            .or_else(|| self.open.site.map(|_| "Website".to_string()))
     }
 
     /// Takes what the guard sees open on the home screen; true when it changed. A website whose
@@ -796,11 +799,11 @@ fn show_site(
     Ok(())
 }
 
-/// Close on the strip above a website: asks its window to close, or ends an Edge that has none.
+/// Close on the strip above a website: ends its Edge.
 pub fn close_site(shared: &SharedState) -> Result<(), String> {
     let mut state = lock(shared);
     if let Some(window) = state.open.site {
-        return win::close_window(window);
+        return win::end_program(window);
     }
     match state.site.take() {
         Some(mut site) => end_edge(&mut site.edge),

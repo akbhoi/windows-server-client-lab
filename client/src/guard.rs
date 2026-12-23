@@ -156,10 +156,10 @@ mod imp {
         GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
         IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
         ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_BOTTOM, SM_CXSCREEN, SM_CYSCREEN,
-        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNA, WS_CAPTION,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX,
+        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
+        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNA,
+        WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
     };
 
     /// Explorer's own windows: the desktop and the taskbars.
@@ -257,12 +257,15 @@ mod imp {
             && !SHELL_CLASSES.contains(&class_of(hwnd).as_str())
     }
 
-    /// The main window of a website's Edge. In kiosk mode it has no title bar.
+    /// The main window of a website's Edge. In kiosk mode it has no title bar, which also tells
+    /// an Edge whose first process handed the page to another one.
     fn is_site_window(hwnd: HWND, sites: &[u32]) -> bool {
-        sites.contains(&pid_of(hwnd))
+        class_of(hwnd) == "Chrome_WidgetWin_1"
             && unsafe { IsWindowVisible(hwnd) } != 0
             && unsafe { GetWindow(hwnd, GW_OWNER) }.is_null()
-            && class_of(hwnd) == "Chrome_WidgetWin_1"
+            && (sites.contains(&pid_of(hwnd))
+                || (style(hwnd) & WS_CAPTION != WS_CAPTION
+                    && program_of(hwnd).is_some_and(|p| p.ends_with(r"\msedge.exe"))))
     }
 
     struct Seen {
@@ -609,18 +612,21 @@ mod imp {
     /// A window of Veyon (the teacher's screen shown on the PC), or of a program with more rights
     /// than the student: never minimised again and again.
     fn is_teachers(hwnd: HWND) -> bool {
+        program_of(hwnd).is_none_or(|p| p.contains(r"\veyon\"))
+    }
+
+    /// The program file of a window in small letters; none when Windows does not tell it (a
+    /// program of another account).
+    fn program_of(hwnd: HWND) -> Option<String> {
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid_of(hwnd)) };
         if process.is_null() {
-            return true;
+            return None;
         }
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) };
         unsafe { CloseHandle(process) };
-        ok == 0
-            || String::from_utf16_lossy(&buf[..len as usize])
-                .to_lowercase()
-                .contains(r"\veyon\")
+        (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
     }
 
     /// A website's window below the strip with its name and Close, over the rest of the screen.
@@ -649,7 +655,8 @@ mod imp {
                 strip,
                 w,
                 h - strip,
-                SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_NOACTIVATE,
+                // Full screen, Edge could answer the notice of a new place with its old one.
+                SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
             );
         }
     }

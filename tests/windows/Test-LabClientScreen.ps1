@@ -74,7 +74,7 @@ public static class Win {
         var all = new StringBuilder();
         EnumWindows((h, p) => {
             var s = new StringBuilder(256); GetWindowText(h, s, 256);
-            if (IsWindowVisible(h) && s.Length > 0) { var r = Of(h); all.AppendFormat("  {0} | {1},{2},{3},{4} | minimised {5} | on top {6} | front {7}\r\n", s, r.Left, r.Top, r.Right, r.Bottom, IsIconic(h), OnTop(h), GetForegroundWindow() == h); }
+            if (IsWindowVisible(h) && s.Length > 0) { var r = Of(h); all.AppendFormat("  {0} | {1},{2},{3},{4} | minimised {5} | on top {6} | front {7} | process {8} | style {9:X8} {10:X8}\r\n", s, r.Left, r.Top, r.Right, r.Bottom, IsIconic(h), OnTop(h), GetForegroundWindow() == h, Pid(h), GetWindowLong(h, -16), GetWindowLong(h, -20)); }
             return true;
         }, IntPtr.Zero);
         return all.ToString();
@@ -246,6 +246,9 @@ try {
     $site = [Win]::Edge('Test page one')
     Test-That 'it covers the screen below the strip' (Wait-For { $r = [Win]::Of($site); $r.Left -eq 0 -and $r.Top -gt 20 -and $r.Top -lt 80 -and $r.Right -eq $Screen.Width -and $r.Bottom -eq $Screen.Height }) ([Win]::All())
     $top = [Win]::Of($site).Top
+    Write-Host ('Lab Client is process {0}; Edge:' -f [Win]::Pid((Get-Client)))
+    Get-CimInstance -ClassName Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object { $_.CommandLine -notlike '*--type=*' } |
+        ForEach-Object { Write-Host ('  {0}, started by {1}: {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CommandLine) }
     Test-That 'it has no tabs and no address bar' (Wait-For { (Get-Pixel -X 30 -Y ($top + 6)) -eq '3366CC' }) (Get-Pixel -X 30 -Y ($top + 6))
     Save-Picture '3-website'
     [Win]::Click($Screen.Width / 2, $Screen.Height / 2)

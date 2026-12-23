@@ -26,7 +26,7 @@ fn how_to(software_root: &str) -> [(&'static str, String, Option<Tab>); 10] {
             "Show Lab Client instead of the Windows desktop",
             "PCs page: select one PC, press \"Start in Lab Client\" and restart it. Try it there \
              before you choose the others. \"Start with the desktop\" goes back. The school's name \
-             on that screen is in Settings."
+             and the websites on that screen are in Settings."
                 .into(),
             Some(Tab::Pcs),
         ),
