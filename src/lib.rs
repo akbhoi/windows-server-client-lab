@@ -7,6 +7,7 @@
 
 pub mod backup;
 pub mod backup_page;
+pub mod class_mode;
 pub mod client_link;
 pub mod config;
 pub mod custom_scripts;
@@ -17,6 +18,7 @@ pub mod history;
 mod install;
 pub mod installers;
 pub mod kit;
+pub mod logo;
 pub mod office;
 pub mod phone;
 pub mod phone_auth;
@@ -107,7 +109,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::Pcs => "PCs",
-            Tab::Practical => "Practical & exam",
+            Tab::Practical => "Class",
             Tab::Software => "Software",
             Tab::Programs => "Allowed programs",
             Tab::Websites => "Websites",

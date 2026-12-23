@@ -1,7 +1,7 @@
-//! The home screen of a PC that starts in Lab Client instead of the Windows desktop (`--shell`):
-//! what is on it, and what Lab Client remembers so that a restart does not end a practical.
+//! What the school screen and the home screen show, and what Lab Client remembers so that a
+//! restart does not end a practical.
 //!
-//! `home.json` and the program icons next to `lab-client.exe` are written by the startup script
+//! `home.json`, the school's logo and the program icons next to `lab-client.exe` are written by the startup script
 //! (`Update-LabHome`), where students cannot change them.
 
 use crate::Shared;
@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const HOME_FILE: &str = "home.json";
+/// The school's logo next to it, when one is set.
+pub const LOGO_FILE: &str = "logo.png";
 /// The folder next to it with a shortcut and a picture for each program.
 const ICONS_DIR: &str = "Icons";
 /// The running full-screen practical, kept in the student files folder.

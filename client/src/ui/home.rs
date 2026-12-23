@@ -1,5 +1,6 @@
-//! The home screen of a PC that starts in Lab Client instead of the Windows desktop: buttons for
-//! the allowed programs and websites, the student's files, and Shut down. An open program covers
+//! The school screen: the school's logo and name in large letters while no class has started.
+//!
+//! The home screen, during a class: buttons for the allowed programs and websites, the student's files, and Shut down. An open program covers
 //! the whole screen with only its Close button (guard.rs), so the next one is opened after closing
 //! it. Edge without tabs has no title bar, so a website gets a Close button in the corner from here.
 
@@ -19,6 +20,8 @@ use std::time::{Duration, Instant};
 const SITE_BAR_HEIGHT: f32 = 40.0;
 /// The Close button of a website, as large as the one in a Windows title bar.
 const SITE_CLOSE: Vec2 = Vec2::new(46.0, 32.0);
+/// The school's name is never smaller than this on the school screen.
+const SMALLEST_NAME: f32 = 28.0;
 const TILE: Vec2 = Vec2::new(148.0, 124.0);
 const PICTURE: f32 = 44.0;
 /// How long a program may take to show its window before another one can be opened.
@@ -50,17 +53,22 @@ pub struct Home {
     /// Shut down (false) or Restart (true) was pressed: asks first.
     power: Option<bool>,
     error: String,
+    /// Why the list of programs was not read.
+    list_error: String,
+    /// The school's logo, read once.
+    logo: Option<Option<egui::TextureHandle>>,
 }
 
 impl Home {
     pub fn load() -> Self {
-        let mut error = String::new();
+        let mut list_error = String::new();
         let folder = HomeInfo::folder().unwrap_or_else(|e| {
-            error = e;
+            list_error = e;
             PathBuf::new()
         });
         let info = HomeInfo::load(&folder).unwrap_or_else(|e| {
-            error = format!("The list of programs could not be read. Tell your teacher. ({e})");
+            list_error =
+                format!("The list of programs could not be read. Tell your teacher. ({e})");
             HomeInfo::default()
         });
         Home {
@@ -71,8 +79,29 @@ impl Home {
             pictures: HashMap::new(),
             starting: None,
             power: None,
-            error,
+            error: String::new(),
+            list_error,
+            logo: None,
         }
+    }
+
+    /// The school's logo; none when no logo is set or it cannot be read.
+    fn logo(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        let path = self.folder.join(home::LOGO_FILE);
+        self.logo
+            .get_or_insert_with(|| {
+                if !path.exists() {
+                    return None;
+                }
+                match image::open(&path) {
+                    Ok(picture) => Some(texture(ctx, "school-logo", &picture.to_rgba8())),
+                    Err(e) => {
+                        eprintln!("Lab Client: {} was not read: {e}", path.display());
+                        None
+                    }
+                }
+            })
+            .clone()
     }
 
     fn open_folder(&mut self, ctx: &egui::Context, root: &Path, dir: &Path) {
@@ -134,16 +163,89 @@ impl Home {
                 let picture = image::open(home::icons_file(folder, name)?)
                     .ok()?
                     .to_rgba8();
-                let size = [picture.width() as usize, picture.height() as usize];
-                let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &picture);
-                Some(ctx.load_texture(name, pixels, egui::TextureOptions::LINEAR))
+                Some(texture(ctx, name, &picture))
             })
             .as_ref()
             .map(egui::TextureHandle::id)
     }
 }
 
+fn texture(ctx: &egui::Context, name: &str, picture: &image::RgbaImage) -> egui::TextureHandle {
+    let size = [picture.width() as usize, picture.height() as usize];
+    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, picture);
+    ctx.load_texture(name, pixels, egui::TextureOptions::LINEAR)
+}
+
+/// The largest letters in which `name` fits `width` on at most two lines, and its height.
+fn name_size(ui: &Ui, name: &str, width: f32, largest: f32) -> (f32, f32) {
+    let mut size = largest;
+    loop {
+        let galley = ui
+            .painter()
+            .layout(name.to_string(), theme::semibold(size), INK, width);
+        if size <= SMALLEST_NAME || (galley.rows.len() <= 2 && galley.size().x <= width) {
+            return (size, galley.size().y);
+        }
+        size = (size * 0.9).max(SMALLEST_NAME);
+    }
+}
+
 impl ClientApp {
+    /// Nothing has started: the school's logo and name in the middle of the screen, and a bar with
+    /// the PC, the connection, Restart and Shut down.
+    pub(super) fn school_ui(&mut self, ui: &mut Ui, view: &View) {
+        let Some(mut home) = self.home.take() else {
+            return;
+        };
+        egui::Panel::bottom("school-bar")
+            .exact_size(kit::CLIENT_BAR_HEIGHT)
+            .resizable(false)
+            .frame(bar_frame())
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new(&view.pc)
+                            .size(text::BODY)
+                            .color(theme::CONSOLE_TEXT),
+                    );
+                    bar_right(ui, &mut home, view);
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(CARD))
+            .show(ui, |ui| {
+                let area = ui.available_size();
+                let logo = home.logo(ui.ctx()).map(|logo| {
+                    let whole = logo.resolution_vec2();
+                    let room = Vec2::new(area.x * 0.6, area.y * 0.42);
+                    let scale = (room.x / whole.x).min(room.y / whole.y);
+                    (logo.id(), whole * scale)
+                });
+                let width = area.x * 0.88;
+                let name = school_name(&home.info);
+                let (size, name_height) = name_size(ui, name, width, area.y * 0.13);
+                let gap = area.y * 0.05;
+                let logo_height = logo.map_or(0.0, |(_, size)| size.y + gap);
+                ui.add_space(((area.y - logo_height - name_height) / 2.0).max(0.0));
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.set_max_width(width);
+                    if let Some(logo) = logo {
+                        ui.image(logo);
+                        ui.add_space(gap);
+                    }
+                    ui.label(RichText::new(name).font(theme::semibold(size)).color(INK));
+                    for problem in [&home.error, &view.lock_problem] {
+                        if !problem.is_empty() {
+                            ui.add_space(space::M);
+                            theme::hint(ui, problem);
+                        }
+                    }
+                });
+            });
+        self.home = Some(home);
+    }
+
     pub(super) fn home_ui(&mut self, ui: &mut Ui, view: &View) {
         let Some(mut home) = self.home.take() else {
             return;
@@ -212,9 +314,11 @@ impl ClientApp {
             );
             ui.add_space(space::M);
         }
-        if !home.error.is_empty() {
-            theme::callout(ui, Tone::Error, &home.error);
-            ui.add_space(space::M);
+        for error in [&home.list_error, &home.error, &view.lock_problem] {
+            if !error.is_empty() {
+                theme::callout(ui, Tone::Error, error);
+                ui.add_space(space::M);
+            }
         }
         match home.page {
             HomePage::Programs => self.programs(ui, home, view),
@@ -400,45 +504,50 @@ fn top_bar(ui: &mut Ui, home: &mut Home, view: &View) {
                 .size(text::BODY)
                 .color(theme::CONSOLE_TEXT),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(restart) = home.power {
-                if bar_button(ui, "Not now") {
-                    home.power = None;
-                }
-                if bar_button(
-                    ui,
-                    if restart {
-                        "Yes, restart"
-                    } else {
-                        "Yes, shut down"
-                    },
-                ) {
-                    home.power = None;
-                    if let Err(e) = home::power(restart) {
-                        home.error = e;
-                    }
-                }
-                ui.label(
-                    RichText::new("Save your work first. Continue?").color(theme::CONSOLE_WARNING),
-                );
-            } else {
-                if bar_button(ui, &format!("{}  Shut down", icon::POWER)) {
-                    home.power = Some(false);
-                }
-                if bar_button(ui, &format!("{}  Restart", icon::REFRESH)) {
-                    home.power = Some(true);
-                }
-                ui.add_space(space::S);
-                kit::connection_chip(ui, view.connected, connection_word(view), true);
-                ui.add_space(space::S);
-                ui.label(
-                    RichText::new(Local::now().format("%H:%M").to_string())
-                        .font(theme::semibold(text::SECTION))
-                        .color(Color32::WHITE),
-                );
-                ui.ctx().request_repaint_after(Duration::from_secs(5));
+        bar_right(ui, home, view);
+    });
+}
+
+/// The right side of the dark bars: the clock, the connection, and Restart and Shut down.
+fn bar_right(ui: &mut Ui, home: &mut Home, view: &View) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if let Some(restart) = home.power {
+            if bar_button(ui, "Not now") {
+                home.power = None;
             }
-        });
+            if bar_button(
+                ui,
+                if restart {
+                    "Yes, restart"
+                } else {
+                    "Yes, shut down"
+                },
+            ) {
+                home.power = None;
+                if let Err(e) = home::power(restart) {
+                    home.error = e;
+                }
+            }
+            ui.label(
+                RichText::new("Save your work first. Continue?").color(theme::CONSOLE_WARNING),
+            );
+        } else {
+            if bar_button(ui, &format!("{}  Shut down", icon::POWER)) {
+                home.power = Some(false);
+            }
+            if bar_button(ui, &format!("{}  Restart", icon::REFRESH)) {
+                home.power = Some(true);
+            }
+            ui.add_space(space::S);
+            kit::connection_chip(ui, view.connected, connection_word(view), true);
+            ui.add_space(space::S);
+            ui.label(
+                RichText::new(Local::now().format("%H:%M").to_string())
+                    .font(theme::semibold(text::SECTION))
+                    .color(Color32::WHITE),
+            );
+            ui.ctx().request_repaint_after(Duration::from_secs(5));
+        }
     });
 }
 

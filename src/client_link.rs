@@ -161,6 +161,18 @@ pub enum Restore {
     Failed,
 }
 
+/// What a PC shows while no practical or exam runs on it (the Class page).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Screen {
+    /// Only the school's name and logo.
+    #[default]
+    School,
+    /// The home screen: programs, websites and files.
+    Class,
+    /// The Windows desktop.
+    Desktop,
+}
+
 /// What the service answers.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "PascalCase", default)]
@@ -174,6 +186,8 @@ pub struct Reply {
     pub class_sizes: BTreeMap<String, u8>,
     /// The practical this PC takes part in, if any.
     pub activity: Option<Activity>,
+    /// What the PC shows without one. Missing in answers from servers before 2.7.0.
+    pub screen: Option<Screen>,
     /// Practicals whose folders this PC may delete (collected, or ended long ago).
     pub cleanup: Vec<String>,
 }

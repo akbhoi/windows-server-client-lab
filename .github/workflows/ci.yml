@@ -103,11 +103,3 @@ jobs:
           name: lab-client-pictures
           path: pictures
           if-no-files-found: ignore
-  probe:
-    name: Shell probe (temporary)
-    runs-on: windows-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-      - shell: powershell
-        run: '& .\tests\windows\Probe-Shell.ps1'

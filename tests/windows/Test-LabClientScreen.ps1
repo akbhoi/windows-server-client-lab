@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Runs the startup script's own functions (install, spare copy, home screen), closes
-    Explorer, starts the policy's command and follows the windows through a full-screen practical.
+    Explorer, starts the policy's command and follows the windows through the school screen, a class, a
+    full-screen practical and the Windows desktop.
     It writes to Program Files, the Start menu and HKLM and closes the desktop, so it runs only
     on a throwaway PC: GitHub's Windows machine, or with -ThrowawayPc on a test VM.
 #>
@@ -34,6 +35,8 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, IntPtr title);
+    public static IntPtr Taskbar() { return FindWindow("Shell_TrayWnd", IntPtr.Zero); }
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e);
@@ -114,6 +117,7 @@ function Save-Picture {
     catch { Write-Host ('no picture {0}: {1}' -f $Name, $_.Exception.Message) }   # pictures are extra, not a check
     finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
+function Test-Taskbar { return [Win]::IsWindowVisible([Win]::Taskbar()) }
 function Get-Client { return [Win]::Find('Lab Client') }
 function Test-CoversScreen {
     param([IntPtr]$Window = (Get-Client))
@@ -132,8 +136,8 @@ function Get-Pixel {
     finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
 function Set-Reply {
-    param([hashtable]$Activity)
-    $reply = @{ Pc = 'LAB-01'; Server = 'SERVER01'; Sections = @('9 A', '9 B'); ClassSizes = @{ '9 A' = 40 } }
+    param([hashtable]$Activity, [string]$Show = 'Class')
+    $reply = @{ Screen = $Show; Pc = 'LAB-01'; Server = 'SERVER01'; Sections = @('9 A', '9 B'); ClassSizes = @{ '9 A' = 40 } }
     if ($Activity) { $reply.Activity = $Activity }
     [IO.File]::WriteAllText($ReplyFile, (ConvertTo-Json -InputObject $reply -Depth 5))
 }
@@ -177,6 +181,13 @@ $Lab = Get-LabConfig
 $Share = Join-Path $root 'Share'
 $null = New-Item -ItemType Directory -Path (Join-Path $Share 'LabClient') -Force
 Copy-Item -LiteralPath $LabClient -Destination (Join-Path $Share 'LabClient\lab-client.exe')
+# A logo of one colour, twice as wide as high.
+$logo = New-Object System.Drawing.Bitmap(400, 200)
+$graphics = [System.Drawing.Graphics]::FromImage($logo)
+$graphics.Clear([System.Drawing.Color]::FromArgb(0x33, 0x66, 0xCC))
+$graphics.Dispose()
+$logo.Save((Join-Path $Share 'LabClient\logo.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+$logo.Dispose()
 Save-LabClientStartPc -Names @($env:COMPUTERNAME)
 
 $installed = Join-Path $env:ProgramFiles 'Lab Client\lab-client.exe'
@@ -216,11 +227,20 @@ try {
     Test-That 'Lab Client opens' (Wait-For { (Get-Client) -ne [IntPtr]::Zero } 40)
     Test-That 'it covers the screen while it waits for the server' (Wait-For { Test-CoversScreen })
     Test-That 'it is on top while it waits' (Wait-For { [Win]::OnTop((Get-Client)) })
+    Test-That 'the school logo is in the middle' (Wait-For { (Get-Pixel -X ($Screen.Width / 2) -Y ($Screen.Height / 3)) -eq '3366CC' })
     Start-Sleep -Seconds 1; Save-Picture '1-connecting'
 
-    Set-Reply
+    Set-Reply -Show School
     $server = Start-FakeServer
-    Test-That 'the home screen comes when the server answers' (Wait-For { -not [Win]::OnTop((Get-Client)) } 20)
+    Start-Sleep -Seconds 8
+    Test-That 'the school screen stays until a class starts' ([Win]::OnTop((Get-Client)) -and (Test-CoversScreen))
+    $null = Start-Process -FilePath $program -ArgumentList '"Early program"'
+    Test-That 'a program that opens behind the school screen is minimised' (Wait-For { $w = [Win]::Find('Early program'); $w -ne [IntPtr]::Zero -and [Win]::IsIconic($w) })
+    Save-Picture '1-school'
+    Get-Process -Name lab-test | Stop-Process -Force
+
+    Set-Reply
+    Test-That 'the home screen comes when the class starts' (Wait-For { -not [Win]::OnTop((Get-Client)) } 20)
     Start-Sleep -Seconds 1; Save-Picture '2-home'
 
     # The first tile: a program over the whole screen, with only Close.
@@ -295,6 +315,25 @@ try {
     [Win]::Click($Screen.Width - 20, 10)
     Test-That 'closing them one after the other shows the home screen' (Wait-For { @($both | Where-Object { [Win]::Find($_) -ne [IntPtr]::Zero }).Count -eq 0 })
     Start-Sleep -Seconds 1; Save-Picture '7-home-again'
+
+    # The Windows desktop, which this PC started without, and back.
+    Test-That 'there is no desktop yet' ([Win]::Taskbar() -eq [IntPtr]::Zero)
+    Set-Reply -Show Desktop
+    Test-That 'the Windows desktop comes with its taskbar' (Wait-For { Test-Taskbar } 40)
+    Test-That 'Lab Client is hidden' (Wait-For { (Get-Client) -eq [IntPtr]::Zero }) ([Win]::All())
+    Start-Sleep -Seconds 10; Save-Picture '8-desktop'
+    Test-That 'it stays hidden, and no second one runs' ((Get-Client) -eq [IntPtr]::Zero -and @(Get-Process -Name lab-client).Count -eq 2) ([Win]::All())
+    $null = Start-Process -FilePath $program -ArgumentList '"Desktop program"'
+    Test-That 'a program keeps its title bar buttons there' (Wait-For { $w = [Win]::Find('Desktop program'); $w -ne [IntPtr]::Zero -and [Win]::HasBoxes($w) })
+    Set-Reply -Show School
+    Test-That 'the school screen covers the desktop' (Wait-For { (Get-Client) -ne [IntPtr]::Zero -and [Win]::OnTop((Get-Client)) -and (Test-CoversScreen) } 20) ([Win]::All())
+    Test-That 'the taskbar is hidden' (Wait-For { -not (Test-Taskbar) })
+    Test-That 'the open program is minimised behind it' (Wait-For { [Win]::IsIconic([Win]::Find('Desktop program')) })
+    Start-Sleep -Seconds 1; Save-Picture '9-school-again'
+    Set-Reply
+    Test-That 'the class shows the open program over the whole screen' (Wait-For { -not [Win]::IsIconic([Win]::Find('Desktop program')) -and (Test-CoversScreen -Window ([Win]::Find('Desktop program'))) } 20) ([Win]::All())
+    Test-That 'still without the taskbar' (-not (Test-Taskbar))
+    Start-Sleep -Seconds 1; Save-Picture '10-class-over-desktop'
     if ($TestFailures.Count -gt 0) { Write-Host ('Windows at the end, the front one first:{0}{1}' -f [Environment]::NewLine, [Win]::All()) }
 }
 finally {

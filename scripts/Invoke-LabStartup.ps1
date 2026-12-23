@@ -593,14 +593,18 @@ function Save-ProgramIcon {
 }
 
 function Update-LabHome {
-    # The home screen of a PC that starts in Lab Client: <Lab Client>\home.json with the school's
-    # name, one entry per program (Name, Shortcut, Icon) and one per website (Name, Url), read by
-    # Lab Client (client/src/home.rs).
+    # What Lab Client shows on its school screen and during a class: <Lab Client>\home.json with the
+    # school's name, one entry per program (Name, Shortcut, Icon) and one per website (Name, Url),
+    # and the school's logo, read by Lab Client (client/src/home.rs).
     # The programs are the shortcuts on the public desktop and in the Start menu whose program
     # is in an allowed folder (Allowed programs page). Run after the installs.
-    if (-not (Test-LabClientStart)) { return }
-    Add-Type -AssemblyName System.Drawing
     $dir = Join-Path $env:ProgramFiles 'Lab Client'
+    if (-not (Test-Path -LiteralPath (Join-Path $dir 'lab-client.exe'))) { return }
+    Add-Type -AssemblyName System.Drawing
+    $logo = Join-Path $dir 'logo.png'
+    $sharedLogo = Join-Path $Share 'LabClient\logo.png'
+    if (Test-Path -LiteralPath $sharedLogo) { Copy-Item -LiteralPath $sharedLogo -Destination $logo -Force }
+    elseif ((Test-Path -LiteralPath $Share) -and (Test-Path -LiteralPath $logo)) { Remove-Item -LiteralPath $logo -Force }
     $icons = Join-Path $dir 'Icons'
     if (Test-Path -LiteralPath $icons) { Remove-Item -LiteralPath $icons -Recurse -Force }
     $null = New-Item -ItemType Directory -Path $icons -Force
@@ -661,7 +665,7 @@ function Update-LabHome {
             Websites = $websites
         }) -Depth 4
     Set-Content -LiteralPath (Join-Path $dir 'home.json') -Value $json -Encoding UTF8
-    Write-Log ('CLIENT   this PC starts in Lab Client; home screen with {0} program(s) and {1} website(s)' -f $programs.Count, $websites.Count)
+    Write-Log ('CLIENT   home screen with {0} program(s) and {1} website(s)' -f $programs.Count, $websites.Count)
 }
 
 # Keyboard Filter: Ctrl+Alt+Del is blocked for students all the time (Microsoft's documentation has

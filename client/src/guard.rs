@@ -1,4 +1,4 @@
-//! Holds the screen during a locked practical, in the student's normal session: hides the
+//! Holds the screen during a locked practical, on the school screen and on the home screen, in the student's normal session: hides the
 //! taskbar, keeps the student's program over the whole screen without Minimise and Resize, and
 //! keeps Lab Client underneath it, so closing the program shows Lab Client again.
 //!
@@ -73,13 +73,14 @@ pub fn spawn(
         let mut closing = Closing::default();
         let mut was = Phase::Off;
         loop {
-            let (phase, keep, sweep, sites) = {
+            let (phase, keep, sweep, sites, shell) = {
                 let state = lock(&shared);
                 (
                     state.phase(),
                     state.keep(),
                     state.sweeps(),
                     state.site_pids(),
+                    state.shell,
                 )
             };
             screen.sites = sites;
@@ -91,7 +92,12 @@ pub fn spawn(
             let problem = match phase {
                 Phase::Off => {
                     screen.release();
-                    None
+                    // Nothing brought the desktop at sign-in here.
+                    if shell {
+                        screen.desktop().err()
+                    } else {
+                        None
+                    }
                 }
                 Phase::Home => match screen.home() {
                     Ok(open) => {
@@ -102,7 +108,7 @@ pub fn spawn(
                     }
                     Err(e) => Some(e),
                 },
-                Phase::Attend => screen.hold(&keep, first, sweep).err(),
+                Phase::Attend | Phase::School => screen.hold(&keep, first, sweep).err(),
                 Phase::Work => {
                     let held = screen.hold(&keep, first, false);
                     match held.and_then(|()| screen.follow_programs(&keep)) {
@@ -141,6 +147,7 @@ mod imp {
     use crate::win;
     use lab_manager::tray::WindowHandle;
     use std::collections::HashMap;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
         DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
@@ -170,6 +177,8 @@ mod imp {
     ];
     /// How often in a row a window is stretched over the screen before it is left as it is.
     const STRETCHES: u8 = 10;
+    /// How long Explorer may take to show its taskbar before it is started again.
+    const DESKTOP_WAIT: Duration = Duration::from_secs(20);
 
     // SAFETY (whole module): every call gets window handles that Windows handed out; a handle
     // whose window is gone makes the call fail, which is harmless here. Buffers are sized as
@@ -190,6 +199,8 @@ mod imp {
         /// Client that crashed comes back at the next start.
         holding: bool,
         hooked: bool,
+        /// When Explorer was last started for the desktop.
+        desktop_started: Option<Instant>,
         /// Edge processes that show a website opened from the home screen.
         pub sites: Vec<u32>,
     }
@@ -310,6 +321,14 @@ mod imp {
         found
     }
 
+    fn hide_taskbars() {
+        for bar in taskbars() {
+            if unsafe { IsWindowVisible(bar) } != 0 {
+                unsafe { ShowWindowAsync(bar, SW_HIDE) };
+            }
+        }
+    }
+
     /// Windows 11 rounds the corners of Lab Client's window and draws a thin border, so the
     /// desktop shows at the edges of a full-screen one: both off while the screen is held.
     fn square_edges(hwnd: HWND, on: bool) {
@@ -341,6 +360,7 @@ mod imp {
                 pinned: HashMap::new(),
                 holding: true,
                 hooked: false,
+                desktop_started: None,
                 sites: Vec::new(),
             }
         }
@@ -367,12 +387,14 @@ mod imp {
         /// covers the screen by itself and goes back there when it is moved; it has no title
         /// bar, so Lab Client shows a Close button on top of it (ui/home.rs).
         pub fn home(&mut self) -> Result<Open, String> {
-            win::set_shortcuts_blocked(false);
             if !self.holding {
                 self.holding = true;
                 square_edges(self.ours, true);
             }
+            hide_taskbars();
             self.show_ours();
+            // The Windows key would open the Start menu over the home screen.
+            self.block_shortcuts()?;
             // Windows gives the number of a closed window to a new one.
             self.pinned
                 .retain(|hwnd, _| unsafe { IsWindow(*hwnd as HWND) } != 0);
@@ -416,16 +438,34 @@ mod imp {
             }
         }
 
+        fn block_shortcuts(&mut self) -> Result<(), String> {
+            win::set_shortcuts_blocked(true);
+            if !self.hooked {
+                win::block_shortcuts().map_err(|e| format!("Shortcuts are not blocked: {e}"))?;
+                self.hooked = true;
+            }
+            Ok(())
+        }
+
+        /// The Windows desktop on a PC that started without it.
+        pub fn desktop(&mut self) -> Result<(), String> {
+            if win::has_taskbar()
+                || self
+                    .desktop_started
+                    .is_some_and(|t| t.elapsed() < DESKTOP_WAIT)
+            {
+                return Ok(());
+            }
+            self.desktop_started = Some(Instant::now());
+            win::start_desktop()
+        }
+
         /// Hides the taskbar, blocks the shortcuts and shows Lab Client. `first`: the lock
         /// just began, so the programs that were open are minimised (nothing is closed).
         /// `sweep`: nobody has checked in yet, so programs that open late are minimised too.
         pub fn hold(&mut self, keep: &Keep, first: bool, sweep: bool) -> Result<(), String> {
             self.holding = true;
-            for bar in taskbars() {
-                if unsafe { IsWindowVisible(bar) } != 0 {
-                    unsafe { ShowWindowAsync(bar, SW_HIDE) };
-                }
-            }
+            hide_taskbars();
             if first {
                 square_edges(self.ours, true);
                 // Programs held on the home screen are not part of the practical.
@@ -442,12 +482,7 @@ mod imp {
                 }
             }
             self.show_ours();
-            win::set_shortcuts_blocked(true);
-            if !self.hooked {
-                win::block_shortcuts().map_err(|e| format!("Shortcuts are not blocked: {e}"))?;
-                self.hooked = true;
-            }
-            Ok(())
+            self.block_shortcuts()
         }
 
         /// While the student works: their program covers the screen, has no Minimise and
@@ -662,6 +697,9 @@ mod imp {
         }
         pub fn follow_programs(&mut self, _keep: &Keep) -> Result<bool, String> {
             Ok(false)
+        }
+        pub fn desktop(&mut self) -> Result<(), String> {
+            Ok(())
         }
         pub fn release(&mut self) {}
     }

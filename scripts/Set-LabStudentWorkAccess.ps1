@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Closes or opens the StudentWork share for students (exam mode on the Practical & exam page).
+    Closes or opens the StudentWork share for students (exam mode on the Class page).
 
 .DESCRIPTION
     -Access Block denies the student group (StudentGroup in lab.json) access to the share

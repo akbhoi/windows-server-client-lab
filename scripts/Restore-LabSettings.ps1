@@ -87,6 +87,13 @@ if (Test-Path -LiteralPath $wallpaper) {
     Copy-Item -LiteralPath $wallpaper -Destination (Join-Path $target 'wallpaper.jpg') -Force
     Write-Host 'Wallpaper picture put back on the share.'
 }
+$logo = Join-Path (Join-Path $From 'LabClient') 'logo.png'
+if (Test-Path -LiteralPath $logo) {
+    $target = Join-Path ([string]$Lab.SoftwareRoot) 'LabClient'
+    $null = New-Item -ItemType Directory -Path $target -Force
+    Copy-Item -LiteralPath $logo -Destination (Join-Path $target 'logo.png') -Force
+    Write-Host 'School logo put back on the share.'
+}
 
 # --- Veyon --------------------------------------------------------------------------------
 $veyonSource = Join-Path (Join-Path $From 'Server') 'Veyon'

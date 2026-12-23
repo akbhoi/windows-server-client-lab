@@ -9,6 +9,8 @@
 //! A locked practical: the window covers the whole screen, the taskbar included, for as long as
 //! it runs. The student's program opens over it, full screen (guard.rs); closing the program
 //! shows Lab Client again. No restart is needed.
+//!
+//! The school screen and the home screen (home.rs) cover the whole screen in the same way.
 
 mod home;
 
@@ -80,7 +82,9 @@ struct ClientApp {
     args: Args,
     shared: SharedState,
     hwnd: Option<WindowHandle>,
-    _tray: Option<tray::Tray>,
+    tray: Option<tray::Tray>,
+    /// Adding the icon failed: not tried again.
+    tray_failed: bool,
     form: Form,
     frames: u64,
     /// The window was asked to show before the first hide: keep it.
@@ -91,7 +95,7 @@ struct ClientApp {
     /// Full screen: what it shows, whether it is on top of everything, and the screen size
     /// last applied to the window.
     applied: Option<(Phase, bool, Vec2)>,
-    /// The home screen, on a PC that starts in Lab Client instead of the desktop.
+    /// The school screen and the home screen.
     home: Option<home::Home>,
 }
 
@@ -99,9 +103,17 @@ impl ClientApp {
     fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
         theme::install(&cc.egui_ctx);
         let shared = SharedState::default();
+        {
+            let mut state = lock(&shared);
+            state.shell = args.shell_window;
+            state.follows_class = args.shell_window
+                || !win::is_administrator().unwrap_or_else(|e| {
+                    eprintln!("Lab Client: cannot tell who is signed in: {e}");
+                    false
+                });
+        }
         if args.shell_window {
             let mut state = lock(&shared);
-            state.shell_since = Some(Instant::now());
             state.reply = crate::home::recall(&args.files);
             state.work = state
                 .activity()
@@ -117,17 +129,9 @@ impl ClientApp {
                 None
             }
         };
-        // Without the desktop there is no notification area.
-        let tray = hwnd.filter(|_| !args.shell_window).and_then(|h| {
-            match tray::Tray::new(h, cc.egui_ctx.clone(), &shared) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    eprintln!("Lab Client: {e}");
-                    None
-                }
-            }
-        });
-        if let Some(h) = hwnd {
+        // Not on a PC that starts in Lab Client: when a teacher asks for the desktop there, Windows
+        // starts Lab Client a second time, and the window would open without a reason.
+        if let Some(h) = hwnd.filter(|_| !args.shell_window) {
             if let Err(e) = lab_manager::tray::show_on_second_start(APP, h, cc.egui_ctx.clone()) {
                 eprintln!("Lab Client: {e}");
             }
@@ -148,11 +152,12 @@ impl ClientApp {
             ctx.request_repaint();
         });
         ClientApp {
-            home: args.shell_window.then(home::Home::load),
+            home: Some(home::Home::load()),
             args,
             shared,
             hwnd,
-            _tray: tray,
+            tray: None,
+            tray_failed: false,
             form: Form {
                 roll: 1,
                 ..Form::default()
@@ -162,6 +167,26 @@ impl ClientApp {
             on_top: false,
             phase: Phase::Off,
             applied: None,
+        }
+    }
+
+    /// The icon next to the clock, as soon as there is a taskbar.
+    fn add_tray(&mut self, ctx: &egui::Context) {
+        if self.tray.is_some() || self.tray_failed {
+            return;
+        }
+        let Some(h) = self.hwnd else { return };
+        if !win::has_taskbar() {
+            // Explorer is still starting.
+            ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+        match tray::Tray::new(h, ctx.clone(), &self.shared) {
+            Ok(t) => self.tray = Some(t),
+            Err(e) => {
+                eprintln!("Lab Client: {e}");
+                self.tray_failed = true;
+            }
         }
     }
 
@@ -186,7 +211,7 @@ impl ClientApp {
                     let state = lock(&self.shared);
                     needs_student(&state) && state.work.is_none()
                 }
-                _ => phase == Phase::Attend,
+                _ => matches!(phase, Phase::Attend | Phase::School),
             };
             self.cover_screen(ctx, phase, top);
             return;
@@ -194,6 +219,7 @@ impl ClientApp {
         if self.applied.take().is_some() {
             self.leave_screen(ctx);
         }
+        self.add_tray(ctx);
         let (asked, needs_student) = {
             let mut state = lock(&self.shared);
             let asked = std::mem::take(&mut state.show);
@@ -223,7 +249,7 @@ impl ClientApp {
         }
     }
 
-    /// Locked, or the home screen: never closes or hides, as large as the screen. On `top` of
+    /// Locked, the school screen or the home screen: never closes or hides, as large as the screen. On `top` of
     /// everything while it waits for the student; while the student works their program is in
     /// front (guard.rs).
     fn cover_screen(&mut self, ctx: &egui::Context, phase: Phase, top: bool) {
@@ -350,7 +376,7 @@ impl View {
         let state = lock(shared);
         let reply = state.reply.as_ref();
         View {
-            reported: state.reported_once && !state.waits_for_server(),
+            reported: state.reported_once,
             connected: state.reported_once && reply.is_some() && state.problem.is_empty(),
             problem: state.problem.clone(),
             pc: reply
@@ -403,6 +429,7 @@ impl eframe::App for ClientApp {
         match self.phase {
             Phase::Off => self.window_ui(ui, &view),
             Phase::Attend | Phase::Work => self.full_ui(ui, &view),
+            Phase::School => self.school_ui(ui, &view),
             Phase::Home => self.home_ui(ui, &view),
         }
     }
@@ -690,14 +717,6 @@ fn label(ui: &mut Ui, text_: &str) {
 
 impl ClientApp {
     fn main_page(&mut self, ui: &mut Ui, view: &View) {
-        if lock(&self.shared).waits_for_server() {
-            let school = self.home.as_ref().map(|h| home::school_name(&h.info));
-            heading(ui, school.unwrap_or("Lab Client"));
-            body(ui, "Connecting to the server. This takes a few seconds.");
-            // Seen when the wait is over, also without an answer.
-            ui.ctx().request_repaint_after(Duration::from_secs(1));
-            return;
-        }
         if !view.reported {
             heading(ui, "Connecting...");
             body(
@@ -1341,7 +1360,7 @@ mod tray {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lab_manager::client_link::{CheckIn, Reply};
+    use lab_manager::client_link::{CheckIn, Reply, Screen};
 
     #[test]
     fn open_my_file_waits_while_the_file_is_open_or_opening() {
@@ -1500,33 +1519,57 @@ mod tests {
     }
 
     #[test]
-    fn a_pc_that_starts_in_lab_client_never_shows_the_desktop() {
-        let mut state = Shared {
-            shell_since: Some(Instant::now()),
-            ..Shared::default()
-        };
-        assert!(state.waits_for_server());
-        assert_eq!(state.phase(), Phase::Attend, "no answer yet");
-        assert!(state.sweeps(), "programs that open now are minimised");
-        state.reply = Some(Reply::default());
-        assert_eq!(state.phase(), Phase::Home, "nothing running");
-        let reply = |locked| Reply {
-            activity: Some(Activity {
+    fn the_class_page_decides_what_a_pc_shows_without_a_full_screen_practical() {
+        let answer = |screen, activity: Option<(bool, bool)>| Reply {
+            screen,
+            activity: activity.map(|(locked, ended)| Activity {
                 id: "p".into(),
                 locked,
+                ended,
                 ..Activity::default()
             }),
             ..Reply::default()
         };
-        state.reply = Some(reply(false));
-        assert_eq!(state.phase(), Phase::Home, "not a full-screen one");
-        state.reply = Some(reply(true));
-        assert_eq!(state.phase(), Phase::Attend, "check-in");
-        assert!(state.sweeps());
-        state.reply = None;
-        if let Some(long_ago) = Instant::now().checked_sub(Duration::from_secs(61)) {
-            state.shell_since = Some(long_ago);
-            assert_eq!(state.phase(), Phase::Home, "the server is off");
+        for shell in [false, true] {
+            let mut state = Shared {
+                shell,
+                follows_class: true,
+                ..Shared::default()
+            };
+            let mut shows = |reply: Option<Reply>| {
+                state.reply = reply;
+                (state.phase(), state.sweeps())
+            };
+            let usual = if shell { Phase::Home } else { Phase::Off };
+            assert_eq!(shows(None), (Phase::School, true), "no answer yet");
+            for (screen, phase) in [
+                (Some(Screen::School), Phase::School),
+                (Some(Screen::Class), Phase::Home),
+                (Some(Screen::Desktop), Phase::Off),
+                (None, usual),
+            ] {
+                assert_eq!(shows(Some(answer(screen, None))).0, phase, "{screen:?}");
+                let running = Some(answer(screen, Some((true, false))));
+                assert_eq!(shows(running), (Phase::Attend, true), "a full-screen one");
+                let ended = Some(answer(screen, Some((true, true))));
+                assert_eq!(shows(ended).0, phase, "it ended");
+            }
+            // Not in full screen: the student needs the programs.
+            let window = |screen| Some(answer(Some(screen), Some((false, false))));
+            assert_eq!(shows(window(Screen::School)).0, usual);
+            assert_eq!(shows(window(Screen::Class)).0, Phase::Home);
+            assert_eq!(shows(window(Screen::Desktop)).0, Phase::Off);
         }
+    }
+
+    #[test]
+    fn an_administrator_keeps_the_desktop() {
+        let mut state = Shared::default();
+        assert_eq!(state.phase(), Phase::Off);
+        state.reply = Some(Reply {
+            screen: Some(Screen::School),
+            ..Reply::default()
+        });
+        assert_eq!(state.phase(), Phase::Off);
     }
 }

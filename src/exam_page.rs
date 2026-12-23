@@ -1,4 +1,4 @@
-//! The exam parts of the Practical & exam page: the seat plan field, the exam-mode card
+//! The exam parts of the Class page: the seat plan field, the exam-mode card
 //! (on/off, with the programs the exam allows) and Export. The rest is the practical page.
 
 use crate::exam::{self, ExamMode};

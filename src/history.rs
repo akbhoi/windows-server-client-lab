@@ -802,7 +802,7 @@ mod tests {
         let exams = history.past(Some(ActivityKind::Exam), 10).unwrap();
         assert_eq!(exams.len(), 1);
         assert_eq!(exams[0].kind, ActivityKind::Exam);
-        // Both kinds together, as the Practical & exam page lists them.
+        // Both kinds together, as the Class page lists them.
         let all = history.past(None, 10).unwrap();
         assert_eq!(
             all.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),

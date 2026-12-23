@@ -169,6 +169,28 @@ pub fn end_program(hwnd: isize) -> Result<(), String> {
     }
 }
 
+/// Whether an administrator is signed in, also when Lab Client itself runs without those rights.
+pub fn is_administrator() -> Result<bool, String> {
+    imp::is_administrator()
+}
+
+/// Whether Explorer's taskbar exists (it may be hidden).
+pub fn has_taskbar() -> bool {
+    imp::has_taskbar()
+}
+
+/// Starts Explorer, which brings the desktop and the taskbar when there are none: a PC that
+/// starts in Lab Client has none until a teacher asks for the Windows desktop.
+// Used only by the guard's Windows half (guard.rs).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn start_desktop() -> Result<(), String> {
+    let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
+    std::process::Command::new(Path::new(&system).join("explorer.exe"))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("the Windows desktop did not start: {e}"))
+}
+
 /// Locked mode: sets the keyboard hook that swallows the Windows key, Alt+Tab, Alt+Esc and
 /// Ctrl+Esc while [`set_shortcuts_blocked`] is on. Ctrl+Alt+Del never reaches a hook:
 /// Keyboard Filter blocks it for students all the time (Invoke-LabStartup.ps1).
@@ -203,21 +225,28 @@ pub fn title_contains(hwnd: windows_sys::Win32::Foundation::HWND, part: &str) ->
 
 #[cfg(windows)]
 mod imp {
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenElevationType, TokenElevationTypeDefault, TOKEN_ELEVATION_TYPE,
+        TOKEN_QUERY,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, TerminateProcess, PROCESS_TERMINATE,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
         VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_TAB,
     };
     pub use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_RETURN};
     use windows_sys::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
+    use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, EnumWindows, GetForegroundWindow, GetLastActivePopup, GetMessageW,
-        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-        IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowsHookExW, ShowWindow,
-        HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE,
-        WM_KEYDOWN, WM_SYSKEYDOWN,
+        CallNextHookEx, EnumWindows, FindWindowW, GetForegroundWindow, GetLastActivePopup,
+        GetMessageW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowsHookExW,
+        ShowWindow, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SW_RESTORE, WH_KEYBOARD_LL,
+        WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN,
     };
 
     pub type Handle = HWND;
@@ -417,6 +446,40 @@ mod imp {
         Ok(())
     }
 
+    pub fn has_taskbar() -> bool {
+        let class: Vec<u16> = "Shell_TrayWnd".encode_utf16().chain([0]).collect();
+        !unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null()
+    }
+
+    pub fn is_administrator() -> Result<bool, String> {
+        if unsafe { IsUserAnAdmin() } != 0 {
+            return Ok(true);
+        }
+        // An administrator's programs normally run without the rights, but their token is one
+        // half of a pair ("limited"); a student's token has no other half ("default").
+        let mut token: HANDLE = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let mut kind: TOKEN_ELEVATION_TYPE = TokenElevationTypeDefault;
+        let mut size = 0u32;
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenElevationType,
+                (&mut kind as *mut TOKEN_ELEVATION_TYPE).cast(),
+                size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+                &mut size,
+            )
+        };
+        let error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(token) };
+        if ok == 0 {
+            return Err(error.to_string());
+        }
+        Ok(kind != TokenElevationTypeDefault)
+    }
+
     /// The process of a window, 0 when the window is gone.
     pub fn process_of(hwnd: HWND) -> u32 {
         let mut pid = 0u32;
@@ -527,6 +590,13 @@ mod imp {
     }
 
     const ONLY: &str = "only on Windows";
+
+    pub fn is_administrator() -> Result<bool, String> {
+        Ok(false)
+    }
+    pub fn has_taskbar() -> bool {
+        false
+    }
 
     pub fn windows_with_title(_part: &str) -> Result<Vec<Found>, String> {
         Err(ONLY.into())

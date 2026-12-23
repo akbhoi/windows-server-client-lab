@@ -152,16 +152,17 @@ pub fn share_path(cfg: &LabConfig) -> String {
 }
 
 /// The Windows Open dialog for a JPG, PNG or BMP picture.
-fn pick_picture() -> Option<PathBuf> {
+pub(crate) fn pick_picture(title: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         rfd::FileDialog::new()
-            .set_title("Choose the wallpaper picture")
+            .set_title(title)
             .add_filter("Picture (.jpg, .png, .bmp)", &["jpg", "jpeg", "png", "bmp"])
             .pick_file()
     }
     #[cfg(not(windows))]
     {
+        let _ = title;
         None
     }
 }
@@ -278,7 +279,7 @@ fn choose_picture_card(app: &mut LabApp, ui: &mut Ui) {
                 let idle = app.wallpaper.job.is_none();
                 let label = format!("{} Choose a picture...", theme::icon::WALLPAPER);
                 if theme::button(ui, idle, &label) {
-                    if let Some(path) = pick_picture() {
+                    if let Some(path) = pick_picture("Choose the wallpaper picture") {
                         load_preview(app, path);
                     }
                 }

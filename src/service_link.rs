@@ -3,7 +3,10 @@
 //! submits and when the practical ends. In a later class of a practical (Resume) it copies each
 //! student's last collected file back to the PC they check in at.
 
-use crate::client_link::{self, FileState, Reply, Report, Restore, MAX_BODY, PORT, REPORT_PATH};
+use crate::class_mode;
+use crate::client_link::{
+    self, FileState, Reply, Report, Restore, Screen, MAX_BODY, PORT, REPORT_PATH,
+};
 use crate::config::LabConfig;
 use crate::history::History;
 use crate::practical::{self, PracticalDef, PracticalStatus};
@@ -74,6 +77,9 @@ pub struct Hub {
     addresses: BTreeMap<IpAddr, String>,
     def: Option<PracticalDef>,
     def_stamp: Option<SystemTime>,
+    /// What the PCs show while no practical runs on them.
+    screen: Screen,
+    screen_stamp: Option<SystemTime>,
     /// The `CollectAgain` counter of the definition last handled.
     collect_again: u32,
     status: PracticalStatus,
@@ -101,6 +107,8 @@ impl Hub {
             addresses: BTreeMap::new(),
             def: None,
             def_stamp: None,
+            screen: Screen::default(),
+            screen_stamp: None,
             collect_again: 0,
             status,
             dirty: false,
@@ -141,6 +149,17 @@ impl Hub {
                 Some((ip, format!("{}{:02}", self.cfg.pc_prefix, n)))
             })
             .collect();
+    }
+
+    /// Reads the Class page's choice when it changed. A file that cannot be read keeps the
+    /// earlier choice and is told once.
+    fn read_screen(&mut self) -> Result<(), String> {
+        let stamp = file_stamp(&class_mode::path());
+        if stamp != self.screen_stamp {
+            self.screen_stamp = stamp;
+            self.screen = class_mode::load()?;
+        }
+        Ok(())
     }
 
     fn set_config(&mut self, cfg: LabConfig) {
@@ -257,6 +276,7 @@ impl Hub {
             sections: self.cfg.sections.clone(),
             class_sizes: self.cfg.class_sizes.clone(),
             activity: None,
+            screen: Some(self.screen),
             cleanup: self.status.past.clone(),
         };
         let Some(def) = self.def.clone() else {
@@ -669,6 +689,10 @@ pub fn start(stop: Arc<AtomicBool>) -> Result<Vec<JoinHandle<()>>, String> {
              of past ones is not kept."
         )),
     }
+    // Before the first PC asks, or a restart of the service would show the school screen.
+    if let Err(e) = hub.read_screen() {
+        note(&format!("Class page: {e}"));
+    }
     let hub = Arc::new(Mutex::new(hub));
     let server = tiny_http::Server::http(("0.0.0.0", PORT))
         .map_err(|e| format!("cannot listen on port {PORT}: {e}"))?;
@@ -739,6 +763,10 @@ fn work(hub: &Arc<Mutex<Hub>>, stop: &AtomicBool) {
     }
 }
 
+fn file_stamp(path: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 fn work_once(hub: &Arc<Mutex<Hub>>, config_read: &mut Instant) -> Result<(), String> {
     let now = Local::now().naive_local();
     if config_read.elapsed() >= CONFIG_EVERY {
@@ -746,9 +774,10 @@ fn work_once(hub: &Arc<Mutex<Hub>>, config_read: &mut Instant) -> Result<(), Str
         let (cfg, _) = LabConfig::load_or_default()?;
         lock(hub).set_config(cfg);
     }
-    let stamp = std::fs::metadata(practical::def_path())
-        .and_then(|m| m.modified())
-        .ok();
+    if let Err(e) = lock(hub).read_screen() {
+        note(&format!("Class page: {e}"));
+    }
+    let stamp = file_stamp(&practical::def_path());
     if stamp != lock(hub).def_stamp {
         let def = PracticalDef::load()?;
         let mut hub = lock(hub);
@@ -941,6 +970,15 @@ mod tests {
         let reply = hub.report(ip(101), &Report::default(), at(10, 41)).unwrap();
         assert_eq!(reply.pc, "LAB-01");
         assert_eq!(reply.sections, vec!["9 A".to_string()]);
+        assert_eq!(reply.screen, Some(Screen::School), "nothing chosen yet");
+        hub.screen = Screen::Class;
+        let other = hub.report(ip(103), &Report::default(), at(10, 41)).unwrap();
+        assert_eq!(
+            other.screen,
+            Some(Screen::Class),
+            "also without the practical"
+        );
+        assert!(other.activity.is_none());
         let activity = reply.activity.unwrap();
         assert_eq!(activity.id, "p1");
         assert!(!activity.ended);

@@ -15,8 +15,11 @@
 //! (guard.rs).
 //!
 //! With `--shell` Lab Client is what Windows starts instead of the desktop (the policy "Lab -
-//! Start in Lab Client", Set-LabClientStart.ps1): it covers the screen from the first moment
-//! and shows a home screen with the allowed programs while no practical runs (home.rs).
+//! Start in Lab Client", Set-LabClientStart.ps1): it covers the screen from the first moment.
+//!
+//! While no practical runs, the server says what the PC shows ([`Screen`], the Class page in Lab
+//! Manager): the school's name and logo, the home screen (home.rs), or the Windows desktop. PCs
+//! where an administrator is signed in keep the desktop.
 
 mod guard;
 mod home;
@@ -25,8 +28,8 @@ mod win;
 
 use chrono::{DateTime, Local};
 use lab_manager::client_link::{
-    self, Activity, ActivityKind, CheckIn, FileState, Reply, Report, Restore, PORT, REPORT_PATH,
-    REPORT_SECONDS,
+    self, Activity, ActivityKind, CheckIn, FileState, Reply, Report, Restore, Screen, PORT,
+    REPORT_PATH, REPORT_SECONDS,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -230,8 +233,11 @@ pub struct Shared {
     pub opening_since: Option<std::time::Instant>,
     /// Why the screen could not be held during a locked practical; empty when it is.
     pub lock_problem: String,
-    /// On a PC that starts in Lab Client instead of the desktop: when it started.
-    pub shell_since: Option<std::time::Instant>,
+    /// This PC starts in Lab Client instead of the desktop.
+    pub shell: bool,
+    /// The server's choice of what the screen shows counts here: not for an administrator who
+    /// signed in on a PC with the desktop.
+    pub follows_class: bool,
     /// The answer kept on the PC for a restart ([`home::remember`]).
     remembered: Option<Reply>,
     /// Home screen: what the guard sees open.
@@ -252,24 +258,24 @@ pub struct Site {
 /// How long a website's window may take to come before the home screen is free again.
 const SITE_WAIT: Duration = Duration::from_secs(30);
 
-/// How long a PC that starts in Lab Client waits for the server before it shows the home screen.
-const SERVER_WAIT: Duration = Duration::from_secs(60);
-
 /// How long "Open my file" stays greyed out after a press while the program starts. LibreOffice
 /// and Access can take this long on a cold start; once the file shows as open, the open state
 /// keeps the button greyed out instead.
 const OPENING_SECONDS: u64 = 60;
 
-/// What the screen shows during a locked practical, or on a PC that starts in Lab Client.
+/// What the screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// Not locked: the normal desktop and the small window.
+    /// The Windows desktop and the small window.
     Off,
+    /// The school's name and logo over everything: no class has started, or the server was not
+    /// reached yet.
+    School,
     /// Lab Client covers everything: check-in, file closed, time up, submitted.
     Attend,
     /// The student's program covers everything, with Lab Client underneath.
     Work,
-    /// The home screen instead of the desktop, behind the student's programs.
+    /// The home screen over the desktop, behind the student's programs.
     Home,
 }
 
@@ -298,25 +304,40 @@ impl Shared {
         self.activity().filter(|a| a.locked && !self.finished(a))
     }
 
-    /// True at the start of a PC without a desktop, until the server says what is running (or
-    /// does not answer for a while).
-    pub fn waits_for_server(&self) -> bool {
-        self.reply.is_none() && self.shell_since.is_some_and(|t| t.elapsed() < SERVER_WAIT)
+    /// Whether programs that open late are minimised: behind the school screen, and while Lab
+    /// Client waits for the check-in (nobody has a file open yet, so they are not part of the
+    /// practical).
+    fn sweeps(&self) -> bool {
+        match self.phase() {
+            Phase::School => true,
+            Phase::Attend => self.work.is_none() && self.website.is_none(),
+            _ => false,
+        }
     }
 
-    /// Whether programs may be minimised that open while Lab Client waits for the check-in:
-    /// nobody has a file open yet, so they are not part of the practical.
-    fn sweeps(&self) -> bool {
-        self.phase() == Phase::Attend && self.work.is_none() && self.website.is_none()
+    /// What the screen shows without a full-screen practical: the choice on the Class page.
+    fn free_phase(&self) -> Phase {
+        if !self.follows_class {
+            return Phase::Off;
+        }
+        let Some(reply) = &self.reply else {
+            return Phase::School;
+        };
+        let without_choice = if self.shell { Phase::Home } else { Phase::Off };
+        let practical = reply.activity.as_ref().is_some_and(|a| !self.finished(a));
+        match reply.screen {
+            // A practical that is not in full screen needs the student's programs.
+            Some(Screen::School) if practical => without_choice,
+            Some(Screen::School) => Phase::School,
+            Some(Screen::Class) => Phase::Home,
+            Some(Screen::Desktop) => Phase::Off,
+            None => without_choice,
+        }
     }
 
     pub fn phase(&self) -> Phase {
         let Some(activity) = self.locked_activity() else {
-            return match self.shell_since {
-                None => Phase::Off,
-                Some(_) if self.waits_for_server() => Phase::Attend,
-                Some(_) => Phase::Home,
-            };
+            return self.free_phase();
         };
         let working = if activity.ended || self.closing {
             false

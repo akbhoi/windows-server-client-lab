@@ -56,10 +56,10 @@ pub struct LabConfig {
     /// A section missing here offers 1 to `client_link::MAX_ROLL`.
     #[serde(default)]
     pub class_sizes: BTreeMap<String, u8>,
-    /// Shown on the home screen of PCs that start in Lab Client. May be empty.
+    /// Shown by Lab Client on its school screen and home screen. May be empty.
     #[serde(default)]
     pub school_name: String,
-    /// The websites on that home screen. Empty: only `home_page` (`Update-LabHome`).
+    /// The websites on the home screen. Empty: only `home_page` (`Update-LabHome`).
     #[serde(default)]
     pub home_websites: Vec<HomeWebsite>,
 }
