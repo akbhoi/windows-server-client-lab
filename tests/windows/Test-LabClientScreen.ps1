@@ -251,8 +251,15 @@ try {
         ForEach-Object { Write-Host ('  {0}, started by {1}: {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CommandLine) }
     Test-That 'it has no tabs and no address bar' (Wait-For { (Get-Pixel -X 30 -Y ($top + 6)) -eq '3366CC' }) (Get-Pixel -X 30 -Y ($top + 6))
     Save-Picture '3-website'
-    [Win]::Click($Screen.Width / 2, $Screen.Height / 2)
-    Test-That 'a link to a new tab stays without tabs' (Wait-For { (Get-Pixel -X 30 -Y ($top + 6)) -eq 'CC6633' }) (Get-Pixel -X 30 -Y ($top + 6))
+    # Edge may take no click just after it opened: up to four, as a student would try again.
+    $clicks = 0
+    do {
+        $clicks++
+        [Win]::Click($Screen.Width / 2, $Screen.Height / 2)
+        $second = Wait-For { (Get-Pixel -X 30 -Y ($top + 6)) -eq 'CC6633' } 4
+        Write-Host ('Click {0} on the link:{1}{2}' -f $clicks, [Environment]::NewLine, [Win]::All())
+    } until ($second -or $clicks -ge 4)
+    Test-That 'a link to a new tab stays without tabs' $second (Get-Pixel -X 30 -Y ($top + 6))
     [System.Windows.Forms.SendKeys]::SendWait('^n'); Start-Sleep -Seconds 2
     [System.Windows.Forms.SendKeys]::SendWait('^t'); Start-Sleep -Seconds 2
     Write-Host ('After Ctrl+N and Ctrl+T:{0}{1}' -f [Environment]::NewLine, [Win]::All())
