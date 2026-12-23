@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-    Runs the startup script's printer step against a printer that is shared but not there.
+    Runs the startup script's printer step with printers that cannot be added.
 
 .DESCRIPTION
-    Adds and removes a printer, its driver and the PC's printer connections, so it runs only on a
+    Windows refuses a printer connection from a PC to itself, so a connection that works is not
+    tested here. Adds a printer, its driver and the PC's printer connections, so it runs only on a
     throwaway PC: GitHub's Windows machine, or with -ThrowawayPc on a test VM.
 #>
 param([switch]$ThrowawayPc)
@@ -32,17 +33,13 @@ if ((Get-Service -Name Spooler).Status -ne 'Running') { Set-Service -Name Spoole
 $driver = 'Generic / Text Only'
 Write-Host ('Windows {0}; drivers: {1}' -f [Environment]::OSVersion.Version, (@(Get-PrinterDriver | ForEach-Object Name) -join ', '))
 Add-PrinterDriver -Name $driver
-# Nothing listens at this address, like a printer that is switched off.
 Add-PrinterPort -Name 'LabTestPort' -PrinterHostAddress '127.0.0.9'
 Add-Printer -Name 'Lab test printer' -DriverName $driver -PortName 'LabTestPort' -Shared -ShareName 'LabTest'
 
 Save-Printer -ShareName 'LabTest' -DriverName $driver
 Sync-LabPrinters
-Test-That 'a printer that is switched off is no problem' (Test-NoProblem)
-Test-That 'it is added all the same' (@($Lines | Where-Object { $_ -like 'PRINTER  added*' }).Count -eq 1)
-$Lines.Clear()
-Sync-LabPrinters
-Test-That 'the next start finds it' (@($Lines | Where-Object { $_ -like 'OK*' }).Count -eq 1)
+Test-That 'a printer that cannot be added is no problem' (Test-NoProblem)
+Test-That 'the log tells Windows'' reason' (@($Lines | Where-Object { $_ -like 'PRINTER*not added now*Windows error 0x*' }).Count -eq 1)
 
 Save-Printer -ShareName 'NotThere' -DriverName $driver
 Sync-LabPrinters

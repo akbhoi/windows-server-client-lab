@@ -27,7 +27,7 @@
 - Changed: Microsoft Edge is no longer a program button there. The student's web pages and PDFs open
   without tabs too.
 - Fixed: a shared printer that is switched off or cannot be added no longer marks every PC with an
-  error on the PCs page. The startup log says `PRINTER ... not added now`, and the PC tries again at
+  error on the PCs page. The startup log says `PRINTER ... not added now` with Windows' error code, and the PC tries again at
   its next start.
 
 ## 2.6.0 — 2026-12-22

@@ -773,6 +773,18 @@ function Invoke-PrintUi {
     if ($process.ExitCode -ne 0) { throw ('printui {0} ended with exit code {1}' -f $Arguments, $process.ExitCode) }
 }
 
+function Get-PrinterConnectionError {
+    # Why Windows did not add a printer connection: printui always reports success, the reason is
+    # only in the event log (event 513, with an error code). Empty when nothing is logged.
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][datetime]$Since)
+    $filter = @{ LogName = 'Microsoft-Windows-PrintService/Admin'; Id = 513; StartTime = $Since }
+    # Get-WinEvent reports an error when there is no such event, which is an answer here.
+    $events = @(Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue | Where-Object { $_.Message -like ('*{0}*' -f $Path) })
+    if ($events.Count -gt 0 -and $events[0].Message -match '0x[0-9A-Fa-f]+') { return ('Windows error {0}' -f $Matches[0]) }
+    return ''
+}
+
 function Install-PrinterDriver {
     # Installs the shared printer's driver as SYSTEM before anyone signs in: students may not
     # install printer drivers (Point and Print needs an administrator since August 2021).
@@ -820,9 +832,10 @@ function Sync-LabPrinters {
             Install-PrinterDriver -Printer $printer
             $present = @(Get-PrinterConnection | Where-Object { $_.Server -eq $server -and $_.Share -eq $printer.ShareName }).Count -gt 0
             if (-not $present) {
+                $since = (Get-Date).AddSeconds(-1)
                 Invoke-PrintUi -Arguments ('/ga /n{0}' -f $path)
                 $present = @(Get-PrinterConnection | Where-Object { $_.Server -eq $server -and $_.Share -eq $printer.ShareName }).Count -gt 0
-                if (-not $present) { throw 'the connection was not added' }
+                if (-not $present) { throw ('the connection was not added. {0}' -f (Get-PrinterConnectionError -Path $path -Since $since)).TrimEnd() }
                 Write-Log ('PRINTER  added {0}' -f $path)
                 $changed = $true
             }
