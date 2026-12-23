@@ -594,7 +594,8 @@ function Save-ProgramIcon {
 
 function Update-LabHome {
     # The home screen of a PC that starts in Lab Client: <Lab Client>\home.json with the school's
-    # name and one entry per program (Name, Shortcut, Icon), read by Lab Client (client/src/home.rs).
+    # name, one entry per program (Name, Shortcut, Icon) and one per website (Name, Url), read by
+    # Lab Client (client/src/home.rs).
     # The programs are the shortcuts on the public desktop and in the Start menu whose program
     # is in an allowed folder (Allowed programs page). Run after the installs.
     if (-not (Test-LabClientStart)) { return }
@@ -623,6 +624,8 @@ function Update-LabHome {
                 Write-Log ('WARNING  could not read the shortcut {0}: {1}' -f $link.FullName, $_.Exception.Message)
                 continue
             }
+            # Lab Client opens the websites itself, in Edge without tabs.
+            if ($target -like '*\msedge.exe') { continue }
             if ($target -notlike '*.exe' -or $seen.ContainsKey($target)) { continue }
             $isRapidTyping = $target -eq $rapidTyping
             if (-not $isRapidTyping) {
@@ -641,12 +644,24 @@ function Update-LabHome {
     }
     $school = ''
     if ($Lab.PSObject.Properties['SchoolName']) { $school = [string]$Lab.SchoolName }
+    # Settings saved before Lab Manager 2.7 have no list: the home page then.
+    $websites = @()
+    if ($Lab.PSObject.Properties['HomeWebsites']) {
+        $websites = @($Lab.HomeWebsites | Where-Object { $_ -and $_.Url } | ForEach-Object {
+                [pscustomobject]@{ Name = [string]$_.Name; Url = [string]$_.Url }
+            })
+    }
+    $homeUri = $null
+    if ($websites.Count -eq 0 -and [uri]::TryCreate([string]$Lab.HomePage, [UriKind]::Absolute, [ref]$homeUri)) {
+        $websites = @([pscustomobject]@{ Name = ($homeUri.Host -replace '^www\.', ''); Url = [string]$Lab.HomePage })
+    }
     $json = ConvertTo-Json -InputObject ([pscustomobject]@{
             SchoolName = $school
             Programs = @($programs | Sort-Object Name)
+            Websites = $websites
         }) -Depth 4
     Set-Content -LiteralPath (Join-Path $dir 'home.json') -Value $json -Encoding UTF8
-    Write-Log ('CLIENT   this PC starts in Lab Client; home screen with {0} program(s)' -f $programs.Count)
+    Write-Log ('CLIENT   this PC starts in Lab Client; home screen with {0} program(s) and {1} website(s)' -f $programs.Count, $websites.Count)
 }
 
 # Keyboard Filter: Ctrl+Alt+Del is blocked for students all the time (Microsoft's documentation has

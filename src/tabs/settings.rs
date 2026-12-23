@@ -2,7 +2,7 @@
 
 use super::{check_new_password, env, open_url, password_field, LABEL_WIDTH};
 use crate::client_link;
-use crate::config::LabConfig;
+use crate::config::{HomeWebsite, LabConfig};
 use crate::runner::{LineKind, TaskKind};
 use crate::students;
 use crate::theme::{self, BarAction, Tone};
@@ -15,6 +15,7 @@ const ADGUARD_URL: &str = "http://127.0.0.1:3000";
 
 /// Longest school name that fits on Lab Client's home screen.
 const MAX_SCHOOL_NAME: usize = 60;
+const MAX_WEBSITE_NAME: usize = 40;
 
 pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
@@ -61,6 +62,7 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     settings_network_card(app, ui);
     settings_pcs_card(app, ui);
     settings_students_card(app, ui);
+    settings_home_screen_card(app, ui);
     settings_folders_card(app, ui);
     if theme::primary_button(
         ui,
@@ -140,11 +142,6 @@ fn settings_network_card(app: &mut LabApp, ui: &mut Ui) {
         let c = &mut app.cfg;
         let t = &mut app.settings_text;
         settings_grid(ui, "settings-network", |ui| {
-            settings_row(
-                ui,
-                "School name (on Lab Client's home screen)",
-                &mut c.school_name,
-            );
             settings_row(ui, "Server name", &mut c.server_name);
             ui.label("Server IP address");
             let ip = ui.add(theme::field(&mut c.server_ip, theme::FIELD));
@@ -301,6 +298,93 @@ fn settings_students_card(app: &mut LabApp, ui: &mut Ui) {
             );
         },
     );
+}
+
+/// What PCs that start in Lab Client show: the school's name and the website buttons.
+fn settings_home_screen_card(app: &mut LabApp, ui: &mut Ui) {
+    let description = "For the PCs that start in Lab Client instead of the Windows desktop. A \
+                       change shows after the PC's next restart.";
+    let allow_list = crate::websites::current_mode(app) == "AllowList";
+    let allowed = validate::parse_site_list(&app.allowed_sites).0;
+    theme::card(ui, None, "Lab Client's home screen", description, |ui| {
+        let c = &mut app.cfg;
+        settings_grid(ui, "settings-home-screen", |ui| {
+            settings_row(ui, "School name", &mut c.school_name);
+        });
+        ui.add_space(theme::space::S);
+        theme::list_heading(ui, "Websites");
+        let mut remove = None;
+        for (i, site) in c.home_websites.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if theme::button(ui, true, "Remove") {
+                    remove = Some(i);
+                }
+                ui.label(RichText::new(&site.name).strong().color(theme::INK));
+                ui.label(RichText::new(&site.url).color(theme::MUTED));
+                if allow_list && !is_allowed_site(&allowed, &site.url) {
+                    ui.label(
+                        RichText::new("not on the allowed list (Websites page)").color(theme::RED),
+                    );
+                }
+            });
+        }
+        if let Some(i) = remove {
+            c.home_websites.remove(i);
+        }
+        if c.home_websites.is_empty() {
+            theme::hint(ui, "None: the home screen shows only the Edge home page.");
+        }
+        ui.add_space(theme::space::S);
+        let new = &mut app.settings_text.new_website;
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.add(theme::field(&mut new.name, 160.0).hint_text("Khan Academy"));
+            ui.label("Address");
+            ui.add(
+                theme::field(&mut new.url, theme::FIELD).hint_text("https://www.khanacademy.org"),
+            );
+            let site = HomeWebsite {
+                name: new.name.trim().to_string(),
+                url: new.url.trim().to_string(),
+            };
+            let ready = home_website_problem(&site).is_none();
+            if theme::button(ui, ready, "Add website") {
+                c.home_websites.push(site);
+                *new = HomeWebsite::default();
+            }
+        });
+        theme::hint(
+            ui,
+            "Copy the address from the browser, with https:// at the start. Students open a \
+             website without tabs and without an address bar. Press Save settings after \
+             changing this.",
+        );
+    });
+}
+
+/// Whether the allow-list lets students open this address: its host or a parent of it is listed.
+fn is_allowed_site(allowed: &[String], url: &str) -> bool {
+    client_link::web_host(url).is_some_and(|host| {
+        allowed
+            .iter()
+            .any(|a| host == *a || host.ends_with(&format!(".{a}")))
+    })
+}
+
+fn home_website_problem(site: &HomeWebsite) -> Option<String> {
+    let length = site.name.trim().chars().count();
+    if length == 0 || length > MAX_WEBSITE_NAME {
+        return Some(format!(
+            "Website \"{}\": the name needs 1 to {MAX_WEBSITE_NAME} characters",
+            site.url
+        ));
+    }
+    (!client_link::is_web_address(&site.url)).then(|| {
+        format!(
+            "Website \"{}\": write the address like https://www.example.org",
+            site.name
+        )
+    })
 }
 
 fn settings_folders_card(app: &mut LabApp, ui: &mut Ui) {
@@ -582,6 +666,12 @@ pub fn settings_problems(app: &LabApp) -> Vec<String> {
             "The school name may have at most {MAX_SCHOOL_NAME} characters"
         ));
     }
+    problems.extend(
+        app.cfg
+            .home_websites
+            .iter()
+            .filter_map(home_website_problem),
+    );
     for (label, path) in [
         ("Student files folder", &app.cfg.student_files),
         ("Software share folder", &app.cfg.software_root),
@@ -751,6 +841,25 @@ mod tests {
         assert_eq!(first_pc_offset("192.168.10.", "192.168.11.101"), None);
         assert_eq!(first_pc_offset("192.168.10.", "192.168.10.255"), None);
         assert_eq!(first_pc_offset("192.168.10.", "192.168.10."), None);
+    }
+
+    #[test]
+    fn home_screen_websites_are_checked() {
+        for site in &LabConfig::default().home_websites {
+            assert_eq!(home_website_problem(site), None);
+        }
+        let site = |name: &str, url: &str| HomeWebsite {
+            name: name.into(),
+            url: url.into(),
+        };
+        assert!(home_website_problem(&site("", "https://example.org")).is_some());
+        assert!(home_website_problem(&site("Example", "example.org")).is_some());
+        let allowed = ["khanacademy.org".to_string()];
+        assert!(is_allowed_site(
+            &allowed,
+            "https://www.khanacademy.org/math"
+        ));
+        assert!(!is_allowed_site(&allowed, "https://notkhanacademy.org"));
     }
 
     #[test]

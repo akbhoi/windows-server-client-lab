@@ -59,6 +59,17 @@ pub struct LabConfig {
     /// Shown on the home screen of PCs that start in Lab Client. May be empty.
     #[serde(default)]
     pub school_name: String,
+    /// The websites on that home screen. Empty: only `home_page` (`Update-LabHome`).
+    #[serde(default)]
+    pub home_websites: Vec<HomeWebsite>,
+}
+
+/// A website button on Lab Client's home screen.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct HomeWebsite {
+    pub name: String,
+    pub url: String,
 }
 
 fn yes() -> bool {
@@ -1124,6 +1135,7 @@ mod tests {
             "\"PcAddresses\"",
             "\"ServerIsStudentSeat\"",
             "\"SchoolName\"",
+            "\"HomeWebsites\"",
         ] {
             assert!(lab.contains(key), "missing {key}");
         }

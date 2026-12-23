@@ -37,6 +37,8 @@ pub struct HomeInfo {
     pub school_name: String,
     #[serde(deserialize_with = "config::one_or_many")]
     pub programs: Vec<Program>,
+    #[serde(deserialize_with = "config::one_or_many")]
+    pub websites: Vec<config::HomeWebsite>,
 }
 
 impl HomeInfo {
@@ -189,12 +191,13 @@ mod tests {
         // PowerShell 5.1 writes a byte order mark.
         fs::write(
             dir.join(HOME_FILE),
-            "\u{feff}{\"SchoolName\":\"Test School\",\"Programs\":[{\"Name\":\"Writer\",\"Shortcut\":\"01.lnk\",\"Icon\":\"\"}]}",
+            "\u{feff}{\"SchoolName\":\"Test School\",\"Programs\":[{\"Name\":\"Writer\",\"Shortcut\":\"01.lnk\",\"Icon\":\"\"}],\"Websites\":{\"Name\":\"Khan Academy\",\"Url\":\"https://www.khanacademy.org\"}}",
         )
         .unwrap();
         let info = HomeInfo::load(&dir).unwrap();
         assert_eq!(info.school_name, "Test School");
         assert_eq!(info.programs[0].shortcut, "01.lnk");
+        assert_eq!(info.websites[0].url, "https://www.khanacademy.org");
         assert!(icons_file(&dir, "01.lnk").is_some());
         for bad in ["", "..", r"..\x.lnk", r"C:\x.lnk", "a/b"] {
             assert!(icons_file(&dir, bad).is_none(), "{bad}");
@@ -207,6 +210,8 @@ mod tests {
         for text in [
             "SchoolName =",
             "Programs =",
+            "Websites =",
+            "Url =",
             "Name =",
             "Shortcut =",
             "Icon =",

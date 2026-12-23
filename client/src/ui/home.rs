@@ -1,11 +1,11 @@
 //! The home screen of a PC that starts in Lab Client instead of the Windows desktop: buttons for
-//! the allowed programs, the student's files, and Shut down. The bar at the bottom stays free of
-//! maximised programs (guard.rs), so it is always there: a click on it brings the home screen
-//! back, and it has a button for every open program.
+//! the allowed programs and websites, the student's files, and Shut down. An open program covers
+//! the whole screen with only its Close button (guard.rs), so the next one is opened after closing
+//! it. A website leaves a strip at the top free, where this window shows its name and Close.
 
 use super::{body, connection_word, heading, needs_student, ClientApp, View};
 use crate::home::{self, Entry, HomeInfo, Program};
-use crate::{lock, win};
+use crate::{close_site, is_edge_file, lock, open_edge_file, open_site, win};
 use chrono::Local;
 use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Sense, Stroke, Ui, Vec2};
 use lab_manager::kit;
@@ -15,12 +15,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-/// Height of the bar at the bottom, in points.
-pub const BAR_HEIGHT: f32 = 52.0;
+/// Height of the strip above a website, in points.
+const STRIP_HEIGHT: f32 = 40.0;
 const TILE: Vec2 = Vec2::new(148.0, 124.0);
 const PICTURE: f32 = 44.0;
-/// How long "... is starting" is shown.
-const STARTING: Duration = Duration::from_secs(8);
+/// How long a program may take to show its window before another one can be opened.
+const STARTING: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum HomePage {
@@ -104,6 +104,21 @@ impl Home {
         };
     }
 
+    /// Why nothing can be opened now: one program at a time.
+    fn busy(&self, ctx: &egui::Context, open: &[String]) -> Option<String> {
+        if let Some(title) = open.first() {
+            let title = Some(title.as_str()).filter(|t| !t.is_empty());
+            let title = title.unwrap_or("the open program");
+            return Some(format!("Close {title} first to open something else."));
+        }
+        let (name, since) = self.starting.as_ref()?;
+        if since.elapsed() >= STARTING {
+            return None;
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+        Some(format!("{name} is opening. Please wait."))
+    }
+
     /// The program's picture, read once.
     fn picture(&mut self, ctx: &egui::Context, name: &str) -> Option<egui::TextureId> {
         if name.is_empty() {
@@ -131,18 +146,24 @@ impl ClientApp {
         let Some(mut home) = self.home.take() else {
             return;
         };
+        // The window's first pixel row is above the screen (`cover_screen`).
+        lock(&self.shared).strip_pixels =
+            (STRIP_HEIGHT * ui.ctx().pixels_per_point()).round() as i32 - 1;
+        if !view.open.is_empty() || view.site.is_some() {
+            home.starting = None;
+        }
+        // A check-in comes on top of an open website.
+        let waits = needs_student(&lock(&self.shared));
+        if let Some(name) = view.site.as_ref().filter(|_| !waits) {
+            self.site_ui(ui, &mut home, name, view.site_shown);
+            self.home = Some(home);
+            return;
+        }
         egui::Panel::top("home-top")
             .exact_size(kit::CLIENT_BAR_HEIGHT)
             .resizable(false)
             .frame(bar_frame())
             .show(ui, |ui| top_bar(ui, &mut home, view));
-        let bar = egui::Panel::bottom("home-bar")
-            .exact_size(BAR_HEIGHT)
-            .resizable(false)
-            .frame(bar_frame())
-            .show(ui, |ui| self.bottom_bar(ui, &mut home, view));
-        lock(&self.shared).bar_pixels =
-            (bar.response.rect.height() * ui.ctx().pixels_per_point()).ceil() as i32;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::PAPER))
             .show(ui, |ui| {
@@ -197,25 +218,58 @@ impl ClientApp {
             ui.add_space(space::M);
         }
         match home.page {
-            HomePage::Programs => self.programs(ui, home),
-            HomePage::Files => files_page(ui, home),
+            HomePage::Programs => self.programs(ui, home, view),
+            HomePage::Files => self.files_page(ui, home, view),
         }
     }
 
-    fn programs(&mut self, ui: &mut Ui, home: &mut Home) {
+    /// Above an open website, which covers the rest of the screen: its name and Close.
+    fn site_ui(&mut self, ui: &mut Ui, home: &mut Home, name: &str, shown: bool) {
+        egui::Panel::top("site-strip")
+            .exact_size(STRIP_HEIGHT)
+            .resizable(false)
+            .frame(bar_frame())
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if bar_button(ui, &format!("{}  Close", icon::CLOSE)) {
+                        home.error = close_site(&self.shared).err().unwrap_or_default();
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let name = RichText::new(name)
+                            .font(theme::semibold(text::SECTION))
+                            .color(Color32::WHITE);
+                        ui.add(egui::Label::new(name).truncate());
+                    });
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::PAPER).inner_margin(28))
+            .show(ui, |ui| {
+                if !shown {
+                    body(ui, &format!("{name} is opening. Please wait."));
+                }
+                if !home.error.is_empty() {
+                    theme::callout(ui, Tone::Error, &home.error);
+                }
+            });
+    }
+
+    fn programs(&mut self, ui: &mut Ui, home: &mut Home, view: &View) {
         heading(ui, "Programs");
-        match &home.starting {
-            Some((name, since)) if since.elapsed() < STARTING => {
-                body(ui, &format!("{name} is starting. Please wait."));
-                ui.ctx().request_repaint_after(Duration::from_secs(1));
-            }
-            _ if home.info.programs.is_empty() => {
+        let busy = home.busy(ui.ctx(), &view.open);
+        let free = busy.is_none();
+        match &busy {
+            Some(text) => body(ui, text),
+            None if home.info.programs.is_empty() => {
                 body(
                     ui,
                     "No programs are set up on this computer. Tell your teacher.",
                 );
             }
-            _ => body(ui, "Click a program to open it."),
+            _ => body(
+                ui,
+                "Click a program to open it. Close it to open another one.",
+            ),
         }
         ui.add_space(space::M);
         let mut clicked = None;
@@ -224,7 +278,7 @@ impl ClientApp {
             for i in 0..home.info.programs.len() {
                 let program = home.info.programs[i].clone();
                 let picture = home.picture(ui.ctx(), &program.icon);
-                if tile(ui, &program.name, picture, None) {
+                if tile(ui, free, &program.name, picture, None) {
                     clicked = Some(program);
                 }
             }
@@ -232,55 +286,37 @@ impl ClientApp {
         if let Some(program) = clicked {
             home.start(&program);
         }
+        if !home.info.websites.is_empty() {
+            ui.add_space(space::L);
+            heading(ui, "Websites");
+            let mut clicked = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(space::M);
+                for site in &home.info.websites {
+                    if tile(ui, free, &site.name, None, Some(icon::WEBSITES)) {
+                        clicked = Some(site.clone());
+                    }
+                }
+            });
+            if let Some(site) = clicked {
+                home.error = match open_site(&self.shared, &site.name, &site.url) {
+                    Ok(()) => String::new(),
+                    Err(e) => format!("{} cannot be opened now ({e}).", site.name),
+                };
+            }
+        }
         ui.add_space(space::L);
         heading(ui, "Files");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(space::M);
-            if tile(ui, "My files", None, Some(icon::FOLDER)) {
+            if tile(ui, true, "My files", None, Some(icon::FOLDER)) {
                 home.open_folder(ui.ctx(), &self.args.files, &self.args.files);
             }
-            if tile(ui, "Student Work", None, Some(icon::USERS)) {
+            if tile(ui, true, "Student Work", None, Some(icon::USERS)) {
                 let share = PathBuf::from(format!(r"\\{}\StudentWork", self.args.server));
                 home.open_folder(ui.ctx(), &share, &share);
             }
         });
-    }
-
-    /// The bar that is always there: Home, the open programs and the clock.
-    fn bottom_bar(&mut self, ui: &mut Ui, home: &mut Home, view: &View) {
-        ui.horizontal_centered(|ui| {
-            if bar_button(ui, &format!("{}  Home", icon::PCS)) {
-                home.page = HomePage::Programs;
-                home.power = None;
-                if let Some(ours) = self.hwnd {
-                    home.error = win::show_window(ours.raw()).err().unwrap_or_default();
-                }
-            }
-            ui.add_space(space::S);
-            let room = ui.available_width() - 90.0;
-            let count = view.open.len().max(1) as f32;
-            let width = (room / count - space::S).clamp(60.0, 220.0);
-            for (hwnd, title) in &view.open {
-                if ui.available_width() < width + 90.0 {
-                    break;
-                }
-                let button = egui::Button::new(RichText::new(title).color(theme::CONSOLE_TEXT))
-                    .fill(theme::CONSOLE_RAISED)
-                    .truncate();
-                let response = ui.add_sized([width, 34.0], button);
-                if response.on_hover_text(title).clicked() {
-                    home.error = win::show_window(*hwnd).err().unwrap_or_default();
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(Local::now().format("%H:%M").to_string())
-                        .font(theme::semibold(text::SECTION))
-                        .color(Color32::WHITE),
-                );
-            });
-        });
-        ui.ctx().request_repaint_after(Duration::from_secs(5));
     }
 }
 
@@ -347,6 +383,13 @@ fn top_bar(ui: &mut Ui, home: &mut Home, view: &View) {
                 }
                 ui.add_space(space::S);
                 kit::connection_chip(ui, view.connected, connection_word(view), true);
+                ui.add_space(space::S);
+                ui.label(
+                    RichText::new(Local::now().format("%H:%M").to_string())
+                        .font(theme::semibold(text::SECTION))
+                        .color(Color32::WHITE),
+                );
+                ui.ctx().request_repaint_after(Duration::from_secs(5));
             }
         });
     });
@@ -363,17 +406,28 @@ pub fn school_name(info: &HomeInfo) -> &str {
 }
 
 /// A big button with a picture (or an icon, or the first letter) and a name.
-fn tile(ui: &mut Ui, name: &str, picture: Option<egui::TextureId>, glyph: Option<&str>) -> bool {
-    let (rect, response) = ui.allocate_exact_size(TILE, Sense::click());
+/// Pale while `on` is false: another program is open or starting.
+fn tile(
+    ui: &mut Ui,
+    on: bool,
+    name: &str,
+    picture: Option<egui::TextureId>,
+    glyph: Option<&str>,
+) -> bool {
+    let sense = if on { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(TILE, sense);
     // Painted by hand: without this a screen reader hears a button without a name.
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-    let hot = response.hovered() || response.has_focus();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
+    let hot = on && (response.hovered() || response.has_focus());
     let stroke = if hot {
         Stroke::new(2.0, theme::ACCENT)
     } else {
         Stroke::new(1.0, LINE)
     };
-    let painter = ui.painter();
+    let mut painter = ui.painter().clone();
+    if !on {
+        painter.multiply_opacity(0.45);
+    }
     let corner = CornerRadius::same(radius::CARD);
     painter.rect(rect, corner, CARD, stroke, egui::StrokeKind::Inside);
     let middle = rect.center_top() + Vec2::new(0.0, 18.0 + PICTURE / 2.0);
@@ -406,85 +460,101 @@ fn tile(ui: &mut Ui, name: &str, picture: Option<egui::TextureId>, glyph: Option
         label,
         INK,
     );
-    response
+    let response = response.on_hover_text(name);
+    on && response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(name)
         .clicked()
 }
 
-fn files_page(ui: &mut Ui, home: &mut Home) {
-    let Some(files) = home.files.as_mut() else {
-        home.page = HomePage::Programs;
-        return;
-    };
-    let answer = files.reading.as_ref().map(Receiver::try_recv);
-    match answer {
-        None | Some(Err(TryRecvError::Empty)) => {}
-        Some(Ok(result)) => {
-            files.entries = Some(result);
-            files.reading = None;
-        }
-        Some(Err(TryRecvError::Disconnected)) => {
-            files.entries = Some(Err("The folder could not be read. Press Refresh.".into()));
-            files.reading = None;
-        }
-    }
-    let (root, dir) = (files.root.clone(), files.dir.clone());
-    heading(ui, "Files");
-    body(ui, &dir.display().to_string());
-    ui.add_space(space::S);
-    let mut go: Option<PathBuf> = None;
-    let mut open: Option<PathBuf> = None;
-    let mut back = false;
-    ui.horizontal(|ui| {
-        back = theme::button(ui, true, &format!("{}  Back", icon::BACK));
-        if theme::button(ui, true, &format!("{}  Refresh", icon::REFRESH)) {
-            go = Some(dir.clone());
-        }
-    });
-    if back {
-        if dir == root {
+impl ClientApp {
+    fn files_page(&mut self, ui: &mut Ui, home: &mut Home, view: &View) {
+        let busy = home.busy(ui.ctx(), &view.open);
+        let Some(files) = home.files.as_mut() else {
             home.page = HomePage::Programs;
             return;
+        };
+        let answer = files.reading.as_ref().map(Receiver::try_recv);
+        match answer {
+            None | Some(Err(TryRecvError::Empty)) => {}
+            Some(Ok(result)) => {
+                files.entries = Some(result);
+                files.reading = None;
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                files.entries = Some(Err("The folder could not be read. Press Refresh.".into()));
+                files.reading = None;
+            }
         }
-        go = dir.parent().map(Path::to_path_buf);
-    }
-    ui.add_space(space::S);
-    match &files.entries {
-        None => body(ui, "Opening the folder..."),
-        Some(Err(e)) => theme::callout(ui, Tone::Error, e),
-        Some(Ok(entries)) if entries.is_empty() => body(ui, "This folder is empty."),
-        Some(Ok(entries)) => {
-            for entry in entries {
-                let (glyph, color) = if entry.folder {
-                    (icon::FOLDER, theme::ACCENT)
-                } else {
-                    (icon::LOG, MUTED)
-                };
-                let clicked = ui
-                    .horizontal(|ui| {
-                        ui.label(RichText::new(glyph).size(text::ICON).color(color));
-                        let label = RichText::new(&entry.name).size(text::BODY + 1.0).color(INK);
-                        ui.add(egui::Button::new(label).frame(false))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                    })
-                    .inner;
-                if clicked && entry.folder {
-                    go = Some(entry.path.clone());
-                } else if clicked {
-                    open = Some(entry.path.clone());
+        let (root, dir) = (files.root.clone(), files.dir.clone());
+        heading(ui, "Files");
+        body(ui, &dir.display().to_string());
+        if let Some(text) = &busy {
+            body(ui, text);
+        }
+        ui.add_space(space::S);
+        let mut go: Option<PathBuf> = None;
+        let mut open: Option<PathBuf> = None;
+        let mut back = false;
+        ui.horizontal(|ui| {
+            back = theme::button(ui, true, &format!("{}  Back", icon::BACK));
+            if theme::button(ui, true, &format!("{}  Refresh", icon::REFRESH)) {
+                go = Some(dir.clone());
+            }
+        });
+        if back {
+            if dir == root {
+                home.page = HomePage::Programs;
+                return;
+            }
+            go = dir.parent().map(Path::to_path_buf);
+        }
+        ui.add_space(space::S);
+        match &files.entries {
+            None => body(ui, "Opening the folder..."),
+            Some(Err(e)) => theme::callout(ui, Tone::Error, e),
+            Some(Ok(entries)) if entries.is_empty() => body(ui, "This folder is empty."),
+            Some(Ok(entries)) => {
+                for entry in entries {
+                    let (glyph, color) = if entry.folder {
+                        (icon::FOLDER, theme::ACCENT)
+                    } else {
+                        (icon::LOG, MUTED)
+                    };
+                    let clicked = ui
+                        .horizontal(|ui| {
+                            ui.label(RichText::new(glyph).size(text::ICON).color(color));
+                            let label =
+                                RichText::new(&entry.name).size(text::BODY + 1.0).color(INK);
+                            ui.add(egui::Button::new(label).frame(false))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                        })
+                        .inner;
+                    if clicked && entry.folder {
+                        go = Some(entry.path.clone());
+                    } else if clicked {
+                        open = Some(entry.path.clone());
+                    }
                 }
             }
         }
-    }
-    if let Some(dir) = go {
-        home.open_folder(ui.ctx(), &root, &dir);
-    }
-    if let Some(path) = open {
-        home.error = match win::open_path(&path) {
-            Ok(()) => String::new(),
-            Err(e) => format!("Cannot open {}: {e}", path.display()),
-        };
+        if let Some(dir) = go {
+            home.open_folder(ui.ctx(), &root, &dir);
+        }
+        if let Some(path) = open.filter(|_| busy.is_none()) {
+            home.starting = None;
+            let result = if is_edge_file(&path) {
+                open_edge_file(&self.shared, &path)
+            } else {
+                win::open_path(&path).inspect(|()| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    home.starting = Some((name.into_owned(), Instant::now()));
+                })
+            };
+            home.error = match result {
+                Ok(()) => String::new(),
+                Err(e) => format!("Cannot open {}: {e}", path.display()),
+            };
+        }
     }
 }

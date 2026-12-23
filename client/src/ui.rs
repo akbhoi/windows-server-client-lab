@@ -338,7 +338,11 @@ struct View {
     lock_problem: String,
     last_contact: Option<Instant>,
     /// The students' open programs, for the home screen.
-    open: Vec<(isize, String)>,
+    open: Vec<String>,
+    /// The name of the website open on the home screen.
+    site: Option<String>,
+    /// Its window is there.
+    site_shown: bool,
 }
 
 impl View {
@@ -366,7 +370,9 @@ impl View {
             opening: state.is_opening(),
             lock_problem: state.lock_problem.clone(),
             last_contact: state.last_contact,
-            open: state.open.clone(),
+            open: state.open.programs.clone(),
+            site: state.site_name(),
+            site_shown: state.open.site.is_some(),
         }
     }
 
@@ -988,9 +994,7 @@ impl ClientApp {
         } else if kit::client_button(ui, may_open, "Open my file") {
             self.open_file(&work);
         }
-        if open && self.phase == Phase::Home {
-            theme::hint(ui, "Your file is open. Find it on the bar at the bottom.");
-        } else if open && self.phase == Phase::Off {
+        if open && self.phase == Phase::Off {
             theme::hint(ui, "Your file is open. Find it on the taskbar.");
         } else if !open && !may_open {
             theme::hint(ui, "Your file is opening. Please wait.");

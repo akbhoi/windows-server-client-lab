@@ -119,9 +119,13 @@ requireAdministrator, hence the separate package). It uses the main crate as a l
   Interface" starts `lab-client.exe --shell` for the student instead of Explorer, so there is no
   desktop, taskbar or Start menu. `--shell` only keeps a second process with the window running
   (`--shell-window`). It covers the screen with "Connecting to the server" (`Attend`) until the
-  first answer, at most 60 s, then shows `Phase::Home` (`client/src/ui/home.rs`): the programs in
-  `home.json`, My files, Student Work, Restart and Shut down. The guard keeps a bar at the bottom
-  free (`SPI_SETWORKAREA`) with a button for each open program. The last `Reply` is kept in
+  first answer, at most 60 s, then shows `Phase::Home` (`client/src/ui/home.rs`): the programs and
+  websites in `home.json`, My files, Student Work, Restart and Shut down. The guard pins every
+  program as in a full-screen practical (whole screen, no Minimise and Maximise) and keeps Lab
+  Client behind it, so the next one is opened after closing it. A website (`HomeWebsites` in
+  lab.json, or `HomePage` while that is empty) and the student's .html and .pdf files open in Edge's
+  kiosk mode with the profile folder `Lab Client\Home`; it has no title bar, so the guard places it
+  below a strip where Lab Client draws the name and Close. The last `Reply` is kept in
   `<StudentFiles>\.lab-client.json` while a full-screen practical runs (used for up to 12 h), so a
   restart without the server returns to it. While nobody has checked in, programs that open late
   are minimised on every check, on PCs with the desktop too. There is no icon next to the clock.

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- New: **Websites** on Lab Client's home screen, next to the programs and files. Choose them in
+  Settings, "Lab Client's home screen". A website opens in Edge without tabs and without an address
+  bar, with its name and a Close button at the top. While the list is empty, the home screen shows
+  the Edge home page.
+- Changed: on that home screen **one program is open at a time**. It covers the whole screen and has
+  only its Close button; closing it shows the home screen, where the next one can be opened. The
+  bar with the open programs is gone, and the clock is at the top.
+- Changed: Microsoft Edge is no longer a program button there. The student's web pages and PDFs open
+  without tabs too.
+
 ## 2.6.0 — 2026-12-22
 
 - New: **Start in Lab Client** (PCs page and its right-click menu, off by default). The chosen PCs

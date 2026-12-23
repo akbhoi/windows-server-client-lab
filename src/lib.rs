@@ -276,6 +276,8 @@ pub struct SettingsText {
     pub new_sections: std::collections::BTreeMap<String, String>,
     /// Settings, Students: why the last Add did not work.
     pub students_error: Option<String>,
+    /// Settings, Lab Client's home screen: the website being added.
+    pub new_website: config::HomeWebsite,
     /// "First PC address" as typed; sets `PcIpOffset` when it is in the server's network.
     pub first_pc_ip: String,
 }
