@@ -58,6 +58,9 @@ jobs:
       - name: Start in Lab Client, with a stand-in for the domain
         shell: powershell
         run: '& .\tests\windows\Test-LabClientStart.ps1'
+      - name: Printers of the startup script
+        shell: powershell
+        run: '& .\tests\windows\Test-LabPrinters.ps1'
 
   windows:
     name: Build and tests (Windows)

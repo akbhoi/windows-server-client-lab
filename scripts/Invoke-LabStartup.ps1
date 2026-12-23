@@ -795,7 +795,8 @@ function Install-PrinterDriver {
 function Sync-LabPrinters {
     # Adds every printer shared on the Printers page (Config\printers.json) as a per-machine
     # connection, removes the server's printers that are no longer shared, and sets the
-    # students' default printer at sign-in.
+    # students' default printer at sign-in. The printer is switched on only when it is needed, so
+    # one that cannot be added now is a PRINTER line in the log, not an error of this PC.
     if (-not (Test-Path -LiteralPath $Share)) { Write-Log 'PRINTER  server share not reachable; printers kept as they were'; return }
     $listPath = Join-Path $LabConfigDir 'printers.json'
     $entries = @()
@@ -827,7 +828,7 @@ function Sync-LabPrinters {
             }
             else { Write-Log ('OK       printer {0}' -f $path) }
         }
-        catch { $script:failed++; Write-Log ('ERROR    printer {0}: {1}' -f $path, $_.Exception.Message) }
+        catch { Write-Log ('PRINTER  {0} not added now, tried again at the next start: {1}' -f $path, $_.Exception.Message) }
     }
     # The default printer is set at every sign-in: the student profile is new each time.
     $run = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
@@ -1477,7 +1478,7 @@ try {
     try { Add-MySqlPath }
     catch { $failed++; Write-Log ('ERROR    MySQL in PATH: {0}' -f $_.Exception.Message) }
     try { Sync-LabPrinters }
-    catch { $failed++; Write-Log ('ERROR    printers: {0}' -f $_.Exception.Message) }
+    catch { Write-Log ('PRINTER  not set up now, tried again at the next start: {0}' -f $_.Exception.Message) }
     try { Clear-DesktopShortcuts }
     catch { $failed++; Write-Log ('ERROR    desktop clean-up: {0}' -f $_.Exception.Message) }
     try { Update-LabHome }
