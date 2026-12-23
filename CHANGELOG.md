@@ -2,8 +2,23 @@
 
 ## Unreleased
 
+- New: the Practical & exam page is now the **Class** page. At its top, **What the lab PCs show**
+  has three choices for all lab PCs, which change within a few seconds:
+  - **School screen** (the default): the school's name and logo in large letters over the whole
+    screen. Students cannot open anything.
+  - **Class**: the screen with programs, websites and files, now on every PC, also those that start
+    with the Windows desktop.
+  - **Windows desktop**: Lab Client is hidden, also on PCs that start in Lab Client.
+
+  A practical or an exam comes first on the PCs taking part. The choice stays until you change it.
+  Administrators who sign in on a PC keep the desktop.
+- **After this update the PCs show the school screen until you choose something else** on the Class
+  page, also when the server cannot be reached after a PC starts. (A PC that starts in Lab Client used
+  to show the programs after a minute without the server.)
+- New: **School logo** in Settings, "School and class screen". It is part of the backup.
+- Changed: the Windows key, Alt+Tab and the taskbar no longer work on the class screen.
 - New: **Websites** on Lab Client's home screen, next to the programs and files. Choose them in
-  Settings, "Lab Client's home screen". A website opens in Edge without tabs and without an address
+  Settings, "School and class screen". A website opens in Edge without tabs and without an address
   bar, over the whole screen, with a Close button in the top right corner. While the list is empty,
   the home screen shows the Edge home page.
 - Changed: on that home screen **one program is open at a time**. It covers the whole screen and has

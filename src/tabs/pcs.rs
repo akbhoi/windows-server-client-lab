@@ -394,10 +394,10 @@ fn ask_client_start(app: &mut LabApp, on: bool, targets: &[String]) {
         (
             "Start these PCs in Lab Client?",
             "Use Lab Client on",
-            "From their next restart students see Lab Client's home screen instead of the Windows \
-             desktop: buttons for the allowed programs, their files and Shut down. There is no \
-             taskbar or Start menu. Administrators keep the normal desktop. Try it on one PC \
-             first. To go back, choose Start with the desktop and restart the PC.",
+            "From their next restart these PCs open Lab Client at sign-in, and the Windows desktop \
+             is never seen before it. What Lab Client shows is chosen on the Class page. \
+             Administrators keep the normal desktop. Try it on one PC first. To go back, choose \
+             Start with the desktop and restart the PC.",
         )
     } else {
         (
@@ -521,8 +521,8 @@ fn pc_danger_actions(
             ui,
             ready,
             &label,
-            "Students see Lab Client's home screen instead of the Windows desktop, from the \
-             PC's next restart. Select one or more PCs first.",
+            "Lab Client opens at sign-in instead of the Windows desktop, from the PC's next \
+             restart. Select one or more PCs first.",
         ) {
             ask_client_start(app, !back, selected);
         }

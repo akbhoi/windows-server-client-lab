@@ -314,9 +314,8 @@ fn settings_home_screen_card(app: &mut LabApp, ui: &mut Ui) {
         let c = &mut app.cfg;
         settings_grid(ui, "settings-home-screen", |ui| {
             settings_row(ui, "School name", &mut c.school_name);
+            logo_row(ui, c, &mut logo);
         });
-        ui.add_space(theme::space::S);
-        logo_row(ui, c, &mut logo);
         ui.add_space(theme::space::S);
         theme::list_heading(ui, "Websites");
         let mut remove = None;
@@ -380,8 +379,8 @@ fn logo_row(ui: &mut Ui, cfg: &LabConfig, done: &mut Option<Result<&'static str,
     let file = logo::shared_file(cfg);
     let ready = Path::new(&cfg.software_root).is_dir();
     let is_set = file.is_file();
-    ui.horizontal_wrapped(|ui| {
-        crate::tabs::field_label(ui, "School logo");
+    ui.label("School logo");
+    ui.horizontal(|ui| {
         if theme::button(ui, ready, "Choose a picture...") {
             if let Some(path) = crate::wallpaper::pick_picture("Choose the school's logo") {
                 let saved = logo::save(&path, &file);
@@ -402,6 +401,7 @@ fn logo_row(ui: &mut Ui, cfg: &LabConfig, done: &mut Option<Result<&'static str,
             },
         );
     });
+    ui.end_row();
 }
 
 /// Whether the allow-list lets students open this address: its host or a parent of it is listed.

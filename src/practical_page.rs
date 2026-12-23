@@ -269,11 +269,8 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         theme::callout(
             ui,
             Tone::Warning,
-            &format!(
-                "The Lab Manager service is not running on this server. It talks to Lab Client \
-                 on the PCs, so the {} cannot run without it (see the Updates page).",
-                kind.noun()
-            ),
+            "The Lab Manager service is not running on this server. It talks to Lab Client on the \
+             PCs, so nothing on this page reaches them without it (see the Updates page).",
         );
         ui.add_space(theme::space::S);
     }
