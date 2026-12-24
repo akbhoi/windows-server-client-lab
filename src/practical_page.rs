@@ -1,4 +1,4 @@
-//! The Practical & exam page: hand out a file to the lab PCs, watch each seat, and collect the
+//! The Class page: choose what the lab PCs show, hand out a file to them, watch each seat, and collect the
 //! work. A dropdown chooses a practical or an exam; an exam adds the session, the seat plan
 //! and exam mode (`exam_page`).
 //!
@@ -6,7 +6,8 @@
 //! talks to Lab Client on the PCs, keeps the seats (`practical-status.json`) and collects the
 //! files. Only one practical or exam runs at a time.
 
-use crate::client_link::{self, ActivityKind, FileState, EXTENSIONS};
+use crate::class_mode;
+use crate::client_link::{self, ActivityKind, FileState, Screen, EXTENSIONS};
 use crate::history::{self, History, PastPractical};
 use crate::kit::{self, PcState};
 use crate::practical::{self, PracticalDef, PracticalStatus, Seat};
@@ -63,6 +64,8 @@ pub struct PracticalPage {
     show_all_past: bool,
     refreshed: Option<Instant>,
     pub(crate) error: Option<String>,
+    /// What the PCs show without a practical, as last read.
+    screen: Screen,
     confirm: Option<Confirm>,
     /// "Turn exam mode on" is waiting for its confirmation.
     pub(crate) confirm_exam_mode: bool,
@@ -122,6 +125,7 @@ impl Default for PracticalPage {
             show_all_past: false,
             refreshed: None,
             error: None,
+            screen: Screen::default(),
             confirm: None,
             confirm_exam_mode: false,
             exam_mode: None,
@@ -138,6 +142,10 @@ impl PracticalPage {
         self.refreshed = Some(Instant::now());
         match PracticalDef::load() {
             Ok(def) => self.running = def,
+            Err(e) => self.error = Some(e),
+        }
+        match class_mode::load() {
+            Ok(screen) => self.screen = screen,
             Err(e) => self.error = Some(e),
         }
         match PracticalStatus::load() {
@@ -247,10 +255,11 @@ fn resume(app: &mut LabApp, def: &PracticalDef) {
 pub fn page(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
         ui,
-        "Practical & exam",
-        "Hand out a file to the lab PCs. Each student checks in with Lab Client, works, and \
-         submits; the work is collected on the server. An exam adds check-in against the seat \
-         plan, safety copies every 10 minutes, and exam mode, which locks the lab down.",
+        "Class",
+        "Choose what the students see on the lab PCs, or start a practical or an exam: each \
+         student checks in with Lab Client, works on a file and submits it, and the work is \
+         collected on the server. An exam adds check-in against the seat plan, safety copies \
+         every 10 minutes, and exam mode, which locks the lab down.",
     );
     state(app).refresh();
     let running_def = state(app).running.clone();
@@ -260,11 +269,8 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         theme::callout(
             ui,
             Tone::Warning,
-            &format!(
-                "The Lab Manager service is not running on this server. It talks to Lab Client \
-                 on the PCs, so the {} cannot run without it (see the Updates page).",
-                kind.noun()
-            ),
+            "The Lab Manager service is not running on this server. It talks to Lab Client on the \
+             PCs, so nothing on this page reaches them without it (see the Updates page).",
         );
         ui.add_space(theme::space::S);
     }
@@ -272,6 +278,7 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
         theme::callout(ui, Tone::Error, &error);
         ui.add_space(theme::space::S);
     }
+    screen_card(app, ui, running_def.as_ref());
     let mode_card = kind == ActivityKind::Exam || state(app).exam_mode.is_some();
     match running_def {
         Some(def) => {
@@ -290,6 +297,63 @@ pub fn page(app: &mut LabApp, ui: &mut Ui) {
     }
     past_card(app, ui);
     confirm_dialog(app, ui);
+}
+
+/// What the PCs show while no practical or exam runs on them.
+fn screen_card(app: &mut LabApp, ui: &mut Ui, running: Option<&PracticalDef>) {
+    let page = state(app);
+    let mut chosen = page.screen;
+    let mut changed = false;
+    theme::card(ui, None, "What the lab PCs show", "", |ui| {
+        changed = theme::choice(
+            ui,
+            &mut chosen,
+            &[
+                (Screen::School, "School screen"),
+                (Screen::Class, "Class"),
+                (Screen::Desktop, "Windows desktop"),
+            ],
+        );
+        theme::hint(
+            ui,
+            match chosen {
+                Screen::School => {
+                    "The school's name and logo fill the screen, and students cannot open \
+                     anything. Open programs are minimised, not closed. Set the name and the logo \
+                     on the Settings page."
+                }
+                Screen::Class => {
+                    "Students see buttons for the allowed programs, the websites and their files. \
+                     A program fills the whole screen with only its Close button."
+                }
+                Screen::Desktop => {
+                    "Lab Client is hidden and students use the normal Windows desktop with the \
+                     taskbar."
+                }
+            },
+        );
+        theme::hint(
+            ui,
+            "The PCs change within a few seconds and stay like this until you choose something \
+             else, also after a restart. An administrator who signs in on a PC keeps the desktop.",
+        );
+        if let Some(def) = running {
+            theme::hint(
+                ui,
+                &format!(
+                    "\"{}\" comes first on the PCs taking part. They show the choice above \
+                     once it has ended and the work is collected.",
+                    def.title
+                ),
+            );
+        }
+    });
+    if changed {
+        match class_mode::save(chosen) {
+            Ok(()) => page.screen = chosen,
+            Err(e) => page.error = Some(e),
+        }
+    }
 }
 
 fn start_form(app: &mut LabApp, ui: &mut Ui) {

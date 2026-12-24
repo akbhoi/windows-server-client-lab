@@ -1,7 +1,7 @@
-//! The home screen of a PC that starts in Lab Client instead of the Windows desktop (`--shell`):
-//! what is on it, and what Lab Client remembers so that a restart does not end a practical.
+//! What the school screen and the home screen show, and what Lab Client remembers so that a
+//! restart does not end a practical.
 //!
-//! `home.json` and the program icons next to `lab-client.exe` are written by the startup script
+//! `home.json`, the school's logo and the program icons next to `lab-client.exe` are written by the startup script
 //! (`Update-LabHome`), where students cannot change them.
 
 use crate::Shared;
@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const HOME_FILE: &str = "home.json";
+/// The school's logo next to it, when one is set.
+pub const LOGO_FILE: &str = "logo.png";
 /// The folder next to it with a shortcut and a picture for each program.
 const ICONS_DIR: &str = "Icons";
 /// The running full-screen practical, kept in the student files folder.
@@ -37,6 +39,8 @@ pub struct HomeInfo {
     pub school_name: String,
     #[serde(deserialize_with = "config::one_or_many")]
     pub programs: Vec<Program>,
+    #[serde(deserialize_with = "config::one_or_many")]
+    pub websites: Vec<config::HomeWebsite>,
 }
 
 impl HomeInfo {
@@ -189,12 +193,13 @@ mod tests {
         // PowerShell 5.1 writes a byte order mark.
         fs::write(
             dir.join(HOME_FILE),
-            "\u{feff}{\"SchoolName\":\"Test School\",\"Programs\":[{\"Name\":\"Writer\",\"Shortcut\":\"01.lnk\",\"Icon\":\"\"}]}",
+            "\u{feff}{\"SchoolName\":\"Test School\",\"Programs\":[{\"Name\":\"Writer\",\"Shortcut\":\"01.lnk\",\"Icon\":\"\"}],\"Websites\":{\"Name\":\"Khan Academy\",\"Url\":\"https://www.khanacademy.org\"}}",
         )
         .unwrap();
         let info = HomeInfo::load(&dir).unwrap();
         assert_eq!(info.school_name, "Test School");
         assert_eq!(info.programs[0].shortcut, "01.lnk");
+        assert_eq!(info.websites[0].url, "https://www.khanacademy.org");
         assert!(icons_file(&dir, "01.lnk").is_some());
         for bad in ["", "..", r"..\x.lnk", r"C:\x.lnk", "a/b"] {
             assert!(icons_file(&dir, bad).is_none(), "{bad}");
@@ -207,6 +212,8 @@ mod tests {
         for text in [
             "SchoolName =",
             "Programs =",
+            "Websites =",
+            "Url =",
             "Name =",
             "Shortcut =",
             "Icon =",

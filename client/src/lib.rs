@@ -15,8 +15,11 @@
 //! (guard.rs).
 //!
 //! With `--shell` Lab Client is what Windows starts instead of the desktop (the policy "Lab -
-//! Start in Lab Client", Set-LabClientStart.ps1): it covers the screen from the first moment
-//! and shows a home screen with the allowed programs while no practical runs (home.rs).
+//! Start in Lab Client", Set-LabClientStart.ps1): it covers the screen from the first moment.
+//!
+//! While no practical runs, the server says what the PC shows ([`Screen`], the Class page in Lab
+//! Manager): the school's name and logo, the home screen (home.rs), or the Windows desktop. PCs
+//! where an administrator is signed in keep the desktop.
 
 mod guard;
 mod home;
@@ -25,8 +28,8 @@ mod win;
 
 use chrono::{DateTime, Local};
 use lab_manager::client_link::{
-    self, Activity, ActivityKind, CheckIn, FileState, Reply, Report, Restore, PORT, REPORT_PATH,
-    REPORT_SECONDS,
+    self, Activity, ActivityKind, CheckIn, FileState, Reply, Report, Restore, Screen, PORT,
+    REPORT_PATH, REPORT_SECONDS,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -230,34 +233,49 @@ pub struct Shared {
     pub opening_since: Option<std::time::Instant>,
     /// Why the screen could not be held during a locked practical; empty when it is.
     pub lock_problem: String,
-    /// On a PC that starts in Lab Client instead of the desktop: when it started.
-    pub shell_since: Option<std::time::Instant>,
+    /// This PC starts in Lab Client instead of the desktop.
+    pub shell: bool,
+    /// The server's choice of what the screen shows counts here: not for an administrator who
+    /// signed in on a PC with the desktop.
+    pub follows_class: bool,
     /// The answer kept on the PC for a restart ([`home::remember`]).
     remembered: Option<Reply>,
-    /// Home screen: the students' open programs (window and title), in the bar's order.
-    pub open: Vec<(isize, String)>,
-    /// Home screen: height of its bar, in screen pixels.
-    pub bar_pixels: i32,
+    /// Home screen: what the guard sees open.
+    pub open: guard::Open,
+    /// The website opened from the home screen.
+    pub site: Option<Site>,
 }
 
-/// How long a PC that starts in Lab Client waits for the server before it shows the home screen.
-const SERVER_WAIT: Duration = Duration::from_secs(60);
+/// A website (or a page or PDF of the student) opened from the home screen.
+pub struct Site {
+    pub name: String,
+    edge: std::process::Child,
+    since: std::time::Instant,
+    /// Its window was there: when it is gone, the student closed it.
+    seen: bool,
+}
+
+/// How long a website's window may take to come before the home screen is free again.
+const SITE_WAIT: Duration = Duration::from_secs(30);
 
 /// How long "Open my file" stays greyed out after a press while the program starts. LibreOffice
 /// and Access can take this long on a cold start; once the file shows as open, the open state
 /// keeps the button greyed out instead.
 const OPENING_SECONDS: u64 = 60;
 
-/// What the screen shows during a locked practical, or on a PC that starts in Lab Client.
+/// What the screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// Not locked: the normal desktop and the small window.
+    /// The Windows desktop and the small window.
     Off,
+    /// The school's name and logo over everything: no class has started, or the server was not
+    /// reached yet.
+    School,
     /// Lab Client covers everything: check-in, file closed, time up, submitted.
     Attend,
     /// The student's program covers everything, with Lab Client underneath.
     Work,
-    /// The home screen instead of the desktop, behind the student's programs.
+    /// The home screen over the desktop, behind the student's programs.
     Home,
 }
 
@@ -286,25 +304,40 @@ impl Shared {
         self.activity().filter(|a| a.locked && !self.finished(a))
     }
 
-    /// True at the start of a PC without a desktop, until the server says what is running (or
-    /// does not answer for a while).
-    pub fn waits_for_server(&self) -> bool {
-        self.reply.is_none() && self.shell_since.is_some_and(|t| t.elapsed() < SERVER_WAIT)
+    /// Whether programs that open late are minimised: behind the school screen, and while Lab
+    /// Client waits for the check-in (nobody has a file open yet, so they are not part of the
+    /// practical).
+    fn sweeps(&self) -> bool {
+        match self.phase() {
+            Phase::School => true,
+            Phase::Attend => self.work.is_none() && self.website.is_none(),
+            _ => false,
+        }
     }
 
-    /// Whether programs may be minimised that open while Lab Client waits for the check-in:
-    /// nobody has a file open yet, so they are not part of the practical.
-    fn sweeps(&self) -> bool {
-        self.phase() == Phase::Attend && self.work.is_none() && self.website.is_none()
+    /// What the screen shows without a full-screen practical: the choice on the Class page.
+    fn free_phase(&self) -> Phase {
+        if !self.follows_class {
+            return Phase::Off;
+        }
+        let Some(reply) = &self.reply else {
+            return Phase::School;
+        };
+        let without_choice = if self.shell { Phase::Home } else { Phase::Off };
+        let practical = reply.activity.as_ref().is_some_and(|a| !self.finished(a));
+        match reply.screen {
+            // A practical that is not in full screen needs the student's programs.
+            Some(Screen::School) if practical => without_choice,
+            Some(Screen::School) => Phase::School,
+            Some(Screen::Class) => Phase::Home,
+            Some(Screen::Desktop) => Phase::Off,
+            None => without_choice,
+        }
     }
 
     pub fn phase(&self) -> Phase {
         let Some(activity) = self.locked_activity() else {
-            return match self.shell_since {
-                None => Phase::Off,
-                Some(_) if self.waits_for_server() => Phase::Attend,
-                Some(_) => Phase::Home,
-            };
+            return self.free_phase();
         };
         let working = if activity.ended || self.closing {
             false
@@ -334,6 +367,46 @@ impl Shared {
             }),
             pid: self.website.as_ref().map(std::process::Child::id),
         }
+    }
+
+    /// The Edge processes that show a website on the home screen: the one opened there, and a
+    /// website practical that is not in full screen.
+    fn site_pids(&self) -> Vec<u32> {
+        let practical = self.website.as_ref().map(std::process::Child::id);
+        let site = self.site.as_ref().map(|s| s.edge.id());
+        // During a full-screen practical its own website is not part of the home screen.
+        let practical = practical.filter(|_| self.phase() == Phase::Home);
+        site.into_iter().chain(practical).collect()
+    }
+
+    /// The name of the website that is open on the home screen.
+    fn site_name(&self) -> Option<String> {
+        if self.phase() != Phase::Home {
+            return None;
+        }
+        let practical = self.activity().filter(|_| self.website.is_some());
+        (self.site.as_ref().map(|s| s.name.clone()))
+            .or_else(|| practical.map(|a| a.title.clone()))
+            // Edge that Lab Client did not start, or that handed its page to another process.
+            .or_else(|| self.open.site.map(|_| "Website".to_string()))
+    }
+
+    /// Takes what the guard sees open on the home screen; true when it changed. A website whose
+    /// window was closed is forgotten.
+    fn see_open(&mut self, open: guard::Open) -> bool {
+        if let Some(site) = &mut self.site {
+            if open.site.is_some() {
+                site.seen = true;
+            } else if site.seen || site.since.elapsed() > SITE_WAIT {
+                if let Err(e) = end_edge(&mut site.edge) {
+                    eprintln!("Lab Client: {e}");
+                }
+                self.site = None;
+            }
+        }
+        let changed = self.open != open;
+        self.open = open;
+        changed
     }
 
     /// The guard saw the student's program close: shows it without waiting for the next report.
@@ -633,14 +706,18 @@ fn follow_website(shared: &SharedState) -> Result<(), String> {
 
 /// Ends Edge if Lab Client started it.
 fn close_website(state: &mut Shared) -> Result<(), String> {
-    if let Some(mut child) = state.website.take() {
-        if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-            child
-                .kill()
-                .map_err(|e| format!("cannot close the website: {e}"))?;
-            // Collect the exit status so no zombie entry is left.
-            let _ = child.wait();
-        }
+    match state.website.take() {
+        Some(mut child) => end_edge(&mut child),
+        None => Ok(()),
+    }
+}
+
+fn end_edge(edge: &mut std::process::Child) -> Result<(), String> {
+    if edge.try_wait().map_err(|e| e.to_string())?.is_none() {
+        edge.kill()
+            .map_err(|e| format!("cannot close the website: {e}"))?;
+        // Collect the exit status so no zombie entry is left.
+        let _ = edge.wait();
     }
     Ok(())
 }
@@ -663,28 +740,94 @@ pub fn edge_arguments(url: &str, profile: &Path) -> Result<Vec<std::ffi::OsStrin
             "The website's address from the server is not valid. Tell your teacher.".into(),
         );
     }
+    Ok(kiosk_arguments(url.as_ref(), profile))
+}
+
+fn kiosk_arguments(page: &std::ffi::OsStr, profile: &Path) -> Vec<std::ffi::OsString> {
     let mut profile_arg = std::ffi::OsString::from("--user-data-dir=");
     profile_arg.push(profile.as_os_str());
-    Ok(vec![
+    vec![
         "--kiosk".into(),
-        url.into(),
+        page.into(),
         "--edge-kiosk-type=fullscreen".into(),
         "--no-first-run".into(),
         profile_arg,
-    ])
+    ]
 }
 
 /// Opens the website in Edge's kiosk mode.
 pub fn open_website(url: &str) -> Result<std::process::Child, String> {
-    let edge = edge_path().ok_or("Microsoft Edge is not installed on this computer.")?;
-    let profile = std::env::var_os("LOCALAPPDATA")
+    start_edge(edge_arguments(url, &profile_folder("Edge"))?)
+}
+
+/// A folder of Lab Client's own Edge.
+fn profile_folder(name: &str) -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join(r"Lab Client\Edge");
+        .join("Lab Client")
+        .join(name)
+}
+
+fn start_edge(arguments: Vec<std::ffi::OsString>) -> Result<std::process::Child, String> {
+    let edge = edge_path().ok_or("Microsoft Edge is not installed on this computer.")?;
     std::process::Command::new(&edge)
-        .args(edge_arguments(url, &profile)?)
+        .args(arguments)
         .spawn()
         .map_err(|e| format!("cannot start Edge: {e}"))
+}
+
+/// Files of the student that Edge shows: opened like a website, or they would come in an Edge
+/// window with tabs.
+pub fn is_edge_file(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        ["html", "htm", "pdf"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    })
+}
+
+/// Opens a website from the home screen, in the place of the one before.
+pub fn open_site(shared: &SharedState, name: &str, url: &str) -> Result<(), String> {
+    show_site(shared, name, edge_arguments(url, &profile_folder("Home"))?)
+}
+
+/// Opens the student's page or PDF as [`open_site`] does.
+pub fn open_edge_file(shared: &SharedState, path: &Path) -> Result<(), String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let arguments = kiosk_arguments(path.as_os_str(), &profile_folder("Home"));
+    show_site(shared, &name, arguments)
+}
+
+fn show_site(
+    shared: &SharedState,
+    name: &str,
+    arguments: Vec<std::ffi::OsString>,
+) -> Result<(), String> {
+    let mut state = lock(shared);
+    if let Some(mut site) = state.site.take() {
+        // An Edge that still runs would take the page over and the new process would end.
+        end_edge(&mut site.edge)?;
+    }
+    state.site = Some(Site {
+        name: name.to_string(),
+        edge: start_edge(arguments)?,
+        since: std::time::Instant::now(),
+        seen: false,
+    });
+    Ok(())
+}
+
+/// The Close button of a website: ends its Edge.
+pub fn close_site(shared: &SharedState) -> Result<(), String> {
+    let mut state = lock(shared);
+    if let Some(window) = state.open.site {
+        return win::end_program(window);
+    }
+    match state.site.take() {
+        Some(mut site) => end_edge(&mut site.edge),
+        None => Ok(()),
+    }
 }
 
 /// Opens the website again after the student closed Edge.

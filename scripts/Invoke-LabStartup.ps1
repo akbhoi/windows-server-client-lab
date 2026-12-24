@@ -593,13 +593,18 @@ function Save-ProgramIcon {
 }
 
 function Update-LabHome {
-    # The home screen of a PC that starts in Lab Client: <Lab Client>\home.json with the school's
-    # name and one entry per program (Name, Shortcut, Icon), read by Lab Client (client/src/home.rs).
+    # What Lab Client shows on its school screen and during a class: <Lab Client>\home.json with the
+    # school's name, one entry per program (Name, Shortcut, Icon) and one per website (Name, Url),
+    # and the school's logo, read by Lab Client (client/src/home.rs).
     # The programs are the shortcuts on the public desktop and in the Start menu whose program
     # is in an allowed folder (Allowed programs page). Run after the installs.
-    if (-not (Test-LabClientStart)) { return }
-    Add-Type -AssemblyName System.Drawing
     $dir = Join-Path $env:ProgramFiles 'Lab Client'
+    if (-not (Test-Path -LiteralPath (Join-Path $dir 'lab-client.exe'))) { return }
+    Add-Type -AssemblyName System.Drawing
+    $logo = Join-Path $dir 'logo.png'
+    $sharedLogo = Join-Path $Share 'LabClient\logo.png'
+    if (Test-Path -LiteralPath $sharedLogo) { Copy-Item -LiteralPath $sharedLogo -Destination $logo -Force }
+    elseif ((Test-Path -LiteralPath $Share) -and (Test-Path -LiteralPath $logo)) { Remove-Item -LiteralPath $logo -Force }
     $icons = Join-Path $dir 'Icons'
     if (Test-Path -LiteralPath $icons) { Remove-Item -LiteralPath $icons -Recurse -Force }
     $null = New-Item -ItemType Directory -Path $icons -Force
@@ -623,6 +628,8 @@ function Update-LabHome {
                 Write-Log ('WARNING  could not read the shortcut {0}: {1}' -f $link.FullName, $_.Exception.Message)
                 continue
             }
+            # Lab Client opens the websites itself, in Edge without tabs.
+            if ($target -like '*\msedge.exe') { continue }
             if ($target -notlike '*.exe' -or $seen.ContainsKey($target)) { continue }
             $isRapidTyping = $target -eq $rapidTyping
             if (-not $isRapidTyping) {
@@ -641,12 +648,24 @@ function Update-LabHome {
     }
     $school = ''
     if ($Lab.PSObject.Properties['SchoolName']) { $school = [string]$Lab.SchoolName }
+    # Settings saved before Lab Manager 2.7 have no list: the home page then.
+    $websites = @()
+    if ($Lab.PSObject.Properties['HomeWebsites']) {
+        $websites = @($Lab.HomeWebsites | Where-Object { $_ -and $_.Url } | ForEach-Object {
+                [pscustomobject]@{ Name = [string]$_.Name; Url = [string]$_.Url }
+            })
+    }
+    $homeUri = $null
+    if ($websites.Count -eq 0 -and [uri]::TryCreate([string]$Lab.HomePage, [UriKind]::Absolute, [ref]$homeUri)) {
+        $websites = @([pscustomobject]@{ Name = ($homeUri.Host -replace '^www\.', ''); Url = [string]$Lab.HomePage })
+    }
     $json = ConvertTo-Json -InputObject ([pscustomobject]@{
             SchoolName = $school
             Programs = @($programs | Sort-Object Name)
+            Websites = $websites
         }) -Depth 4
     Set-Content -LiteralPath (Join-Path $dir 'home.json') -Value $json -Encoding UTF8
-    Write-Log ('CLIENT   this PC starts in Lab Client; home screen with {0} program(s)' -f $programs.Count)
+    Write-Log ('CLIENT   home screen with {0} program(s) and {1} website(s)' -f $programs.Count, $websites.Count)
 }
 
 # Keyboard Filter: Ctrl+Alt+Del is blocked for students all the time (Microsoft's documentation has
@@ -754,6 +773,18 @@ function Invoke-PrintUi {
     if ($process.ExitCode -ne 0) { throw ('printui {0} ended with exit code {1}' -f $Arguments, $process.ExitCode) }
 }
 
+function Get-PrinterConnectionError {
+    # Why Windows did not add a printer connection: printui always reports success, the reason is
+    # only in the event log (event 513, with an error code). Empty when nothing is logged.
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][datetime]$Since)
+    $filter = @{ LogName = 'Microsoft-Windows-PrintService/Admin'; Id = 513; StartTime = $Since }
+    # Get-WinEvent reports an error when there is no such event, which is an answer here.
+    $events = @(Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue | Where-Object { $_.Message -like ('*{0}*' -f $Path) })
+    if ($events.Count -gt 0 -and $events[0].Message -match '0x[0-9A-Fa-f]+') { return ('Windows error {0}' -f $Matches[0]) }
+    return ''
+}
+
 function Install-PrinterDriver {
     # Installs the shared printer's driver as SYSTEM before anyone signs in: students may not
     # install printer drivers (Point and Print needs an administrator since August 2021).
@@ -776,7 +807,8 @@ function Install-PrinterDriver {
 function Sync-LabPrinters {
     # Adds every printer shared on the Printers page (Config\printers.json) as a per-machine
     # connection, removes the server's printers that are no longer shared, and sets the
-    # students' default printer at sign-in.
+    # students' default printer at sign-in. The printer is switched on only when it is needed, so
+    # one that cannot be added now is a PRINTER line in the log, not an error of this PC.
     if (-not (Test-Path -LiteralPath $Share)) { Write-Log 'PRINTER  server share not reachable; printers kept as they were'; return }
     $listPath = Join-Path $LabConfigDir 'printers.json'
     $entries = @()
@@ -800,15 +832,16 @@ function Sync-LabPrinters {
             Install-PrinterDriver -Printer $printer
             $present = @(Get-PrinterConnection | Where-Object { $_.Server -eq $server -and $_.Share -eq $printer.ShareName }).Count -gt 0
             if (-not $present) {
+                $since = (Get-Date).AddSeconds(-1)
                 Invoke-PrintUi -Arguments ('/ga /n{0}' -f $path)
                 $present = @(Get-PrinterConnection | Where-Object { $_.Server -eq $server -and $_.Share -eq $printer.ShareName }).Count -gt 0
-                if (-not $present) { throw 'the connection was not added' }
+                if (-not $present) { throw ('the connection was not added. {0}' -f (Get-PrinterConnectionError -Path $path -Since $since)).TrimEnd() }
                 Write-Log ('PRINTER  added {0}' -f $path)
                 $changed = $true
             }
             else { Write-Log ('OK       printer {0}' -f $path) }
         }
-        catch { $script:failed++; Write-Log ('ERROR    printer {0}: {1}' -f $path, $_.Exception.Message) }
+        catch { Write-Log ('PRINTER  {0} not added now, tried again at the next start: {1}' -f $path, $_.Exception.Message) }
     }
     # The default printer is set at every sign-in: the student profile is new each time.
     $run = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
@@ -1458,7 +1491,7 @@ try {
     try { Add-MySqlPath }
     catch { $failed++; Write-Log ('ERROR    MySQL in PATH: {0}' -f $_.Exception.Message) }
     try { Sync-LabPrinters }
-    catch { $failed++; Write-Log ('ERROR    printers: {0}' -f $_.Exception.Message) }
+    catch { Write-Log ('PRINTER  not set up now, tried again at the next start: {0}' -f $_.Exception.Message) }
     try { Clear-DesktopShortcuts }
     catch { $failed++; Write-Log ('ERROR    desktop clean-up: {0}' -f $_.Exception.Message) }
     try { Update-LabHome }

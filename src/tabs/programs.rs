@@ -61,7 +61,7 @@ pub fn programs(app: &mut LabApp, ui: &mut Ui) {
             ui,
             theme::Tone::Warning,
             "Exam mode is on. Applying the list here would replace the exam's program list. \
-             Turn exam mode off on the Practical & exam page first.",
+             Turn exam mode off on the Class page first.",
         );
         ui.add_space(theme::space::M);
     }

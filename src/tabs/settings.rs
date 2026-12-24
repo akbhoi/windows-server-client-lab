@@ -2,19 +2,22 @@
 
 use super::{check_new_password, env, open_url, password_field, LABEL_WIDTH};
 use crate::client_link;
-use crate::config::LabConfig;
+use crate::config::{HomeWebsite, LabConfig};
+use crate::logo;
 use crate::runner::{LineKind, TaskKind};
 use crate::students;
 use crate::theme::{self, BarAction, Tone};
 use crate::validate;
 use crate::{LabApp, SettingsText};
 use eframe::egui::{self, RichText, Ui};
+use std::path::Path;
 
 /// The AdGuard Home web page; it listens on the server only.
 const ADGUARD_URL: &str = "http://127.0.0.1:3000";
 
-/// Longest school name that fits on Lab Client's home screen.
+/// Longest school name that fits on Lab Client's screens.
 const MAX_SCHOOL_NAME: usize = 60;
+const MAX_WEBSITE_NAME: usize = 40;
 
 pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     theme::page_header(
@@ -61,6 +64,7 @@ pub fn settings(app: &mut LabApp, ui: &mut Ui) {
     settings_network_card(app, ui);
     settings_pcs_card(app, ui);
     settings_students_card(app, ui);
+    settings_home_screen_card(app, ui);
     settings_folders_card(app, ui);
     if theme::primary_button(
         ui,
@@ -140,11 +144,6 @@ fn settings_network_card(app: &mut LabApp, ui: &mut Ui) {
         let c = &mut app.cfg;
         let t = &mut app.settings_text;
         settings_grid(ui, "settings-network", |ui| {
-            settings_row(
-                ui,
-                "School name (on Lab Client's home screen)",
-                &mut c.school_name,
-            );
             settings_row(ui, "Server name", &mut c.server_name);
             ui.label("Server IP address");
             let ip = ui.add(theme::field(&mut c.server_ip, theme::FIELD));
@@ -301,6 +300,133 @@ fn settings_students_card(app: &mut LabApp, ui: &mut Ui) {
             );
         },
     );
+}
+
+/// What Lab Client shows on the PCs: the school's name and logo and the website buttons.
+fn settings_home_screen_card(app: &mut LabApp, ui: &mut Ui) {
+    let description = "The school's name and logo fill the screen until a class starts. The \
+                       websites are buttons during a class (Class page). A change shows after \
+                       the PC's next restart.";
+    let mut logo = None;
+    let allow_list = crate::websites::current_mode(app) == "AllowList";
+    let allowed = validate::parse_site_list(&app.allowed_sites).0;
+    theme::card(ui, None, "School and class screen", description, |ui| {
+        let c = &mut app.cfg;
+        settings_grid(ui, "settings-home-screen", |ui| {
+            settings_row(ui, "School name", &mut c.school_name);
+            logo_row(ui, c, &mut logo);
+        });
+        ui.add_space(theme::space::S);
+        theme::list_heading(ui, "Websites");
+        let mut remove = None;
+        for (i, site) in c.home_websites.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if theme::button(ui, true, "Remove") {
+                    remove = Some(i);
+                }
+                ui.label(RichText::new(&site.name).strong().color(theme::INK));
+                ui.label(RichText::new(&site.url).color(theme::MUTED));
+                if allow_list && !is_allowed_site(&allowed, &site.url) {
+                    ui.label(
+                        RichText::new("not on the allowed list (Websites page)").color(theme::RED),
+                    );
+                }
+            });
+        }
+        if let Some(i) = remove {
+            c.home_websites.remove(i);
+        }
+        if c.home_websites.is_empty() {
+            theme::hint(ui, "None: the home screen shows only the Edge home page.");
+        }
+        ui.add_space(theme::space::S);
+        let new = &mut app.settings_text.new_website;
+        settings_grid(ui, "settings-new-website", |ui| {
+            ui.label("New website: name");
+            ui.add(theme::field(&mut new.name, theme::FIELD).hint_text("Khan Academy"));
+            ui.end_row();
+            ui.label("Address");
+            ui.add(
+                theme::field(&mut new.url, theme::FIELD).hint_text("https://www.khanacademy.org"),
+            );
+            ui.end_row();
+        });
+        let site = HomeWebsite {
+            name: new.name.trim().to_string(),
+            url: new.url.trim().to_string(),
+        };
+        if theme::button(ui, home_website_problem(&site).is_none(), "Add website") {
+            c.home_websites.push(site);
+            *new = HomeWebsite::default();
+        }
+        theme::hint(
+            ui,
+            "Copy the address from the browser, with https:// at the start. Students open a \
+             website without tabs and without an address bar. Press Save settings after \
+             changing this.",
+        );
+    });
+    if let Some(result) = logo {
+        match result {
+            Ok(text) => app.note(LineKind::Info, text),
+            Err(e) => app.note(LineKind::Error, e),
+        }
+    }
+}
+
+/// The school's logo: choose or remove. `done` gets what happened.
+fn logo_row(ui: &mut Ui, cfg: &LabConfig, done: &mut Option<Result<&'static str, String>>) {
+    let file = logo::shared_file(cfg);
+    let ready = Path::new(&cfg.software_root).is_dir();
+    let is_set = file.is_file();
+    ui.label("School logo");
+    ui.horizontal(|ui| {
+        if theme::button(ui, ready, "Choose a picture...") {
+            if let Some(path) = crate::wallpaper::pick_picture("Choose the school's logo") {
+                let saved = logo::save(&path, &file);
+                *done = Some(saved.map(|()| "The school's logo was saved for the PCs."));
+            }
+        }
+        if theme::button(ui, is_set, "Remove") {
+            *done = Some(logo::remove(cfg).map(|()| "The school's logo was removed."));
+        }
+        theme::hint(
+            ui,
+            if is_set {
+                "A logo is set."
+            } else if ready {
+                "No logo is set: only the school's name is shown."
+            } else {
+                "Run setup step 5 (Folders and shares) first."
+            },
+        );
+    });
+    ui.end_row();
+}
+
+/// Whether the allow-list lets students open this address: its host or a parent of it is listed.
+fn is_allowed_site(allowed: &[String], url: &str) -> bool {
+    client_link::web_host(url).is_some_and(|host| {
+        allowed
+            .iter()
+            .any(|a| host == *a || host.ends_with(&format!(".{a}")))
+    })
+}
+
+fn home_website_problem(site: &HomeWebsite) -> Option<String> {
+    let length = site.name.trim().chars().count();
+    if length == 0 || length > MAX_WEBSITE_NAME {
+        return Some(format!(
+            "Website \"{}\": the name needs 1 to {MAX_WEBSITE_NAME} characters",
+            site.url
+        ));
+    }
+    (!client_link::is_web_address(&site.url)).then(|| {
+        format!(
+            "Website \"{}\": write the address like https://www.example.org",
+            site.name
+        )
+    })
 }
 
 fn settings_folders_card(app: &mut LabApp, ui: &mut Ui) {
@@ -582,6 +708,12 @@ pub fn settings_problems(app: &LabApp) -> Vec<String> {
             "The school name may have at most {MAX_SCHOOL_NAME} characters"
         ));
     }
+    problems.extend(
+        app.cfg
+            .home_websites
+            .iter()
+            .filter_map(home_website_problem),
+    );
     for (label, path) in [
         ("Student files folder", &app.cfg.student_files),
         ("Software share folder", &app.cfg.software_root),
@@ -751,6 +883,25 @@ mod tests {
         assert_eq!(first_pc_offset("192.168.10.", "192.168.11.101"), None);
         assert_eq!(first_pc_offset("192.168.10.", "192.168.10.255"), None);
         assert_eq!(first_pc_offset("192.168.10.", "192.168.10."), None);
+    }
+
+    #[test]
+    fn home_screen_websites_are_checked() {
+        for site in &LabConfig::default().home_websites {
+            assert_eq!(home_website_problem(site), None);
+        }
+        let site = |name: &str, url: &str| HomeWebsite {
+            name: name.into(),
+            url: url.into(),
+        };
+        assert!(home_website_problem(&site("", "https://example.org")).is_some());
+        assert!(home_website_problem(&site("Example", "example.org")).is_some());
+        let allowed = ["khanacademy.org".to_string()];
+        assert!(is_allowed_site(
+            &allowed,
+            "https://www.khanacademy.org/math"
+        ));
+        assert!(!is_allowed_site(&allowed, "https://notkhanacademy.org"));
     }
 
     #[test]

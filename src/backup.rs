@@ -7,7 +7,8 @@
 //!
 //! Zip layout: `manifest.json`, `App/` (the app's lab.json, setup progress and practical
 //! records), `Config/` (the
-//! share's Config folder), `LabScripts/`, `Wallpaper/wallpaper.jpg`, `Server/` (from the script).
+//! share's Config folder), `LabScripts/`, `Wallpaper/wallpaper.jpg`, `LabClient/logo.png`,
+//! `Server/` (from the script).
 
 use crate::config::{self, LabConfig};
 use age::secrecy::SecretString;
@@ -314,6 +315,11 @@ pub fn collect(
         &mut entries,
         &crate::wallpaper::shared_file(cfg),
         "Wallpaper/wallpaper.jpg",
+    )?;
+    add_file(
+        &mut entries,
+        &crate::logo::shared_file(cfg),
+        "LabClient/logo.png",
     )?;
     add_tree(&mut entries, staging, "Server")?;
 

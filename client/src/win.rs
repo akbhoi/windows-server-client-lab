@@ -159,11 +159,36 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     imp::open_path(path)
 }
 
-/// The home screen's bar: puts a program's window, or Lab Client's own, in front of the others.
-/// Having the keyboard is not enough: the window may still be behind them.
-pub fn show_window(hwnd: isize) -> Result<(), String> {
-    imp::bring_to_front(hwnd as imp::Handle)?;
-    imp::raise(hwnd as imp::Handle)
+/// Ends the program a window belongs to. For Edge: asked to close, it could show a question about
+/// its other tabs instead.
+pub fn end_program(hwnd: isize) -> Result<(), String> {
+    match imp::process_of(hwnd as imp::Handle) {
+        // Closed already.
+        0 => Ok(()),
+        pid => imp::end_process(pid),
+    }
+}
+
+/// Whether an administrator is signed in, also when Lab Client itself runs without those rights.
+pub fn is_administrator() -> Result<bool, String> {
+    imp::is_administrator()
+}
+
+/// Whether Explorer's taskbar exists (it may be hidden).
+pub fn has_taskbar() -> bool {
+    imp::has_taskbar()
+}
+
+/// Starts Explorer, which brings the desktop and the taskbar when there are none: a PC that
+/// starts in Lab Client has none until a teacher asks for the Windows desktop.
+// Used only by the guard's Windows half (guard.rs).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn start_desktop() -> Result<(), String> {
+    let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
+    std::process::Command::new(Path::new(&system).join("explorer.exe"))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("the Windows desktop did not start: {e}"))
 }
 
 /// Locked mode: sets the keyboard hook that swallows the Windows key, Alt+Tab, Alt+Esc and
@@ -200,21 +225,28 @@ pub fn title_contains(hwnd: windows_sys::Win32::Foundation::HWND, part: &str) ->
 
 #[cfg(windows)]
 mod imp {
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenElevationType, TokenElevationTypeDefault, TOKEN_ELEVATION_TYPE,
+        TOKEN_QUERY,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, TerminateProcess, PROCESS_TERMINATE,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
         VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_TAB,
     };
     pub use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_RETURN};
     use windows_sys::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
+    use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, EnumWindows, GetForegroundWindow, GetLastActivePopup, GetMessageW,
-        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-        IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW,
-        ShowWindow, HC_ACTION, HWND_TOP, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, WH_KEYBOARD_LL, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN,
+        CallNextHookEx, EnumWindows, FindWindowW, GetForegroundWindow, GetLastActivePopup,
+        GetMessageW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowsHookExW,
+        ShowWindow, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, SW_RESTORE, WH_KEYBOARD_LL,
+        WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN,
     };
 
     pub type Handle = HWND;
@@ -365,18 +397,6 @@ mod imp {
         Ok(())
     }
 
-    /// Puts the window over all others that are not topmost.
-    pub fn raise(hwnd: HWND) -> Result<(), String> {
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-        if unsafe { SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, flags) } == 0 {
-            return Err(format!(
-                "Windows did not bring the window to the front: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        Ok(())
-    }
-
     /// Brings the program's window to the front and makes sure it stays there for a moment, so
     /// keys pressed next reach it and no other window.
     pub fn hold_front(window: &Found) -> Result<(), String> {
@@ -424,6 +444,47 @@ mod imp {
             ));
         }
         Ok(())
+    }
+
+    pub fn has_taskbar() -> bool {
+        let class: Vec<u16> = "Shell_TrayWnd".encode_utf16().chain([0]).collect();
+        !unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null()
+    }
+
+    pub fn is_administrator() -> Result<bool, String> {
+        if unsafe { IsUserAnAdmin() } != 0 {
+            return Ok(true);
+        }
+        // An administrator's programs normally run without the rights, but their token is one
+        // half of a pair ("limited"); a student's token has no other half ("default").
+        let mut token: HANDLE = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let mut kind: TOKEN_ELEVATION_TYPE = TokenElevationTypeDefault;
+        let mut size = 0u32;
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenElevationType,
+                (&mut kind as *mut TOKEN_ELEVATION_TYPE).cast(),
+                size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+                &mut size,
+            )
+        };
+        let error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(token) };
+        if ok == 0 {
+            return Err(error.to_string());
+        }
+        Ok(kind != TokenElevationTypeDefault)
+    }
+
+    /// The process of a window, 0 when the window is gone.
+    pub fn process_of(hwnd: HWND) -> u32 {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        pid
     }
 
     pub fn end_process(pid: u32) -> Result<(), String> {
@@ -530,6 +591,13 @@ mod imp {
 
     const ONLY: &str = "only on Windows";
 
+    pub fn is_administrator() -> Result<bool, String> {
+        Ok(false)
+    }
+    pub fn has_taskbar() -> bool {
+        false
+    }
+
     pub fn windows_with_title(_part: &str) -> Result<Vec<Found>, String> {
         Err(ONLY.into())
     }
@@ -537,9 +605,6 @@ mod imp {
         Err(ONLY.into())
     }
     pub fn bring_to_front(_hwnd: usize) -> Result<(), String> {
-        Err(ONLY.into())
-    }
-    pub fn raise(_hwnd: usize) -> Result<(), String> {
         Err(ONLY.into())
     }
     pub fn hold_front(_window: &Found) -> Result<(), String> {
@@ -550,6 +615,9 @@ mod imp {
     }
     pub fn ask_to_close(_hwnd: usize) -> Result<(), String> {
         Err(ONLY.into())
+    }
+    pub fn process_of(_hwnd: usize) -> u32 {
+        0
     }
     pub fn end_process(_pid: u32) -> Result<(), String> {
         Err(ONLY.into())
