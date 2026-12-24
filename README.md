@@ -203,8 +203,10 @@ https://docs.firegiant.com/wix/osmf/ before accepting:
 ```
 
 **On GitHub:** `.github/workflows/release.yml` runs the tests and `installer\build.ps1` on a
-Windows runner for every pushed tag `v<version>` (or by hand from the Actions tab) and attaches
-the installers and `LabClient-<version>.exe` to a draft release. In a fork, it runs only after you
+Windows runner. To release the version in `Cargo.toml`, open the Actions tab, choose **Release
+build**, then **Run workflow** on `main`. It makes a draft release with the installers,
+`LabClient-<version>.exe` and that version's part of `CHANGELOG.md`; publishing the draft creates
+the tag `v<version>`. Pushing the tag from a PC makes the same draft. In a fork, it runs only after you
 set the repository variable `WIX_OSMF_EULA_ACCEPTED` to `true` (Settings > Secrets and variables
 > Actions > Variables), once you have read and accepted the WiX licence.
 

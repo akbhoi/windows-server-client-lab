@@ -1,6 +1,9 @@
 # Builds Lab Manager on GitHub's Windows machine: the tests, then installer\build.ps1.
-# A pushed tag v<version> (signed on the maintainer's PC) gets a draft release with the
-# installers; the notes are written and the release published by hand.
+# To release, run it on main from the Actions tab ("Run workflow"): the version in Cargo.toml gets a
+# draft release with the installers and its section of CHANGELOG.md, and publishing the draft creates
+# the tag v<version>. A tag pushed from a PC gets the same draft release. For a version that already
+# has a release, a run on main only builds the installers, and a tag (which publishing pushes too)
+# builds nothing.
 #
 # WiX v7 builds only after its licence (the Open Source Maintenance Fee EULA,
 # https://docs.firegiant.com/wix/osmf/) is accepted on the build machine. The workflow never
@@ -17,7 +20,30 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.release.outputs.released }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Look for a release of this version, published or draft
+        id: release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $toml = Get-Content -LiteralPath Cargo.toml -Raw
+          $tag = 'v' + [regex]::Match($toml, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          $json = gh release list --limit 1000 --json tagName
+          if ($LASTEXITCODE -ne 0) { throw 'The releases could not be listed.' }
+          $released = @($json | ConvertFrom-Json | ForEach-Object { $_.tagName }) -ccontains $tag
+          "released=$($released.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if ($released) { Write-Output "::notice::$tag already has a release, so this run makes no new one." }
+
   build:
+    needs: check
+    if: needs.check.outputs.released == 'false' || !startsWith(github.ref, 'refs/tags/')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,11 +100,19 @@ jobs:
           if-no-files-found: error
 
       - name: Draft release with the installers
-        if: startsWith(github.ref, 'refs/tags/')
+        if: needs.check.outputs.released == 'false' && (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist).FullName --draft --verify-tag `
-            --title "Lab Manager $version" --notes "Draft: notes to be written before publishing."
+          $toml = Get-Content -LiteralPath Cargo.toml -Raw
+          $version = [regex]::Match($toml, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          $changes = Get-Content -LiteralPath CHANGELOG.md -Raw
+          $section = [regex]::Match($changes, "(?ms)^## $([regex]::Escape($version))\b[^\n]*\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+          if (-not $section) { throw "CHANGELOG.md has no section for version $version." }
+          $files = Get-ChildItem dist
+          $sums = $files | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name }
+          $fence = '`' * 3
+          Set-Content -LiteralPath notes.md -Value (@("## Lab Manager $version", '', $section, '', 'SHA-256:', $fence) + $sums + $fence)
+          gh release create "v$version" $files.FullName --draft --target $env:GITHUB_SHA `
+            --title "Lab Manager $version" --notes-file notes.md
