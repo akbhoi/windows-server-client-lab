@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: the startup log could leave out Windows' error code for a shared printer that was not added.
+
 ## 2.7.0 — 2026-12-24
 
 - New: the Practical & exam page is now the **Class** page. At its top, **What the lab PCs show**
