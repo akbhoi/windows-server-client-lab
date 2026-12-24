@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.7.0 — 2026-12-24
 
 - New: the Practical & exam page is now the **Class** page. At its top, **What the lab PCs show**
   has three choices for all lab PCs, which change within a few seconds:
