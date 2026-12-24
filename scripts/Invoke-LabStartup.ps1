@@ -779,10 +779,15 @@ function Get-PrinterConnectionError {
     [OutputType([string])]
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][datetime]$Since)
     $filter = @{ LogName = 'Microsoft-Windows-PrintService/Admin'; Id = 513; StartTime = $Since }
-    # Get-WinEvent reports an error when there is no such event, which is an answer here.
-    $events = @(Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue | Where-Object { $_.Message -like ('*{0}*' -f $Path) })
-    if ($events.Count -gt 0 -and $events[0].Message -match '0x[0-9A-Fa-f]+') { return ('Windows error {0}' -f $Matches[0]) }
-    return ''
+    # Windows writes the event a moment after printui has ended, so it is looked for up to 5 seconds.
+    $deadline = (Get-Date).AddSeconds(5)
+    while ($true) {
+        # Get-WinEvent reports an error when there is no such event, which is an answer here.
+        $events = @(Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue | Where-Object { $_.Message -like ('*{0}*' -f $Path) })
+        if ($events.Count -gt 0 -and $events[0].Message -match '0x[0-9A-Fa-f]+') { return ('Windows error {0}' -f $Matches[0]) }
+        if ((Get-Date) -ge $deadline) { return '' }
+        Start-Sleep -Milliseconds 250
+    }
 }
 
 function Install-PrinterDriver {
